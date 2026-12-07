@@ -1,0 +1,21 @@
+# Rust build & cargo
+/target/
+**/*.rs.bk
+*.rlib
+*.rmeta
+
+# Binaries & proprietary reference guardrails (never commit)
+*.exe
+*.msi
+*.dll
+*.pdb
+*.ocx
+*.cab
+
+# IDE & OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+*.swp

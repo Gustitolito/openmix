@@ -1,0 +1,18 @@
+[package]
+name = "openmix-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "openmix"
+path = "src/main.rs"
+
+[dependencies]
+openmix-api = { path = "../openmix-api" }
+openmix-core = { path = "../openmix-core" }
+openmix-ui = { path = "../openmix-ui" }
+
+[lints]
+workspace = true
