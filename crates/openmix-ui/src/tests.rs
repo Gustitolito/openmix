@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -9,7 +10,8 @@ use openmix_audio::{AudioCommand, AudioTarget};
 use openmix_compositor::SurfaceTarget;
 use openmix_core::{
     AudioBusId, CoreCommand, InputCategory, InputSourceConfig, LayerConfig, LayerSlot, MixId,
-    OverlayChannel, OverlayState, SlotNumber, StreamProtocol, TBarState, TransitionSlotIndex,
+    OverlayChannel, OverlayState, SlotNumber, StreamProtocol, StudioEvent, StudioEventKind,
+    TBarState, TransitionSlotIndex,
 };
 
 use crate::test_backend::MockUiBackend;
@@ -652,4 +654,220 @@ fn ui_17_shortcut_override() {
     h.key(Key::Space, Modifiers::NONE);
     assert_eq!(h.take(), []);
     assert_eq!(h.backend.keys.lock().unwrap()[0].key, "Space");
+}
+
+#[test]
+fn preview_pfl_toggles_headphone_solo() {
+    let mut h = Harness::new(2);
+    let id = h.id(2);
+    {
+        let mut snapshot = h.backend.snapshot.lock().unwrap();
+        snapshot.mixes[0].preview = Some(id);
+        let audio = &mut Arc::make_mut(&mut snapshot.inputs[1]).audio;
+        audio.solo_pfl = true;
+        audio.solo = false;
+    }
+    h.idle();
+    h.click_text("PFL");
+    assert_eq!(
+        h.take(),
+        [
+            CoreCommand::SetInputSoloPfl { id, pfl: true },
+            CoreCommand::SetInputSolo { id, solo: true },
+        ]
+    );
+    {
+        let mut snapshot = h.backend.snapshot.lock().unwrap();
+        let audio = &mut Arc::make_mut(&mut snapshot.inputs[1]).audio;
+        audio.solo_pfl = true;
+        audio.solo = true;
+    }
+    h.idle();
+    h.click_text("PFL");
+    assert_eq!(h.take(), [CoreCommand::SetInputSolo { id, solo: false }]);
+}
+
+#[test]
+fn normalized_save_as_completes_pending_preset_actions() {
+    for action in [
+        PendingPresetAction::NewPreset,
+        PendingPresetAction::OpenPreset,
+        PendingPresetAction::CloseApp,
+    ] {
+        let mut h = Harness::new(0);
+        h.backend.snapshot.lock().unwrap().preset_dirty = true;
+        h.app.guard_preset(&h.backend.snapshot(), action);
+        h.idle();
+        h.click_text("Save");
+        let request = h.backend.file_requests.lock().unwrap().pop().unwrap();
+        assert_eq!(request.kind, FileDialogKind::SavePresetAs);
+        let requested = PathBuf::from("my-preset");
+        h.backend
+            .file_results
+            .lock()
+            .unwrap()
+            .push(FileDialogResult {
+                request_id: request.request_id,
+                kind: request.kind,
+                path: Some(requested.clone()),
+            });
+        h.idle();
+        assert_eq!(*h.backend.saves.lock().unwrap(), [requested]);
+        assert_eq!(h.app.state.pending_preset_action, Some(action));
+
+        let normalized = PathBuf::from("my-preset.json");
+        h.backend
+            .notices
+            .lock()
+            .unwrap()
+            .push(UiNotice::PresetSaved {
+                path: normalized.clone(),
+            });
+        h.frame(Vec::new());
+        assert_eq!(h.app.state.pending_preset_action, None, "{action:?}");
+        let requests = std::mem::take(&mut *h.backend.file_requests.lock().unwrap());
+        match action {
+            PendingPresetAction::NewPreset => {
+                assert_eq!(h.take(), [CoreCommand::ResetStudio]);
+                assert_eq!(h.app.state.active_preset_path, None);
+            }
+            PendingPresetAction::OpenPreset => {
+                assert!(
+                    matches!(requests.as_slice(), [request] if request.kind == FileDialogKind::OpenPreset)
+                );
+                assert_eq!(h.app.state.active_preset_path, Some(normalized));
+            }
+            PendingPresetAction::CloseApp => {
+                assert!(
+                    h.output.viewport_output[&egui::ViewportId::ROOT]
+                        .commands
+                        .contains(&egui::ViewportCommand::Close)
+                );
+                assert_eq!(h.app.state.active_preset_path, Some(normalized));
+            }
+        }
+        h.app.save(true);
+        let next_request = h.backend.file_requests.lock().unwrap().pop().unwrap();
+        assert_eq!(next_request.kind, FileDialogKind::SavePresetAs);
+    }
+}
+
+#[test]
+fn mixer_input_afv_fits_and_is_clickable_at_small_resolutions() {
+    for size in [vec2(1280.0, 720.0), vec2(1024.0, 640.0)] {
+        let mut h = Harness::new(1);
+        h.app.state.show_unused_buses = false;
+        Arc::make_mut(&mut h.backend.snapshot.lock().unwrap().inputs[0])
+            .audio
+            .auto_mix = true;
+        h.size = size;
+        h.idle();
+        if h.app.breakpoint == Breakpoint::Compact {
+            h.click_text("\u{2039}");
+            h.idle();
+        }
+
+        let afv = h.text_pos("AFV");
+        let selection_fill = h.ctx.style_of(egui::Theme::Dark).visuals.selection.bg_fill;
+        let button = h
+            .output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Rect(rect) if rect.fill == selection_fill && rect.rect.contains(afv) => {
+                    Some((rect.rect, clipped.clip_rect))
+                }
+                _ => None,
+            });
+        let (rect, viewport) = button.expect("selected AFV button");
+        assert!(
+            viewport.contains_rect(rect),
+            "{size:?}: AFV {rect:?} outside {viewport:?}"
+        );
+        h.click(afv);
+        assert_eq!(
+            h.take(),
+            [CoreCommand::SetInputAutoMix {
+                id: h.id(1),
+                enabled: false
+            }]
+        );
+    }
+}
+
+#[test]
+fn output_settings_reload_after_close_and_preset_changes() {
+    let mut h = Harness::new(0);
+    let modal = Some(ActiveModal::OutputSettings(OutputSettingsTab::Recording));
+    h.app.state.open_modal = modal;
+    h.idle();
+    h.app.output.as_mut().unwrap().recording.directory = PathBuf::from("local-draft");
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(h.app.output.is_none());
+
+    h.app.state.open_modal = modal;
+    for (index, kind) in [
+        StudioEventKind::PresetLoaded {
+            name: "Other".into(),
+        },
+        StudioEventKind::StudioReset,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        h.idle();
+        let directory = PathBuf::from(format!("backend-{index}"));
+        h.backend.output_config.lock().unwrap().recording.directory = directory.clone();
+        h.backend.events.lock().unwrap().push(StudioEvent {
+            revision: u64::try_from(index).unwrap() + 1,
+            timestamp_us: 0,
+            kind,
+        });
+        h.idle();
+        assert_eq!(
+            h.app.output.as_ref().unwrap().recording.directory,
+            directory
+        );
+    }
+    h.click_text("Apply Output Settings");
+    assert!(h.app.state.open_modal.is_none());
+    assert!(h.app.output.is_none());
+}
+
+#[test]
+fn invalid_meter_values_render_as_silence() {
+    let mut h = Harness::new(0);
+    {
+        let mut meters = h.backend.meters.lock().unwrap();
+        let master = &mut meters.buses[AudioBusId::Master.index()];
+        master.rms_left = -0.5;
+        master.rms_right = f32::NAN;
+        master.peak_left = f32::INFINITY;
+        master.peak_right = f32::NAN;
+    }
+    h.idle();
+    h.text_pos("M -inf dBFS");
+    assert!(
+        !h.shapes()
+            .iter()
+            .any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == METER_RED))
+    );
+}
+
+#[test]
+fn output_settings_skip_invalid_stream_channels() {
+    let mut h = Harness::new(0);
+    {
+        let mut snapshot = h.backend.snapshot.lock().unwrap();
+        snapshot.outputs.streaming.channels[0].channel = 0;
+        snapshot.outputs.streaming.channels[2].channel = u8::MAX;
+    }
+    h.app.state.open_modal = Some(ActiveModal::OutputSettings(OutputSettingsTab::Streaming));
+    h.idle();
+    let streams: Vec<_> = h
+        .texts()
+        .into_iter()
+        .filter(|(label, _)| label.starts_with("Stream "))
+        .collect();
+    assert!(matches!(streams.as_slice(), [(label, _)] if label.starts_with("Stream 2 ")));
 }

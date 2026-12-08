@@ -70,11 +70,13 @@ impl StudioApp {
     }
 
     fn streaming(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, config: &mut OutputSinkConfig) {
-        for (profile, channel) in config
-            .streams
-            .iter_mut()
-            .zip(&snapshot.outputs.streaming.channels)
-        {
+        for channel in &snapshot.outputs.streaming.channels {
+            let Some(index) = channel.channel.checked_sub(1).map(usize::from) else {
+                continue;
+            };
+            let Some(profile) = config.streams.get_mut(index) else {
+                continue;
+            };
             ui.push_id(channel.channel, |ui| {
                 ui.collapsing(
                     format!("Stream {} · {:?}", channel.channel, channel.status),
@@ -82,17 +84,17 @@ impl StudioApp {
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut profile.enabled, "Enabled");
                             let active = channel.status.is_active();
-                            if ui.button(if active { "Stop" } else { "Start" }).clicked()
-                                && (active
-                                    || self.video(VideoCommand::UpdateOutputConfig {
-                                        config: {
-                                            let mut current = self.output_config_for_start();
-                                            current.streams[usize::from(channel.channel - 1)] =
-                                                profile.clone();
-                                            current
-                                        },
-                                    }))
-                            {
+                            if ui.button(if active { "Stop" } else { "Start" }).clicked() {
+                                if !active {
+                                    let mut config = self.output_config_for_start();
+                                    let Some(current) = config.streams.get_mut(index) else {
+                                        return;
+                                    };
+                                    current.clone_from(profile);
+                                    if !self.video(VideoCommand::UpdateOutputConfig { config }) {
+                                        return;
+                                    }
+                                }
                                 self.core(CoreCommand::SetStreaming {
                                     channel: Some(channel.channel),
                                     active: !active,

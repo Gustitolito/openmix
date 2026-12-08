@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -8,7 +8,7 @@ use openmix_core::{
     AudioMeterFrame, CoreCommand, InputCategory, InputSourceConfig, ProductionSettings,
     StudioEngine, StudioEvent, StudioSnapshot,
 };
-use openmix_video::VideoCommand;
+use openmix_video::{OutputSinkConfig, VideoCommand};
 
 use crate::{
     FileDialogRequest, FileDialogResult, ShortcutHandled, TelemetrySnapshot, UiBackend,
@@ -24,6 +24,12 @@ pub struct MockUiBackend {
     pub audio: Mutex<Vec<AudioCommand>>,
     pub keys: Mutex<Vec<UiKeyEvent>>,
     pub consume_keys: AtomicBool,
+    pub events: Mutex<Vec<StudioEvent>>,
+    pub notices: Mutex<Vec<UiNotice>>,
+    pub file_requests: Mutex<Vec<FileDialogRequest>>,
+    pub file_results: Mutex<Vec<FileDialogResult>>,
+    pub saves: Mutex<Vec<PathBuf>>,
+    pub output_config: Mutex<OutputSinkConfig>,
 }
 
 impl MockUiBackend {
@@ -56,6 +62,12 @@ impl MockUiBackend {
             audio: Mutex::new(Vec::new()),
             keys: Mutex::new(Vec::new()),
             consume_keys: AtomicBool::new(false),
+            events: Mutex::default(),
+            notices: Mutex::default(),
+            file_requests: Mutex::default(),
+            file_results: Mutex::default(),
+            saves: Mutex::default(),
+            output_config: Mutex::default(),
         }
     }
 }
@@ -74,10 +86,10 @@ impl UiBackend for MockUiBackend {
         Arc::from([])
     }
     fn poll_events(&self) -> Vec<StudioEvent> {
-        Vec::new()
+        std::mem::take(&mut *self.events.lock().unwrap())
     }
     fn poll_notices(&self) -> Vec<UiNotice> {
-        Vec::new()
+        std::mem::take(&mut *self.notices.lock().unwrap())
     }
     fn dispatch_core(&self, cmd: CoreCommand) -> Result<(), UiDispatchError> {
         self.commands.lock().unwrap().push(cmd);
@@ -93,7 +105,8 @@ impl UiBackend for MockUiBackend {
     fn open_preset(&self, _path: &Path) -> Result<(), UiNotice> {
         Ok(())
     }
-    fn save_preset(&self, _path: &Path, _name: &str) -> Result<(), UiNotice> {
+    fn save_preset(&self, path: &Path, _name: &str) -> Result<(), UiNotice> {
+        self.saves.lock().unwrap().push(path.to_path_buf());
         Ok(())
     }
     fn restore_recovery(&self) -> Result<(), UiNotice> {
@@ -110,8 +123,13 @@ impl UiBackend for MockUiBackend {
             ShortcutHandled::Unhandled
         }
     }
-    fn request_file_dialog(&self, _req: FileDialogRequest) {}
+    fn request_file_dialog(&self, req: FileDialogRequest) {
+        self.file_requests.lock().unwrap().push(req);
+    }
     fn poll_file_dialog_results(&self) -> Vec<FileDialogResult> {
-        Vec::new()
+        std::mem::take(&mut *self.file_results.lock().unwrap())
+    }
+    fn output_config(&self) -> Option<OutputSinkConfig> {
+        Some(self.output_config.lock().unwrap().clone())
     }
 }

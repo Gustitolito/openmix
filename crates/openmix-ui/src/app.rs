@@ -181,6 +181,9 @@ impl StudioApp {
         });
         self.modals(&ctx, &frame.snapshot);
         self.keyboard(&ctx, &frame.snapshot, keyboard_was_focused);
+        if !matches!(self.state.open_modal, Some(ActiveModal::OutputSettings(_))) {
+            self.output = None;
+        }
         self.toast_area(&ctx);
         if is_animating(&frame) {
             ctx.request_repaint_after(Duration::from_millis(16));
@@ -372,10 +375,12 @@ impl StudioApp {
         for event in self.backend.poll_events() {
             match event.kind {
                 StudioEventKind::StudioReset => {
+                    self.output = None;
                     self.state.active_preset_path = None;
                     self.preset_name = "Untitled".into();
                 }
                 StudioEventKind::PresetLoaded { name } => {
+                    self.output = None;
                     self.preset_name = name;
                     if let Some(path) = self.editing_preset_path.take() {
                         self.state.active_preset_path = Some(path);
@@ -401,7 +406,8 @@ impl StudioApp {
             }
         }
         for notice in self.backend.poll_notices() {
-            let saved = matches!(&notice, UiNotice::PresetSaved { path } if self.saving_path.as_ref() == Some(path));
+            let saved =
+                matches!(&notice, UiNotice::PresetSaved { .. }) && self.saving_path.is_some();
             if matches!(
                 notice,
                 UiNotice::FileIoError(_) | UiNotice::DispatchFailed(_)

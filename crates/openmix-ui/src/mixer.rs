@@ -12,6 +12,8 @@ use crate::palette::{
     TEXT_SECONDARY, icon, mono,
 };
 
+const STRIP_CHROME_HEIGHT: f32 = 200.0;
+
 #[derive(Debug)]
 struct Strip<'a> {
     target: AudioTarget,
@@ -56,8 +58,8 @@ impl StudioApp {
             ui.checkbox(&mut self.state.show_unused_buses, "Unused buses");
         });
         let tallies = frame.snapshot.tally_string().into_bytes();
-        let meter_height = (ui.available_height() - 154.0).clamp(48.0, 170.0);
-        egui::ScrollArea::horizontal()
+        let meter_height = (ui.available_height() - STRIP_CHROME_HEIGHT).clamp(32.0, 170.0);
+        egui::ScrollArea::both()
             .id_salt("mixer strips")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -133,7 +135,7 @@ impl StudioApp {
 
         let target = strip.target;
         self.track_clip(target, strip.meter.clip);
-        let (_, rect) = ui.allocate_space(vec2(STRIP_WIDTH, meter_height + 154.0));
+        let (_, rect) = ui.allocate_space(vec2(STRIP_WIDTH, meter_height + STRIP_CHROME_HEIGHT));
         if !ui.is_rect_visible(rect) {
             return;
         }
@@ -388,9 +390,17 @@ impl StudioApp {
     }
 }
 
+pub(crate) fn amplitude_dbfs(amplitude: f32) -> f32 {
+    if !amplitude.is_finite() || amplitude <= 0.0 {
+        f32::NEG_INFINITY
+    } else {
+        20.0 * amplitude.log10()
+    }
+}
+
 pub(crate) fn draw_meter(ui: &Ui, rect: Rect, meter: StereoMeterReading, vertical: bool) {
     let normalized_db = |db: f32| ((db + 60.0) / 60.0).clamp(0.0, 1.0);
-    let level = |amplitude: f32| normalized_db(20.0 * amplitude.log10());
+    let level = |amplitude| normalized_db(amplitude_dbfs(amplitude));
     for (channel, rms, peak) in [
         (0.0, meter.rms_left, meter.peak_left),
         (1.0, meter.rms_right, meter.peak_right),
@@ -420,18 +430,19 @@ pub(crate) fn draw_meter(ui: &Ui, rect: Rect, meter: StereoMeterReading, vertica
             }
         };
         ui.painter().rect_filled(bar, 1.0, BG_CANVAS);
+        let rms = level(rms);
         for (start, end, color) in [
             (0.0, normalized_db(-18.0), METER_GREEN),
             (normalized_db(-18.0), normalized_db(-6.0), METER_YELLOW),
             (normalized_db(-6.0), 1.0, METER_RED),
         ] {
-            let end = end.min(level(rms));
+            let end = end.min(rms);
             if end > start {
                 ui.painter().rect_filled(section(start, end), 0.0, color);
             }
         }
+        let peak = level(peak);
         if peak > 0.0 {
-            let peak = level(peak);
             ui.painter()
                 .rect_filled(section((peak - 0.015).max(0.0), peak), 0.0, Color32::WHITE);
         }

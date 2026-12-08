@@ -7,6 +7,7 @@ use openmix_core::{
 
 use crate::app::{FrameData, StudioApp, timecode};
 use crate::backend::{ActiveModal, InputSettingsTab, OutputSettingsTab};
+use crate::mixer::amplitude_dbfs;
 use crate::palette::{
     BG_CANVAS, BG_CARD, BG_ELEVATED, BG_PANEL, BORDER_FOCUS, BORDER_SUBTLE, OVERLAY_4, STATUS_FTB,
     STATUS_WARN, TALLY_PREVIEW, TALLY_PROGRAM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, icon,
@@ -147,15 +148,19 @@ impl StudioApp {
                 let meter = frame.meters.buses[AudioBusId::Master.index()];
                 ui.label(mono(format!(
                     "M {:.1} dBFS",
-                    20.0 * meter.peak_left.max(meter.peak_right).log10()
+                    amplitude_dbfs(meter.peak_left).max(amplitude_dbfs(meter.peak_right))
                 )));
             } else {
                 if let Some(input) = input {
-                    if icon(ui, "PFL", "Cue preview input to headphones").clicked() {
-                        self.core(CoreCommand::SetInputSoloPfl {
-                            id: input.id,
-                            pfl: !input.audio.solo_pfl,
-                        });
+                    let id = input.id;
+                    let active = input.audio.solo && input.audio.solo_pfl;
+                    if ui
+                        .add_sized([36.0, 22.0], egui::Button::new("PFL").selected(active))
+                        .on_hover_text("Cue preview input to headphones")
+                        .clicked()
+                        && (active || self.core(CoreCommand::SetInputSoloPfl { id, pfl: true }))
+                    {
+                        self.core(CoreCommand::SetInputSolo { id, solo: !active });
                     }
                     if icon(ui, "⚙", "Preview input settings").clicked() {
                         self.settings(input.id, InputSettingsTab::General);
