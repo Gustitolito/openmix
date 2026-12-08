@@ -1,4 +1,4 @@
-pub use super::phase1_types::{
+pub use openmix_core::{
     AudioBusId, DynamicSlot, InputId, InputTarget, MixId, OverlayChannel, SlotNumber,
 };
 use serde::{Deserialize, Serialize};
@@ -36,10 +36,6 @@ pub enum TriggerSource {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each independently held modifier is a public boolean in the shortcut schema"
-)]
 pub struct KeyModifiers {
     pub ctrl: bool,
     pub alt: bool,

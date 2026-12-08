@@ -1,9 +1,10 @@
 mod mock;
 pub mod model;
-mod phase1_types;
+mod runtime;
 use crate::ApiError;
 pub use mock::{MockMidiBackend, MockOscBackend};
 pub use model::*;
+pub use runtime::ShortcutEngine;
 use std::{
     collections::{HashMap, VecDeque},
     time::{Duration, Instant},
@@ -13,6 +14,8 @@ use uuid::Uuid;
 const TRANSITIONS: &[&str] = &[
     "Cut",
     "CutDirect",
+    "ActiveInput",
+    "FadeToBlack",
     "QuickPlay",
     "Fade",
     "Zoom",

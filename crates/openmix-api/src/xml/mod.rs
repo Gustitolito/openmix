@@ -18,3 +18,5 @@ pub fn format_xml_float(value: f32) -> String {
         trimmed.into()
     }
 }
+mod snapshot;
+pub use snapshot::render_snapshot;

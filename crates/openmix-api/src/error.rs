@@ -4,6 +4,8 @@ use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ApiDispatchError {
+    #[error("core rejected command: {0}")]
+    Core(#[from] openmix_core::CoreError),
     #[error("core rejected command: {message}")]
     CoreRejected {
         code: &'static str,
@@ -65,6 +67,13 @@ impl ApiError {
         }
     }
 
+    pub(crate) fn range(param: &'static str, detail: &str) -> Self {
+        Self::RangeOrValidation {
+            param,
+            detail: detail.into(),
+        }
+    }
+
     const fn classification(&self) -> (StatusCode, &'static str) {
         match self {
             Self::MissingFunction | Self::InvalidParameter { .. } => {
@@ -82,6 +91,7 @@ impl ApiError {
             Self::EmptyPreview => (StatusCode::CONFLICT, "EmptyPreview"),
             Self::PayloadTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "PayloadTooLarge"),
             Self::Unsupported(_) => (StatusCode::NOT_IMPLEMENTED, "Unsupported"),
+            Self::Dispatch(ApiDispatchError::Core(error)) => core_classification(error),
             Self::Dispatch(ApiDispatchError::CoreRejected {
                 code,
                 status_strict,
@@ -126,5 +136,25 @@ impl ApiError {
             error => error.to_string(),
         };
         crate::tcp::protocol::error_line(cmd_verb, &reason)
+    }
+}
+
+const fn core_classification(error: &openmix_core::CoreError) -> (StatusCode, &'static str) {
+    use openmix_core::CoreError;
+    match error {
+        CoreError::InputNotFound(_) => (StatusCode::NOT_FOUND, "InputNotFound"),
+        CoreError::EmptyPreview { .. } => (StatusCode::CONFLICT, "EmptyPreview"),
+        CoreError::TransitionInProgress { .. } => (StatusCode::CONFLICT, "TransitionInProgress"),
+        CoreError::OverlayChannelBusy { .. }
+        | CoreError::NoActiveTransition { .. }
+        | CoreError::NoPreviousOverlayInput { .. } => (StatusCode::CONFLICT, "CoreConflict"),
+        CoreError::UnsupportedOnAuxMix { .. } => (StatusCode::UNPROCESSABLE_ENTITY, "Unsupported"),
+        _ => (StatusCode::UNPROCESSABLE_ENTITY, "CoreValidationError"),
+    }
+}
+
+impl From<openmix_core::CoreError> for ApiError {
+    fn from(error: openmix_core::CoreError) -> Self {
+        Self::Dispatch(error.into())
     }
 }

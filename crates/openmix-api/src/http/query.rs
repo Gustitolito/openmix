@@ -72,10 +72,13 @@ pub fn extract_function_params(p: &CaseInsensitiveParams) -> Result<FunctionPara
     let duration = p
         .get("Duration")
         .map(|v| {
-            v.parse::<u32>()
+            let value = v
+                .parse::<i64>()
+                .map_err(|_| ApiError::invalid("Duration", "expected integer milliseconds"))?;
+            u32::try_from(value)
                 .ok()
                 .filter(|d| *d <= 30_000)
-                .ok_or_else(|| ApiError::invalid("Duration", "expected milliseconds in 0..=30000"))
+                .ok_or_else(|| ApiError::range("Duration", "expected milliseconds in 0..=30000"))
         })
         .transpose()?;
     let selected_index = p
@@ -176,11 +179,16 @@ pub fn substitute_dynamic_value<'a>(
     is_set_dynamic_value_fn: bool,
 ) -> &'a str {
     if !is_set_dynamic_value_fn {
-        for (key, value) in ["Dynamic1", "Dynamic2", "Dynamic3", "Dynamic4"]
-            .into_iter()
-            .zip(dynamic_values)
+        for ((short, long), value) in [
+            ("Dynamic1", "DynamicValue1"),
+            ("Dynamic2", "DynamicValue2"),
+            ("Dynamic3", "DynamicValue3"),
+            ("Dynamic4", "DynamicValue4"),
+        ]
+        .into_iter()
+        .zip(dynamic_values)
         {
-            if raw_value.eq_ignore_ascii_case(key) {
+            if raw_value.eq_ignore_ascii_case(short) || raw_value.eq_ignore_ascii_case(long) {
                 return value;
             }
         }

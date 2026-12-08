@@ -14,13 +14,21 @@ pub enum XmlRootMode {
 
 #[must_use]
 pub fn validate_xml_element_name(name: &str) -> bool {
-    let mut bytes = name.bytes();
-    bytes
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
-        && bytes.all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
+    let mut chars = name.chars();
+    chars.next().is_some_and(xml_name_start)
+        && chars.all(|c| xml_name_start(c) || matches!(c, '0'..='9' | '.' | '-' | '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}'))
         && !name.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("xml"))
 }
+
+fn xml_name_start(c: char) -> bool {
+    matches!(c,
+        'A'..='Z' | 'a'..='z' | '_' | '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}'
+        | '\u{f8}'..='\u{2ff}' | '\u{370}'..='\u{37d}' | '\u{37f}'..='\u{1fff}'
+        | '\u{200c}'..='\u{200d}' | '\u{2070}'..='\u{218f}' | '\u{2c00}'..='\u{2fef}'
+        | '\u{3001}'..='\u{d7ff}' | '\u{f900}'..='\u{fdcf}' | '\u{fdf0}'..='\u{fffd}'
+        | '\u{10000}'..='\u{effff}')
+}
+
 impl XmlRootMode {
     pub fn effective_root_tag(&self) -> Result<&str, ApiError> {
         match self {
@@ -101,6 +109,8 @@ impl fmt::Debug for ApiAuthConfig {
 }
 #[derive(Clone, PartialEq, Eq)]
 pub struct ApiConfig {
+    /// Legacy port override used when `http_bind` retains its default address.
+    pub http_port: u16,
     pub http_bind: SocketAddr,
     pub tcp_bind: SocketAddr,
     pub allow_lan_bind: bool,
@@ -116,6 +126,7 @@ pub struct ApiConfig {
 impl fmt::Debug for ApiConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ApiConfig")
+            .field("http_port", &self.http_port)
             .field("http_bind", &self.http_bind)
             .field("tcp_bind", &self.tcp_bind)
             .field("allow_lan_bind", &self.allow_lan_bind)
@@ -133,6 +144,7 @@ impl fmt::Debug for ApiConfig {
 impl Default for ApiConfig {
     fn default() -> Self {
         Self {
+            http_port: 8088,
             http_bind: (Ipv4Addr::LOCALHOST, 8088).into(),
             tcp_bind: (Ipv4Addr::LOCALHOST, 8099).into(),
             allow_lan_bind: false,
@@ -160,8 +172,16 @@ impl ApiConfig {
         Ok(())
     }
     #[must_use]
-    pub const fn http_port(&self) -> u16 {
-        self.http_bind.port()
+    pub fn http_port(&self) -> u16 {
+        self.effective_http_bind().port()
+    }
+
+    pub(crate) fn effective_http_bind(&self) -> SocketAddr {
+        if self.http_bind == SocketAddr::from((Ipv4Addr::LOCALHOST, 8088)) {
+            (Ipv4Addr::LOCALHOST, self.http_port).into()
+        } else {
+            self.http_bind
+        }
     }
     #[must_use]
     pub const fn tcp_port(&self) -> u16 {
