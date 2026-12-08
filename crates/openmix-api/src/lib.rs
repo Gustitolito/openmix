@@ -1,29 +1,21 @@
-//! External control APIs (HTTP/XML, TCP tally & triggers, WebSocket state stream).
+#![forbid(unsafe_code)]
+#![warn(missing_debug_implementations)]
+//! External control protocols and shortcut configuration.
 
-/// Default control server network settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ApiConfig {
-    pub http_port: u16,
-    pub tcp_port: u16,
-}
+pub mod auth;
+pub mod config;
+pub mod error;
+pub mod http;
+pub mod shortcuts;
+pub mod tcp;
+pub mod xml;
 
-impl Default for ApiConfig {
-    fn default() -> Self {
-        Self {
-            http_port: 8088,
-            tcp_port: 8099,
-        }
-    }
-}
+pub use config::{ApiAuthConfig, ApiConfig, AuthMode, HttpErrorMode, XmlRootMode};
+pub use error::{ApiDispatchError, ApiError};
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn default_ports_match_broadcast_defaults() {
-        let cfg = ApiConfig::default();
-        assert_eq!(cfg.http_port, 8088);
-        assert_eq!(cfg.tcp_port, 8099);
-    }
+    mod config_auth;
+    mod protocol;
+    mod xml_shortcuts;
 }
