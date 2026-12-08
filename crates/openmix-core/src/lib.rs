@@ -1,37 +1,74 @@
-//! Core production state model, switching bus, and event abstractions for OpenMix.
+//! Deterministic, single-writer control-plane state engine for `OpenMix`.
+//!
+//! `openmix-core` owns the authoritative production state (input rack, switcher
+//! buses, transitions, overlays, audio control plane, outputs, presets), mutated
+//! exclusively through [`CoreCommand`] values applied to a [`StudioEngine`] and
+//! published to lock-free readers as immutable [`StudioSnapshot`]s via
+//! [`StudioStore`]. Time only advances through explicit `tick(dt)` calls.
 
-/// Unique identifier for a media input inside an OpenMix production.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct InputId(pub u32);
+#![forbid(unsafe_code)]
+#![warn(missing_debug_implementations)]
 
-/// Minimal bootstrap state for the switcher engine.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct SwitcherState {
-    /// Active input on the Program (live) bus.
-    pub program: Option<InputId>,
-    /// Staged input on the Preview bus.
-    pub preview: Option<InputId>,
-}
+pub mod audio;
+pub mod command;
+pub mod engine;
+pub mod error;
+pub mod event;
+pub mod ids;
+pub mod input;
+pub mod outputs;
+pub mod overlay;
+pub mod preset;
+pub mod snapshot;
+pub mod store;
+pub mod switcher;
+pub mod visual;
 
-impl SwitcherState {
-    /// Performs an instant cut by swapping Preview into Program.
-    pub fn cut(&mut self) {
-        std::mem::swap(&mut self.program, &mut self.preview);
-    }
-}
+mod graph;
+mod num;
+mod validate;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cut_swaps_preview_and_program() {
-        let mut state = SwitcherState {
-            program: Some(InputId(1)),
-            preview: Some(InputId(2)),
-        };
-        state.cut();
-        assert_eq!(state.program, Some(InputId(2)));
-        assert_eq!(state.preview, Some(InputId(1)));
-    }
-}
+pub use crate::audio::{
+    AudioBusId, AudioBusRouting, AudioBusState, AudioChannelMode, AudioControlState,
+    AudioDspConfig, AudioMeterFrame, ChannelMatrixEntry, HeadphonesState, InputAudioState,
+    LoudnessReading, SoloMode, StereoMeterReading, amplitude_to_fader, balance_gains, db_to_linear,
+    effective_channel_volumes, fader_to_amplitude,
+};
+pub use crate::command::CoreCommand;
+pub use crate::engine::StudioEngine;
+pub use crate::error::CoreError;
+pub use crate::event::{
+    AudioControlDelta, AudioFullSyncPayload, CommandOutcome, OutputEventKind, StudioEvent,
+    StudioEventKind,
+};
+pub use crate::ids::{
+    DynamicSlot, EngineConfig, FrameRate, InputId, InputTarget, LayerSlot, MixId, OverlayChannel,
+    ProductionSettings, SlotNumber, StingerSlot, TransitionSlotIndex,
+};
+pub use crate::input::{
+    InputCategory, InputDynamicFields, InputKind, InputRecord, InputSourceConfig, InputState,
+    PlaybackState, PlaylistEntry, ScreenCaptureTarget, SourceHealth, StreamProtocol,
+    TestPatternKind,
+};
+pub use crate::outputs::{
+    DynamicSlotsState, ExternalOutputState, FullscreenState, IsoRecorderState, OutputRoutingSource,
+    OutputsState, PlaylistSessionState, RecordingState, StreamChannelState, StreamStatus,
+    StreamingState, dynamic_inputs_serde,
+};
+pub use crate::overlay::{OverlayChannelState, OverlayLayout, OverlayState};
+pub use crate::preset::{
+    InputAudioPreset, InputPreset, MixBusPreset, OutputsConfigPreset, OverlayPreset,
+    PRESET_FORMAT_ID, PRESET_SCHEMA_VERSION, PlaybackPreset, PresetFormat, PresetMetadata,
+    StreamChannelPreset, StudioPreset, SwitcherPreset, deserialize_preset, serialize_preset,
+};
+pub use crate::snapshot::StudioSnapshot;
+pub use crate::store::StudioStore;
+pub use crate::switcher::{
+    ActiveTransition, DEFAULT_TRANSITION_DURATION_MS, FadeToBlackState, MixBusState, OverlayMask,
+    StingerConfig, TBarState, TallyState, TransitionBankState, TransitionDirection,
+    TransitionDriver, TransitionKind, TransitionSlotConfig,
+};
+pub use crate::visual::{
+    AspectFitMode, BorderConfig, ChromaKeyConfig, ColorCorrectionConfig, CropRect, LayerConfig,
+    LayerStack, LumaKeyConfig, Transform2D3D, layer_slots_serde,
+};
