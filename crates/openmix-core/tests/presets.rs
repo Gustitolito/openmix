@@ -1381,7 +1381,8 @@ fn reset_studio_restores_clean_defaults() {
     );
     tick_ms(&mut engine, 40);
     let revision = engine.revision();
-    assert!(engine.state().clock_us > 0);
+    let clock_us = engine.state().clock_us;
+    assert!(clock_us > 0);
     let outcome = apply(&mut engine, CoreCommand::ResetStudio);
     assert!(has_event(&outcome, &StudioEventKind::StudioReset));
     assert!(has_event(
@@ -1395,7 +1396,10 @@ fn reset_studio_restores_clean_defaults() {
 
     let mut expected = StudioSnapshot::new(ProductionSettings::default());
     expected.revision = revision + 1;
-    // `clock_us` is ephemeral and resets to 0 (the `new` default).
+    // ResetStudio preserves `clock_us` so timestamps stay monotonic; only
+    // LoadPreset rewinds it (§5.2).
+    expected.clock_us = clock_us;
+    assert_eq!(engine.state().clock_us, clock_us);
     assert_eq!(engine.snapshot(), expected);
     assert_eq!(
         engine.state().transitions,

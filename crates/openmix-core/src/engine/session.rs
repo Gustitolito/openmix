@@ -29,12 +29,17 @@ impl StudioEngine {
             }
             CoreCommand::LoadPreset { preset } => {
                 let name = preset.metadata.name.clone();
-                let candidate = build_state(*preset)?;
+                let mut candidate = build_state(*preset)?;
+                // Spec §5.2: loading a preset rewinds the ephemeral clock.
+                candidate.clock_us = 0;
                 self.replace_state(candidate, tx);
                 tx.event(StudioEventKind::PresetLoaded { name });
             }
             CoreCommand::ResetStudio => {
-                self.replace_state(StudioSnapshot::new(ProductionSettings::default()), tx);
+                let mut candidate = StudioSnapshot::new(ProductionSettings::default());
+                // Reset keeps `clock_us` so timestamps stay monotonic.
+                candidate.clock_us = self.state.clock_us;
+                self.replace_state(candidate, tx);
                 tx.event(StudioEventKind::StudioReset);
             }
             CoreCommand::MarkPresetSaved => {
@@ -49,11 +54,10 @@ impl StudioEngine {
     }
 
     /// Atomically swaps in a validated clean state. The revision counter stays
-    /// monotonic (the commit bumps it), while `clock_us` is ephemeral and resets
-    /// to `0` (spec §5.2).
+    /// monotonic (the commit bumps it); `clock_us` is taken from the candidate,
+    /// which each caller sets explicitly.
     fn replace_state(&mut self, mut candidate: StudioSnapshot, tx: &mut Tx) {
         candidate.revision = self.state.revision;
-        candidate.clock_us = 0;
         candidate.preset_dirty = false;
         self.state = candidate;
         self.timers = Timers::default();
