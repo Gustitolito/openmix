@@ -1,0 +1,283 @@
+//! Recording, streaming, external output, ISO recorder, fullscreen, playlist
+//! session, and dynamic slot commands plus their elapsed timers.
+
+use crate::command::CoreCommand;
+use crate::error::CoreError;
+use crate::event::{OutputEventKind, StudioEventKind};
+use crate::ids::InputId;
+use crate::outputs::{
+    FULLSCREEN_OUTPUT_RANGE, OutputRoutingSource, STREAM_CHANNEL_RANGE, StreamStatus,
+    validate_channel,
+};
+
+use super::tx::Tx;
+use super::{Dispatch, StudioEngine, advance_elapsed};
+
+fn output_event(output: OutputEventKind) -> StudioEventKind {
+    StudioEventKind::OutputStateChanged { output }
+}
+
+impl StudioEngine {
+    pub(super) fn dispatch_outputs(
+        &mut self,
+        cmd: CoreCommand,
+        tx: &mut Tx,
+    ) -> Result<Dispatch, CoreError> {
+        match cmd {
+            CoreCommand::SetRecording { active } => {
+                let recording = &mut self.state.outputs.recording;
+                if recording.active != active {
+                    recording.active = active;
+                    recording.paused = false;
+                    recording.elapsed_ms = 0;
+                    if !active {
+                        recording.filename = None;
+                    }
+                    self.timers.recording_us = 0;
+                    tx.event(output_event(OutputEventKind::Recording {
+                        active,
+                        paused: false,
+                    }));
+                }
+            }
+            CoreCommand::SetRecordingPaused { paused } => {
+                let recording = &mut self.state.outputs.recording;
+                if paused && !recording.active {
+                    return Err(CoreError::InvalidParameter {
+                        field: "paused",
+                        detail: "recording is not active".to_owned(),
+                    });
+                }
+                if recording.paused != paused {
+                    recording.paused = paused;
+                    tx.event(output_event(OutputEventKind::Recording {
+                        active: recording.active,
+                        paused,
+                    }));
+                }
+            }
+            CoreCommand::SetStreaming { channel, active } => {
+                if let Some(channel) = channel {
+                    validate_channel(channel, &STREAM_CHANNEL_RANGE)?;
+                }
+                for number in STREAM_CHANNEL_RANGE {
+                    if channel.is_none_or(|channel| channel == number) {
+                        let status = if active {
+                            match self.stream_status(number) {
+                                StreamStatus::Stopped | StreamStatus::Error(_) => {
+                                    StreamStatus::Connecting
+                                }
+                                other => other,
+                            }
+                        } else {
+                            StreamStatus::Stopped
+                        };
+                        self.set_stream_status(number, status, tx);
+                    }
+                }
+            }
+            CoreCommand::ReportStreamStatus { channel, status } => {
+                validate_channel(channel, &STREAM_CHANNEL_RANGE)?;
+                self.set_stream_status(channel, status, tx);
+            }
+            CoreCommand::SetExternalOutput { active } => {
+                let external = &mut self.state.outputs.external;
+                if external.active != active {
+                    external.active = active;
+                    external.elapsed_ms = 0;
+                    self.timers.external_us = 0;
+                    tx.event(output_event(OutputEventKind::External { active }));
+                }
+            }
+            CoreCommand::SetIsoRecorder { active } => {
+                let iso = &mut self.state.outputs.iso_recorder;
+                if iso.active != active {
+                    iso.active = active;
+                    iso.elapsed_ms = 0;
+                    self.timers.iso_us = 0;
+                    tx.event(output_event(OutputEventKind::IsoRecorder { active }));
+                }
+            }
+            other => return self.dispatch_routing(other, tx),
+        }
+        Ok(Dispatch::Handled)
+    }
+
+    fn dispatch_routing(&mut self, cmd: CoreCommand, tx: &mut Tx) -> Result<Dispatch, CoreError> {
+        match cmd {
+            CoreCommand::SetIsoRecorderInputs { inputs } => {
+                let mut unique: Vec<InputId> = Vec::with_capacity(inputs.len());
+                for id in inputs {
+                    self.require_input(id)?;
+                    if !unique.contains(&id) {
+                        unique.push(id);
+                    }
+                }
+                let iso = &mut self.state.outputs.iso_recorder;
+                if iso.selected_inputs != unique {
+                    iso.selected_inputs = unique;
+                    tx.dirty();
+                }
+            }
+            CoreCommand::SetFullscreen {
+                output_index,
+                active,
+            } => {
+                validate_channel(output_index, &FULLSCREEN_OUTPUT_RANGE)?;
+                let fullscreen = &mut self.state.outputs.fullscreen;
+                let flag = if output_index == 1 {
+                    &mut fullscreen.active
+                } else {
+                    &mut fullscreen.output_2_active
+                };
+                if *flag != active {
+                    *flag = active;
+                    tx.event(output_event(OutputEventKind::Fullscreen {
+                        output_index,
+                        active,
+                    }));
+                }
+            }
+            CoreCommand::SetFullscreenSource {
+                output_index,
+                source,
+            } => {
+                validate_channel(output_index, &FULLSCREEN_OUTPUT_RANGE)?;
+                if let OutputRoutingSource::Input(id) = source {
+                    self.require_input(id)?;
+                }
+                let fullscreen = &mut self.state.outputs.fullscreen;
+                let slot = if output_index == 1 {
+                    &mut fullscreen.source_1
+                } else {
+                    &mut fullscreen.source_2
+                };
+                if *slot != source {
+                    *slot = source;
+                    tx.dirty();
+                }
+            }
+            CoreCommand::SetPlaylistActive {
+                active,
+                playlist_name,
+            } => {
+                let playlist = &mut self.state.outputs.playlist;
+                let activated = active && !playlist.active;
+                if playlist.active != active || playlist.active_playlist_name != playlist_name {
+                    if activated {
+                        playlist.current_item_index = 0;
+                    }
+                    playlist.active_playlist_name = playlist_name;
+                    let changed_flag = playlist.active != active;
+                    playlist.active = active;
+                    if changed_flag {
+                        tx.event(output_event(OutputEventKind::Playlist { active }));
+                    } else {
+                        tx.touch();
+                    }
+                }
+            }
+            CoreCommand::SetSessionPlaylistIndex { index } => {
+                let playlist = &mut self.state.outputs.playlist;
+                if playlist.current_item_index != index {
+                    playlist.current_item_index = index;
+                    tx.touch();
+                }
+            }
+            other => return self.dispatch_dynamic(other, tx),
+        }
+        Ok(Dispatch::Handled)
+    }
+
+    fn dispatch_dynamic(&mut self, cmd: CoreCommand, tx: &mut Tx) -> Result<Dispatch, CoreError> {
+        match cmd {
+            CoreCommand::SetDynamicInput {
+                dynamic_slot,
+                input,
+            } => {
+                if let Some(id) = input {
+                    self.require_input(id)?;
+                }
+                let slot = &mut self.state.dynamic_slots.inputs[dynamic_slot.index()];
+                if *slot != input {
+                    *slot = input;
+                    tx.event(StudioEventKind::DynamicSlotChanged { dynamic_slot });
+                    tx.dirty();
+                }
+            }
+            CoreCommand::SetDynamicValue {
+                dynamic_slot,
+                value,
+            } => {
+                let slot = &mut self.state.dynamic_slots.values[dynamic_slot.index()];
+                if *slot != value {
+                    *slot = value;
+                    tx.event(StudioEventKind::DynamicSlotChanged { dynamic_slot });
+                    tx.dirty();
+                }
+            }
+            other => return Ok(Dispatch::Unhandled(other)),
+        }
+        Ok(Dispatch::Handled)
+    }
+
+    fn stream_status(&self, channel: u8) -> StreamStatus {
+        self.state.outputs.streaming.channels[usize::from(channel - 1)]
+            .status
+            .clone()
+    }
+
+    /// Updates one (validated) stream channel. Leaving `Live`/`Reconnecting` keeps the
+    /// session timer; stopping resets it.
+    fn set_stream_status(&mut self, channel: u8, status: StreamStatus, tx: &mut Tx) {
+        let index = usize::from(channel - 1);
+        let stream = &mut self.state.outputs.streaming.channels[index];
+        if stream.status == status {
+            return;
+        }
+        let starting = !stream.status.is_active() && status.is_active();
+        if status == StreamStatus::Stopped || starting {
+            stream.elapsed_ms = 0;
+            self.timers.stream_us[index] = 0;
+        }
+        stream.status = status.clone();
+        tx.event(output_event(OutputEventKind::Streaming { channel, status }));
+    }
+
+    /// Advances elapsed output timers with microsecond remainder accumulation.
+    pub(super) fn tick_outputs(&mut self, dt_us: u64) {
+        let outputs = &mut self.state.outputs;
+        let timers = &mut self.timers;
+        if outputs.recording.active && !outputs.recording.paused {
+            advance_elapsed(
+                &mut timers.recording_us,
+                &mut outputs.recording.elapsed_ms,
+                dt_us,
+            );
+        }
+        for (stream, total_us) in outputs
+            .streaming
+            .channels
+            .iter_mut()
+            .zip(timers.stream_us.iter_mut())
+        {
+            if stream.status == StreamStatus::Live {
+                advance_elapsed(total_us, &mut stream.elapsed_ms, dt_us);
+            }
+        }
+        if outputs.external.active {
+            advance_elapsed(
+                &mut timers.external_us,
+                &mut outputs.external.elapsed_ms,
+                dt_us,
+            );
+        }
+        if outputs.iso_recorder.active {
+            advance_elapsed(
+                &mut timers.iso_us,
+                &mut outputs.iso_recorder.elapsed_ms,
+                dt_us,
+            );
+        }
+    }
+}
