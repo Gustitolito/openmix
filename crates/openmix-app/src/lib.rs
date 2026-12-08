@@ -144,6 +144,9 @@ impl StudioRuntime {
                     result = frames.changed() => result.is_ok(),
                 }
             }) {
+                if render_stop.is_cancelled() {
+                    break;
+                }
                 let Some((media_us, stats)) = frames.borrow_and_update().clone() else {
                     continue;
                 };
