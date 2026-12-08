@@ -1,0 +1,313 @@
+use std::{net::SocketAddr, time::Duration};
+
+use futures_util::{SinkExt, StreamExt};
+use openmix_api::ApiConfig;
+use openmix_app::StudioRuntime;
+use openmix_compositor::SurfaceTarget;
+use openmix_core::{
+    CoreCommand, FrameRate, MixId, OverlayChannel, ProductionSettings, StudioEventKind,
+};
+use openmix_ui::{
+    RuleTrigger, ShortcutEdit, ShortcutHandled, ShortcutRule, UiBackend, UiKeyEvent, UiNotice,
+};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::TcpStream,
+    time::{Instant, sleep, timeout},
+};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
+
+const WAIT: Duration = Duration::from_secs(8);
+
+async fn boot() -> StudioRuntime {
+    let loopback = "127.0.0.1:0".parse().unwrap();
+    StudioRuntime::headless(openmix_app::AppConfig {
+        api: ApiConfig {
+            http_bind: loopback,
+            tcp_bind: loopback,
+            ..ApiConfig::default()
+        },
+        production: ProductionSettings {
+            width: 320,
+            height: 180,
+            frame_rate: FrameRate::new(30, 1),
+            ..ProductionSettings::default()
+        },
+        audio_null: true,
+        ..openmix_app::AppConfig::default()
+    })
+    .await
+    .unwrap()
+}
+
+async fn until(mut predicate: impl FnMut() -> bool) {
+    timeout(WAIT, async {
+        while !predicate() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("studio did not reach the expected state");
+}
+
+async fn finish(studio: StudioRuntime) {
+    timeout(Duration::from_secs(2), studio.shutdown())
+        .await
+        .expect("studio shutdown exceeded two seconds")
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e2e_01_headless_boot_renders_live_video_and_audio_meters() {
+    let studio = boot().await;
+    let backend = studio.backend();
+    let snapshot = studio.store().load_snapshot();
+    let motion = snapshot.inputs[1].id;
+    assert_eq!(snapshot.inputs[0].title, "SMPTE Color Bars");
+    assert_eq!(snapshot.mix(MixId::Main).preview, Some(motion));
+
+    until(|| {
+        let meters = studio.store().load_meters();
+        let telemetry = backend.telemetry();
+        meters
+            .inputs
+            .get(&motion)
+            .is_some_and(|meter| meter.peak_left > 0.0 && meter.peak_right > 0.0)
+            && meters.buses[0].peak_left > 0.0
+            && telemetry.fps_actual > 0.0
+            && telemetry.render_ms > 0.0
+    })
+    .await;
+    until(|| {
+        studio.latest_readback().is_some_and(|frame| {
+            frame
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[..3].iter().any(|&channel| channel > 100))
+        }) && backend
+            .surface_handles()
+            .iter()
+            .any(|handle| handle.target == SurfaceTarget::InputThumbnail(motion))
+    })
+    .await;
+
+    // Move the animated source to Program and verify its GPU readback changes across frames.
+    backend
+        .dispatch_core(CoreCommand::Cut { mix: MixId::Main })
+        .unwrap();
+    let first = studio.latest_readback().unwrap();
+    until(|| {
+        studio
+            .latest_readback()
+            .is_some_and(|frame| frame.tick_id > first.tick_id + 3 && frame.data != first.data)
+    })
+    .await;
+    let animated = studio.latest_readback().unwrap();
+    until(|| {
+        studio.latest_readback().is_some_and(|frame| {
+            frame.tick_id > animated.tick_id + 3 && frame.data != animated.data
+        })
+    })
+    .await;
+    finish(studio).await;
+}
+
+async fn http(addr: SocketAddr, path: &str) -> String {
+    timeout(WAIT, async {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(
+                format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        response.split_once("\r\n\r\n").unwrap().1.to_owned()
+    })
+    .await
+    .unwrap()
+}
+
+async fn line(reader: &mut BufReader<TcpStream>) -> String {
+    let mut line = String::new();
+    timeout(WAIT, reader.read_line(&mut line))
+        .await
+        .unwrap()
+        .unwrap();
+    line
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e2e_02_http_xml_and_tcp_tally_control_full_studio() {
+    let studio = boot().await;
+    let addr = studio.http_addr().unwrap();
+    let snapshot = studio.store().load_snapshot();
+    let (bars, motion) = (snapshot.inputs[0].id, snapshot.inputs[1].id);
+    let xml = http(addr, "/api/").await;
+    assert!(xml.contains("<active>1</active>"));
+    assert!(xml.contains("<preview>2</preview>"));
+    let mut tcp = BufReader::new(
+        TcpStream::connect(studio.tcp_addr().unwrap())
+            .await
+            .unwrap(),
+    );
+    assert!(line(&mut tcp).await.starts_with("VERSION OK OpenMix "));
+    tcp.write_all(b"SUBSCRIBE TALLY\r\n").await.unwrap();
+    assert_eq!(line(&mut tcp).await, "SUBSCRIBE OK TALLY\r\n");
+    assert_eq!(line(&mut tcp).await, "TALLY OK 12\r\n");
+
+    http(addr, "/api/?Function=Cut").await;
+    assert_eq!(line(&mut tcp).await, "TALLY OK 21\r\n");
+    http(addr, "/api/?Function=OverlayInput1In&Input=1").await;
+    assert_eq!(line(&mut tcp).await, "TALLY OK 11\r\n");
+    let xml = http(addr, "/api/").await;
+    assert!(xml.contains("<active>2</active>"));
+    assert!(xml.contains("<preview>1</preview>"));
+    assert!(xml.contains("<overlay number=\"1\">1</overlay>"), "{xml}");
+    let snapshot = studio.store().load_snapshot();
+    assert_eq!(snapshot.mix(MixId::Main).program, Some(motion));
+    assert_eq!(snapshot.mix(MixId::Main).preview, Some(bars));
+    assert_eq!(snapshot.overlays[0].input, Some(bars));
+    finish(studio).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e2e_03_ui_backend_commands_shortcuts_and_preset_roundtrip() {
+    let studio = boot().await;
+    let backend = studio.backend();
+    let snapshot = backend.snapshot();
+    let (bars, motion) = (snapshot.inputs[0].id, snapshot.inputs[1].id);
+    backend
+        .dispatch_core(CoreCommand::Cut { mix: MixId::Main })
+        .unwrap();
+    backend
+        .dispatch_core(CoreCommand::SetInputVolume {
+            id: motion,
+            volume: 50.0,
+        })
+        .unwrap();
+    backend
+        .dispatch_core(CoreCommand::OverlayToggle {
+            channel: OverlayChannel::Channel1,
+            input: bars,
+        })
+        .unwrap();
+    until(|| {
+        let snapshot = backend.snapshot();
+        snapshot.mix(MixId::Main).program == Some(motion)
+            && (snapshot.inputs[1].audio.volume - 50.0).abs() < f32::EPSILON
+            && snapshot.overlays[0].input == Some(bars)
+    })
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("roundtrip.omx.json");
+    backend.save_preset(&path, "Test Studio").unwrap();
+    until(|| {
+        backend
+            .poll_notices()
+            .contains(&UiNotice::PresetSaved { path: path.clone() })
+    })
+    .await;
+    assert!(!backend.snapshot().preset_dirty);
+
+    let event = UiKeyEvent {
+        key: "Space".into(),
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+    };
+    backend
+        .apply_shortcut_edit(ShortcutEdit::Upsert(ShortcutRule {
+            id: None,
+            enabled: true,
+            trigger: RuleTrigger::Keyboard(event.clone()),
+            function: "Cut".into(),
+            input: None,
+            value: String::new(),
+            duration_ms: 0,
+            delay_ms: 0,
+            mix: MixId::Main,
+        }))
+        .unwrap();
+    assert_eq!(backend.forward_key_event(event), ShortcutHandled::Consumed);
+    until(|| backend.snapshot().mix(MixId::Main).program == Some(bars)).await;
+
+    backend.dispatch_core(CoreCommand::ResetStudio).unwrap();
+    until(|| backend.snapshot().inputs.is_empty()).await;
+    backend.open_preset(&path).unwrap();
+    until(|| backend.poll_events().iter().any(|event| matches!(&event.kind, StudioEventKind::PresetLoaded { name } if name == "Test Studio"))).await;
+    let snapshot = backend.snapshot();
+    assert_eq!(snapshot.mix(MixId::Main).program, Some(motion));
+    assert_eq!(snapshot.mix(MixId::Main).preview, Some(bars));
+    assert!((snapshot.inputs[1].audio.volume - 50.0).abs() < f32::EPSILON);
+    assert!(!snapshot.preset_dirty);
+    finish(studio).await;
+}
+
+type WebSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+async fn ws_until(ws: &mut WebSocket, predicate: impl Fn(&Value) -> bool) -> Value {
+    timeout(WAIT, async {
+        loop {
+            let frame = ws.next().await.unwrap().unwrap();
+            if let Message::Text(text) = frame {
+                let value = serde_json::from_str(&text).unwrap();
+                if predicate(&value) {
+                    return value;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e2e_04_ws_events_and_graceful_shutdown() {
+    let studio = boot().await;
+    let http = studio.http_addr().unwrap();
+    let tcp = studio.tcp_addr().unwrap();
+    let (mut ws, _) = connect_async(format!("ws://{http}/api/v1/ws"))
+        .await
+        .unwrap();
+    let initial = ws_until(&mut ws, |value| value["type"] == "snapshot").await;
+    let snapshot = studio.store().load_snapshot();
+    assert_eq!(
+        initial["snapshot"]["mixes"][0]["program"],
+        json!(snapshot.inputs[0].id)
+    );
+    ws.send(Message::Text(
+        json!({"type":"function","id":"e2e","function":"Cut"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    ws_until(&mut ws, |value| {
+        value["type"] == "ack" && value["id"] == "e2e"
+    })
+    .await;
+    let event = ws_until(&mut ws, |value| {
+        value["event"].get("TransitionCompleted").is_some()
+    })
+    .await;
+    assert!(event["revision"].as_u64() > initial["revision"].as_u64());
+    assert_eq!(
+        studio.store().load_snapshot().mix(MixId::Main).program,
+        Some(snapshot.inputs[1].id)
+    );
+    let start = Instant::now();
+    studio.shutdown_signal().cancel();
+    finish(studio).await;
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(TcpStream::connect(http).await.is_err());
+    assert!(TcpStream::connect(tcp).await.is_err());
+}

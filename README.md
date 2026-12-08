@@ -1,41 +1,69 @@
 # OpenMix
 
-**OpenMix** is a 100% open-source, clean-room live video production, switching, audio mixing, and streaming studio built from scratch in **Rust**.
+OpenMix is a live broadcast studio written in Rust. It combines GPU video switching, transitions and overlays, a multibus audio mixer, recording and streaming, and remote control. The same studio runtime runs behind the desktop interface and in headless mode.
 
-> **Status:** Early Architecture & Active Construction
+OpenMix is licensed under Apache-2.0 and developed using a two-room clean-room process. The implementation uses the functional specifications in this repository and open-source dependencies. See the [clean-room engineering policy](docs/CLEAN_ROOM_POLICY.md).
 
-## Vision
-
-OpenMix aims to bring professional live-production studio capabilities—low-latency GPU compositing, multi-bus real-time audio mixing, programmable transitions/overlays, multiview monitoring, and remote HTTP/TCP/WebSocket automation—into a fast, memory-safe, fully open-source Rust codebase licensed under **Apache-2.0**.
-
-## Workspace Crates
+## Workspace
 
 | Crate | Responsibility |
-| :--- | :--- |
-| `openmix-core` | Production state model, inputs, preview/program bus, presets, transition timeline, event bus |
-| `openmix-video` | Video decode/encode pipelines, capture abstractions, hardware acceleration, SRT/RTMP/NDI adapters |
-| `openmix-audio` | Real-time lock-free audio mixer, buses (Master + A–G), metering, EQ/dynamics DSP |
-| `openmix-compositor` | GPU-accelerated frame compositor (`wgpu`), transitions, overlays, chroma/luma key, multiview |
-| `openmix-api` | Remote control HTTP/XML API, TCP tally/trigger protocol, WebSocket state stream, shortcuts |
-| `openmix-ui` | Desktop broadcast UI (Preview/Program monitors, input rack, audio mixer, multiview) |
-| `openmix-app` | Main executable wiring all subsystems together |
+| --- | --- |
+| `openmix-core` | Authoritative studio state, switching, tally, events, and presets |
+| `openmix-api` | HTTP/XML, JSON, TCP tally, WebSocket control, and shortcut execution |
+| `openmix-audio` | Real-time audio graph, Master and A–G buses, DSP, and metering |
+| `openmix-compositor` | wgpu compositing, transitions, overlays, multiview, and GPU texture sharing |
+| `openmix-video` | Media ingest, video timing, recording, ISO capture, and streaming |
+| `openmix-ui` | Desktop Preview and Program monitors, input rack, mixer, and controls |
+| `openmix-app` | The `openmix` binary and shared desktop/headless production runtime |
 
-## Clean-Room Policy
+## Quick start
 
-OpenMix is developed under a strict two-room clean-room methodology. See [docs/CLEAN_ROOM_POLICY.md](docs/CLEAN_ROOM_POLICY.md) before contributing.
+Both modes require a working wgpu adapter. Put `ffmpeg` and `ffprobe` on `PATH` to use FFmpeg-backed ingest and outputs.
 
-## Development
+```sh
+cargo run --release
+cargo run -- --headless
+```
 
-```bash
+The studio starts with SMPTE color bars on Program and an animated test pattern with stereo clapper audio on Preview. Press Ctrl+C to stop headless mode. Windows uses WASAPI when available. Use `--audio-null` to keep the mixer and meters active without device playback.
+
+| Option | Purpose |
+| --- | --- |
+| `--headless` | Run the studio without a window |
+| `--http-bind <ADDR>` | HTTP and WebSocket listener, default `127.0.0.1:8088` |
+| `--tcp-bind <ADDR>` | TCP listener, default `127.0.0.1:8099` |
+| `--no-api` | Disable the HTTP, WebSocket, and TCP listeners |
+| `--preset <PATH>` | Start from a saved JSON or TOML studio preset |
+| `--preset-dir <PATH>` | Set the preset directory for API file operations |
+| `--audio-null` | Use the wall-clock null audio driver |
+| `--no-default-inputs` | Start with an empty rack when no preset is supplied |
+| `--log-level <FILTER>` | Set the tracing filter, overriding `RUST_LOG` |
+
+## Remote control
+
+```sh
+curl "http://127.0.0.1:8088/api/"
+curl "http://127.0.0.1:8088/api/?Function=Cut"
+curl "http://127.0.0.1:8088/api/?Function=OverlayInput1In&Input=1"
+curl "http://127.0.0.1:8088/api/v1/state"
+```
+
+Connect to TCP port 8099 and send `SUBSCRIBE TALLY` followed by CRLF. The server sends the current tally and publishes changes after switches and overlays. Use `TALLY` for a one-time query.
+
+Connect a WebSocket client to `ws://127.0.0.1:8088/api/v1/ws`. The server sends the initial snapshot on connection. Send the following message to cut, then read the acknowledgement and resulting events.
+
+```json
+{"type":"function","id":"cut-1","function":"Cut"}
+```
+
+See the [control protocol specification](docs/specs/02-api-control-shortcuts.md).
+
+## CI verification
+
+```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-## Contributing
-
-Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
-
-## License
-
-Licensed under the [Apache License, Version 2.0](LICENSE).
+The app integration tests boot the headless production runtime and exercise GPU readback, audio metering, presets, shortcuts, HTTP/XML, TCP tally, and WebSocket shutdown.
