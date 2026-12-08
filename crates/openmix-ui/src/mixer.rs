@@ -1,0 +1,451 @@
+use egui::{Color32, Rect, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
+use openmix_audio::{AudioCommand, AudioTarget};
+use openmix_core::{
+    AudioBusId, AudioBusRouting, CoreCommand, InputRecord, StereoMeterReading, fader_to_amplitude,
+};
+
+use crate::app::{FrameData, StudioApp};
+use crate::backend::{ActiveModal, InputSettingsTab, MixerFilter};
+use crate::palette::{
+    BG_CANVAS, BG_CARD, BG_ELEVATED, BG_PANEL, BORDER_FOCUS, BORDER_SUBTLE, METER_CLIP,
+    METER_GREEN, METER_RED, METER_YELLOW, TALLY_PREVIEW, TALLY_PROGRAM, TEXT_PRIMARY,
+    TEXT_SECONDARY, icon, mono,
+};
+
+#[derive(Debug)]
+struct Strip<'a> {
+    target: AudioTarget,
+    input: Option<&'a InputRecord>,
+    title: &'a str,
+    volume: f32,
+    muted: bool,
+    solo: bool,
+    sends: AudioBusRouting,
+    send_to_master: bool,
+    meter: StereoMeterReading,
+    tally: u8,
+}
+
+impl StudioApp {
+    pub(crate) fn mixer(&mut self, ui: &mut Ui, frame: &FrameData) -> bool {
+        ui.painter().rect_filled(ui.max_rect(), 4.0, BG_PANEL);
+        let mut collapse = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Audio Mixer");
+            ui.label(mono(format!(
+                "{:.1} LUFS",
+                frame.meters.master_loudness.short_term_lufs
+            )))
+            .on_hover_text(format!(
+                "Momentary {:.1} LUFS",
+                frame.meters.master_loudness.momentary_lufs
+            ));
+            if icon(ui, "↺", "Reset master loudness measurement").clicked() {
+                self.audio(AudioCommand::ResetLoudness);
+            }
+            collapse = icon(ui, "›", "Collapse audio mixer").clicked();
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (filter, label) in [
+                (MixerFilter::All, "All"),
+                (MixerFilter::ActiveOnly, "Active"),
+                (MixerFilter::BusesOnly, "Buses"),
+            ] {
+                ui.selectable_value(&mut self.state.mixer_filter, filter, label);
+            }
+            ui.checkbox(&mut self.state.show_unused_buses, "Unused buses");
+        });
+        let tallies = frame.snapshot.tally_string().into_bytes();
+        let meter_height = (ui.available_height() - 154.0).clamp(48.0, 170.0);
+        egui::ScrollArea::horizontal()
+            .id_salt("mixer strips")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    for bus in &frame.snapshot.audio.buses {
+                        let used = frame.snapshot.inputs.iter().any(|input| {
+                            input.audio.has_audio && input.audio.buses.routes_to(bus.id)
+                        });
+                        if bus.id != AudioBusId::Master && !(self.state.show_unused_buses || used) {
+                            continue;
+                        }
+                        if self.state.mixer_filter == MixerFilter::ActiveOnly
+                            && bus.id != AudioBusId::Master
+                            && !used
+                        {
+                            continue;
+                        }
+                        self.strip(
+                            ui,
+                            meter_height,
+                            &Strip {
+                                target: AudioTarget::Bus(bus.id),
+                                input: None,
+                                title: &bus.name,
+                                volume: bus.volume,
+                                muted: bus.muted,
+                                solo: bus.solo,
+                                sends: AudioBusRouting::empty(),
+                                send_to_master: bus.send_to_master,
+                                meter: frame.meters.buses[bus.id.index()],
+                                tally: b'0',
+                            },
+                        );
+                    }
+                    if self.state.mixer_filter != MixerFilter::BusesOnly {
+                        for input in &frame.snapshot.inputs {
+                            if !input.audio.has_audio
+                                || (self.state.mixer_filter == MixerFilter::ActiveOnly
+                                    && !input.audio.effective_on_air)
+                            {
+                                continue;
+                            }
+                            self.strip(
+                                ui,
+                                meter_height,
+                                &Strip {
+                                    target: AudioTarget::Input(input.id),
+                                    input: Some(input),
+                                    title: &input.short_title,
+                                    volume: input.audio.volume,
+                                    muted: input.audio.muted,
+                                    solo: input.audio.solo,
+                                    sends: input.audio.buses,
+                                    send_to_master: false,
+                                    meter: frame
+                                        .meters
+                                        .inputs
+                                        .get(&input.id)
+                                        .copied()
+                                        .unwrap_or_default(),
+                                    tally: tallies.get(input.slot.index()).copied().unwrap_or(b'0'),
+                                },
+                            );
+                        }
+                    }
+                });
+            });
+        collapse
+    }
+
+    fn strip(&mut self, ui: &mut Ui, meter_height: f32, strip: &Strip<'_>) {
+        const STRIP_WIDTH: f32 = 88.0;
+
+        let target = strip.target;
+        self.track_clip(target, strip.meter.clip);
+        let (_, rect) = ui.allocate_space(vec2(STRIP_WIDTH, meter_height + 154.0));
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        let mut column = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(target)
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        egui::Frame::new()
+            .fill(BG_CARD)
+            .corner_radius(4)
+            .inner_margin(4)
+            .show(&mut column, |ui| {
+                ui.set_width(STRIP_WIDTH - 8.0);
+                let title = match target {
+                    AudioTarget::Bus(bus) => {
+                        format!("{} {}", bus.wire_token(), strip.title)
+                    }
+                    AudioTarget::Input(_) => format!(
+                        "#{} {}",
+                        strip.input.map_or(0, |input| input.slot.get()),
+                        strip.title
+                    ),
+                    AudioTarget::Headphones => strip.title.to_owned(),
+                };
+                let text = match strip.tally {
+                    b'1' => format!("PGM {title}"),
+                    b'2' => format!("PRV {title}"),
+                    _ => title.clone(),
+                };
+                ui.add(
+                    egui::Label::new(mono(text).color(match strip.tally {
+                        b'1' => TALLY_PROGRAM,
+                        b'2' => TALLY_PREVIEW,
+                        _ => TEXT_PRIMARY,
+                    }))
+                    .truncate(),
+                )
+                .on_hover_text(title);
+                self.routing(ui, strip);
+                self.clip(ui, strip);
+                ui.horizontal(|ui| {
+                    self.fader(ui, strip, meter_height);
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(36.0, meter_height), Sense::hover());
+                    draw_meter(ui, rect, strip.meter, true);
+                });
+                ui.label(mono(format!(
+                    "{:.1} dB",
+                    20.0 * fader_to_amplitude(strip.volume).log10()
+                )));
+                self.strip_controls(ui, strip);
+            });
+    }
+
+    fn routing(&mut self, ui: &mut Ui, strip: &Strip<'_>) {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        if let Some(input) = strip.input {
+            for row in AudioBusId::ALL.chunks(4) {
+                ui.horizontal(|ui| {
+                    for &bus in row {
+                        let token = if bus == AudioBusId::Master {
+                            "M"
+                        } else {
+                            bus.wire_token()
+                        };
+                        if ui
+                            .add(egui::Button::new(token).selected(strip.sends.routes_to(bus)))
+                            .on_hover_text(format!(
+                                "Route {} to {}",
+                                strip.title,
+                                bus.default_name()
+                            ))
+                            .clicked()
+                        {
+                            self.core(CoreCommand::ToggleInputAudioBus { id: input.id, bus });
+                        }
+                    }
+                });
+            }
+        } else {
+            if let AudioTarget::Bus(bus) = strip.target
+                && bus != AudioBusId::Master
+            {
+                if ui
+                    .selectable_label(strip.send_to_master, "→ M")
+                    .on_hover_text("Send bus to Master")
+                    .clicked()
+                {
+                    self.core(CoreCommand::SetBusSendToMaster {
+                        bus,
+                        enabled: !strip.send_to_master,
+                    });
+                }
+            } else {
+                ui.add_space(22.0);
+            }
+            ui.add_space(22.0);
+        }
+    }
+
+    fn track_clip(&mut self, target: AudioTarget, clipped: bool) {
+        if clipped {
+            if !self.clip_clear_pending.contains(&target) {
+                self.state.local_clip_latched.insert(target, true);
+            }
+        } else {
+            self.clip_clear_pending.remove(&target);
+        }
+    }
+
+    fn clip(&mut self, ui: &mut Ui, strip: &Strip<'_>) {
+        let target = strip.target;
+        let latched = self
+            .state
+            .local_clip_latched
+            .get(&target)
+            .copied()
+            .unwrap_or(false);
+        let button = egui::Button::new(if latched { "CLIP" } else { "Clip" }).fill(if latched {
+            METER_CLIP
+        } else {
+            BG_ELEVATED
+        });
+        if ui
+            .add_sized([68.0, 22.0], button)
+            .on_hover_text("Clear peak clip indicator")
+            .clicked()
+            && self.audio(AudioCommand::ClearClip {
+                target: Some(target),
+            })
+        {
+            self.state.local_clip_latched.remove(&target);
+            if strip.meter.clip {
+                self.clip_clear_pending.insert(target);
+            }
+        }
+    }
+
+    fn fader(&mut self, ui: &mut Ui, strip: &Strip<'_>, height: f32) {
+        let (rect, response) = ui.allocate_exact_size(vec2(26.0, height), Sense::click_and_drag());
+        let track = rect.shrink2(vec2(0.0, 5.0));
+        let y = egui::lerp(track.y_range(), 1.0 - strip.volume / 100.0);
+        let x = rect.center().x;
+        ui.painter().line_segment(
+            [pos2(x, track.top()), pos2(x, track.bottom())],
+            Stroke::new(4.0, BORDER_SUBTLE),
+        );
+        ui.painter().rect_filled(
+            Rect::from_center_size(pos2(x, y), vec2(24.0, 8.0)),
+            2.0,
+            BORDER_FOCUS,
+        );
+        response.widget_info(|| {
+            WidgetInfo::slider(
+                true,
+                f64::from(strip.volume),
+                format!("{} volume", strip.title),
+            )
+        });
+        let response = response
+            .on_hover_text("Volume · Double-click for unity · Shift-drag for fine adjustment");
+        let volume = if response.double_clicked() {
+            Some(100.0)
+        } else if response.dragged() {
+            let delta = ui.input(|i| i.pointer.delta().y);
+            let fine = ui.input(|i| i.modifiers.shift);
+            let value = if fine {
+                let previous = if response.drag_started() {
+                    strip.volume
+                } else {
+                    ui.data_mut(|data| data.get_temp::<f32>(response.id))
+                        .unwrap_or(strip.volume)
+                };
+                previous - delta * 25.0 / track.height()
+            } else {
+                response.interact_pointer_pos().map_or(strip.volume, |pos| {
+                    100.0 * (track.bottom() - pos.y) / track.height()
+                })
+            };
+            let value = value.clamp(0.0, 100.0);
+            ui.data_mut(|data| data.insert_temp(response.id, value));
+            Some(value)
+        } else {
+            None
+        };
+        if let Some(volume) = volume {
+            match strip.target {
+                AudioTarget::Bus(bus) => {
+                    self.core(CoreCommand::SetBusVolume { bus, volume });
+                }
+                AudioTarget::Input(id) => {
+                    self.core(CoreCommand::SetInputVolume { id, volume });
+                }
+                AudioTarget::Headphones => {}
+            }
+        }
+    }
+
+    fn strip_controls(&mut self, ui: &mut Ui, strip: &Strip<'_>) {
+        ui.horizontal(|ui| {
+            let mute = ui
+                .selectable_label(strip.muted, "M")
+                .on_hover_text("Mute channel")
+                .clicked();
+            let solo = ui
+                .selectable_label(strip.solo, "S")
+                .on_hover_text("Solo to headphones")
+                .clicked();
+            let settings = icon(ui, "⚙", "Channel DSP settings").clicked();
+            match strip.target {
+                AudioTarget::Bus(bus) => {
+                    if mute {
+                        self.core(CoreCommand::ToggleBusMute { bus });
+                    }
+                    if solo {
+                        self.core(CoreCommand::SetBusSolo {
+                            bus,
+                            solo: !strip.solo,
+                        });
+                    }
+                    if settings {
+                        self.state.open_modal = Some(ActiveModal::BusDsp { bus });
+                    }
+                }
+                AudioTarget::Input(id) => {
+                    if mute {
+                        self.core(CoreCommand::ToggleInputMute { id });
+                    }
+                    if solo {
+                        self.core(CoreCommand::SetInputSolo {
+                            id,
+                            solo: !strip.solo,
+                        });
+                    }
+                    if settings {
+                        self.settings(id, InputSettingsTab::AudioDsp);
+                    }
+                }
+                AudioTarget::Headphones => {}
+            }
+        });
+        if let Some(input) = strip.input
+            && ui.selectable_label(input.audio.auto_mix, "AFV").clicked()
+        {
+            self.core(CoreCommand::SetInputAutoMix {
+                id: input.id,
+                enabled: !input.audio.auto_mix,
+            });
+        }
+    }
+}
+
+pub(crate) fn draw_meter(ui: &Ui, rect: Rect, meter: StereoMeterReading, vertical: bool) {
+    let normalized_db = |db: f32| ((db + 60.0) / 60.0).clamp(0.0, 1.0);
+    let level = |amplitude: f32| normalized_db(20.0 * amplitude.log10());
+    for (channel, rms, peak) in [
+        (0.0, meter.rms_left, meter.peak_left),
+        (1.0, meter.rms_right, meter.peak_right),
+    ] {
+        let bar = if vertical {
+            Rect::from_min_size(
+                rect.min + vec2(channel * 8.0, 0.0),
+                vec2(6.0, rect.height()),
+            )
+        } else {
+            Rect::from_min_size(
+                rect.min + vec2(0.0, channel * rect.height() * 0.5),
+                vec2(rect.width(), rect.height() * 0.5 - 1.0),
+            )
+        };
+        let section = |start, end| {
+            if vertical {
+                Rect::from_min_max(
+                    pos2(bar.left(), egui::lerp(bar.y_range(), 1.0 - end)),
+                    pos2(bar.right(), egui::lerp(bar.y_range(), 1.0 - start)),
+                )
+            } else {
+                Rect::from_min_max(
+                    pos2(egui::lerp(bar.x_range(), start), bar.top()),
+                    pos2(egui::lerp(bar.x_range(), end), bar.bottom()),
+                )
+            }
+        };
+        ui.painter().rect_filled(bar, 1.0, BG_CANVAS);
+        for (start, end, color) in [
+            (0.0, normalized_db(-18.0), METER_GREEN),
+            (normalized_db(-18.0), normalized_db(-6.0), METER_YELLOW),
+            (normalized_db(-6.0), 1.0, METER_RED),
+        ] {
+            let end = end.min(level(rms));
+            if end > start {
+                ui.painter().rect_filled(section(start, end), 0.0, color);
+            }
+        }
+        if peak > 0.0 {
+            let peak = level(peak);
+            ui.painter()
+                .rect_filled(section((peak - 0.015).max(0.0), peak), 0.0, Color32::WHITE);
+        }
+    }
+    if vertical {
+        for db in [0.0, -6.0, -12.0, -24.0, -48.0] {
+            let y = egui::lerp(rect.y_range(), 1.0 - normalized_db(db));
+            ui.painter().text(
+                pos2(rect.left() + 17.0, y),
+                egui::Align2::LEFT_CENTER,
+                format!("{db:.0}"),
+                egui::FontId::monospace(7.0),
+                TEXT_SECONDARY,
+            );
+        }
+    }
+}

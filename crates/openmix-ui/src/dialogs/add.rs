@@ -1,0 +1,625 @@
+use std::path::Path;
+
+use egui::Ui;
+use openmix_core::{
+    CoreCommand, FrameRate, InputCategory, InputId, InputSourceConfig, MixId, PlaylistEntry,
+    ScreenCaptureTarget, StreamProtocol, StudioSnapshot, TestPatternKind,
+};
+use openmix_video::VideoCommand;
+
+use super::{input_choice, text};
+use crate::app::StudioApp;
+use crate::backend::{CaptureDeviceOption, FileDialogKind};
+use crate::deck::choose;
+use crate::palette::CATEGORIES;
+
+const TITLE_TEMPLATES: [(&str, &str); 4] = [
+    ("Lower third", "builtin://lower-third-clean"),
+    ("Scoreboard", "builtin://scoreboard"),
+    ("Corner bug", "builtin://corner-bug"),
+    ("Full slate", "builtin://full-slate"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceGroup {
+    Pattern,
+    Media,
+    Image,
+    Audio,
+    Capture,
+    Screen,
+    Network,
+    Title,
+    Virtual,
+}
+
+impl SourceGroup {
+    const ALL: [(Self, &'static str); 9] = [
+        (Self::Pattern, "Color / Test Pattern"),
+        (Self::Media, "Video / Media File"),
+        (Self::Image, "Image / Sequence"),
+        (Self::Audio, "Audio"),
+        (Self::Capture, "Capture Device"),
+        (Self::Screen, "Screen / Window"),
+        (Self::Network, "Network Stream"),
+        (Self::Title, "Title / Graphic"),
+        (Self::Virtual, "Virtual / Mix"),
+    ];
+    const fn modes(self) -> &'static [SourceMode] {
+        use SourceMode::{
+            AudioDevice, AudioFile, Blank, Capture, Color, Image, Mix, Network, Pattern, Playlist,
+            Screen, Sequence, Title, Video, Virtual,
+        };
+        match self {
+            Self::Pattern => &[Color, Pattern, Blank],
+            Self::Media => &[Video, Playlist],
+            Self::Image => &[Image, Sequence],
+            Self::Audio => &[AudioFile, AudioDevice],
+            Self::Capture => &[Capture],
+            Self::Screen => &[Screen],
+            Self::Network => &[Network],
+            Self::Title => &[Title],
+            Self::Virtual => &[Virtual, Mix],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceMode {
+    Color,
+    Pattern,
+    Blank,
+    Video,
+    Playlist,
+    Image,
+    Sequence,
+    AudioFile,
+    AudioDevice,
+    Capture,
+    Screen,
+    Network,
+    Title,
+    Virtual,
+    Mix,
+}
+
+#[derive(Debug)]
+pub(crate) struct AddInputDraft {
+    group: SourceGroup,
+    mode: SourceMode,
+    title: String,
+    category: InputCategory,
+    source: InputSourceConfig,
+    virtual_input: Option<InputId>,
+    loop_enabled: bool,
+    auto_play: bool,
+    title_text: String,
+    title_color: [u8; 4],
+}
+
+impl Default for AddInputDraft {
+    fn default() -> Self {
+        Self {
+            group: SourceGroup::Pattern,
+            mode: SourceMode::Color,
+            category: InputCategory::None,
+            source: default_source(SourceMode::Color),
+            title: String::new(),
+            virtual_input: None,
+            loop_enabled: false,
+            auto_play: true,
+            title_text: String::new(),
+            title_color: [255; 4],
+        }
+    }
+}
+
+impl AddInputDraft {
+    pub(crate) fn accept_file(&mut self, kind: FileDialogKind, path: &Path) {
+        let value = path.to_string_lossy().into_owned();
+        match (&mut self.source, kind) {
+            (InputSourceConfig::VideoFile { path }, FileDialogKind::SelectMediaFile)
+            | (
+                InputSourceConfig::Image { path }
+                | InputSourceConfig::Title {
+                    template_path: path,
+                },
+                FileDialogKind::SelectImageOrFolder,
+            )
+            | (
+                InputSourceConfig::ImageSequence {
+                    directory: path, ..
+                },
+                FileDialogKind::SelectImageFolder,
+            )
+            | (InputSourceConfig::AudioFile { path }, FileDialogKind::SelectAudioFile) => {
+                *path = value;
+            }
+            (InputSourceConfig::Playlist { items, .. }, FileDialogKind::SelectMediaFile) => {
+                items.push(PlaylistEntry {
+                    path: value,
+                    title: path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    duration_ms: 0,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn change_mode(&mut self, mode: SourceMode) {
+        self.mode = mode;
+        self.source = default_source(mode);
+    }
+
+    fn source(&self) -> Option<InputSourceConfig> {
+        if self.mode == SourceMode::Virtual {
+            return self
+                .virtual_input
+                .map(|source_input| InputSourceConfig::Virtual { source_input });
+        }
+        let filled = match &self.source {
+            InputSourceConfig::VideoFile { path }
+            | InputSourceConfig::Image { path }
+            | InputSourceConfig::AudioFile { path } => !path.trim().is_empty(),
+            InputSourceConfig::AudioDevice { device_id, .. }
+            | InputSourceConfig::CaptureDevice { device_id, .. } => !device_id.trim().is_empty(),
+            InputSourceConfig::ImageSequence { directory, .. } => !directory.trim().is_empty(),
+            InputSourceConfig::NetworkStream { url, .. } => !url.trim().is_empty(),
+            InputSourceConfig::Playlist { items, .. } => {
+                !items.is_empty() && items.iter().all(|item| !item.path.trim().is_empty())
+            }
+            _ => true,
+        };
+        (filled && self.source.validate().is_ok()).then(|| self.source.clone())
+    }
+}
+
+impl StudioApp {
+    pub(super) fn add_modal(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot) {
+        let mut picker = None;
+        let mut refresh = false;
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(174.0);
+                for (group, label) in SourceGroup::ALL {
+                    if ui
+                        .selectable_label(self.added.group == group, label)
+                        .clicked()
+                        && self.added.group != group
+                    {
+                        self.added.group = group;
+                        self.added.change_mode(group.modes()[0]);
+                        refresh = matches!(group, SourceGroup::Audio | SourceGroup::Capture);
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            ui.vertical(|ui| {
+                let mut mode = self.added.mode;
+                if self.added.group.modes().len() > 1
+                    && choose(ui, "Source type", &mut mode, self.added.group.modes())
+                {
+                    self.added.change_mode(mode);
+                }
+                text(ui, "Title", &mut self.added.title);
+                let categories = [InputCategory::None]
+                    .into_iter()
+                    .chain(CATEGORIES)
+                    .collect::<Vec<_>>();
+                choose(ui, "Category color", &mut self.added.category, &categories);
+                let devices = if matches!(
+                    self.added.mode,
+                    SourceMode::Capture | SourceMode::AudioDevice
+                ) {
+                    self.backend.capture_devices()
+                } else {
+                    Vec::new()
+                };
+                let (browse, enumerate) = source_form(ui, &mut self.added, snapshot, &devices);
+                picker = browse;
+                refresh |= enumerate;
+            });
+        });
+        if refresh {
+            self.video(VideoCommand::RefreshDevices);
+        }
+        if let Some(kind) = picker {
+            self.request_dialog(kind);
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button("Cancel").clicked() {
+                self.state.open_modal = None;
+            }
+            let source = self.added.source();
+            if ui
+                .add_enabled(source.is_some(), egui::Button::new("Add Input"))
+                .clicked()
+                && let Some(source) = source
+                && self.submit_add(source)
+            {
+                self.state.open_modal = None;
+            }
+        });
+    }
+
+    fn submit_add(&mut self, source: InputSourceConfig) -> bool {
+        let title = if self.added.title.trim().is_empty() {
+            format!("{:?}", source.kind())
+        } else {
+            self.added.title.trim().to_owned()
+        };
+        let category = self.added.category;
+        let playback =
+            source.kind().is_time_based() && (self.added.loop_enabled || !self.added.auto_play);
+        let title_override = matches!(source, InputSourceConfig::Title { .. })
+            && (!self.added.title_text.is_empty() || self.added.title_color != [255; 4]);
+        if !playback && !title_override {
+            return self.add(title, category, source);
+        }
+        // Preassign an ID so ordered follow-up commands always address this exact input.
+        let id = InputId::new();
+        if !self.core(CoreCommand::AddInput {
+            id: Some(id),
+            title,
+            short_title: None,
+            category,
+            source,
+            insert_at: None,
+            auto_assign_bus: true,
+        }) {
+            return false;
+        }
+        if playback {
+            self.core(CoreCommand::SetInputLoop {
+                id,
+                enabled: self.added.loop_enabled,
+            });
+            self.core(CoreCommand::SetInputAutoPlayback {
+                id,
+                auto_play: self.added.auto_play,
+                auto_restart: false,
+                auto_pause_out: false,
+            });
+        }
+        if self.added.mode == SourceMode::Title && !self.added.title_text.is_empty() {
+            self.core(CoreCommand::SetInputTextField {
+                id,
+                field_name: "headline".into(),
+                value: self.added.title_text.clone(),
+            });
+        }
+        if self.added.mode == SourceMode::Title && self.added.title_color != [255; 4] {
+            self.core(CoreCommand::SetInputColorField {
+                id,
+                field_name: "accent".into(),
+                rgba: self.added.title_color,
+            });
+        }
+        true
+    }
+}
+
+fn default_source(mode: SourceMode) -> InputSourceConfig {
+    match mode {
+        SourceMode::Blank | SourceMode::Virtual => InputSourceConfig::Blank,
+        SourceMode::Color => InputSourceConfig::Color {
+            rgba: [0, 0, 0, 255],
+        },
+        SourceMode::Pattern => InputSourceConfig::TestPattern {
+            pattern: TestPatternKind::SmpteBars,
+            animated: false,
+        },
+        SourceMode::Video => InputSourceConfig::VideoFile {
+            path: String::new(),
+        },
+        SourceMode::Playlist => InputSourceConfig::Playlist {
+            items: Vec::new(),
+            shuffle: false,
+        },
+        SourceMode::Image => InputSourceConfig::Image {
+            path: String::new(),
+        },
+        SourceMode::Sequence => InputSourceConfig::ImageSequence {
+            directory: String::new(),
+            fps: FrameRate::new(30, 1),
+        },
+        SourceMode::AudioFile => InputSourceConfig::AudioFile {
+            path: String::new(),
+        },
+        SourceMode::AudioDevice => InputSourceConfig::AudioDevice {
+            device_id: String::new(),
+            channels: 2,
+            sample_rate_hz: None,
+            loopback: false,
+        },
+        SourceMode::Capture => InputSourceConfig::CaptureDevice {
+            device_id: String::new(),
+            width: None,
+            height: None,
+            fps: None,
+            pixel_format: None,
+        },
+        SourceMode::Screen => InputSourceConfig::ScreenCapture {
+            target: ScreenCaptureTarget::Display(0),
+            capture_cursor: true,
+        },
+        SourceMode::Network => InputSourceConfig::NetworkStream {
+            protocol: StreamProtocol::Srt,
+            url: String::new(),
+            latency_ms: 120,
+        },
+        SourceMode::Title => InputSourceConfig::Title {
+            template_path: TITLE_TEMPLATES[0].1.to_owned(),
+        },
+        SourceMode::Mix => InputSourceConfig::Mix { mix: MixId::Mix2 },
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn source_form(
+    ui: &mut Ui,
+    draft: &mut AddInputDraft,
+    snapshot: &StudioSnapshot,
+    devices: &[CaptureDeviceOption],
+) -> (Option<FileDialogKind>, bool) {
+    let mut browse = None;
+    let mut refresh = false;
+    if draft.mode == SourceMode::Virtual {
+        input_choice(ui, "Source input", snapshot, &mut draft.virtual_input, None);
+        return (None, false);
+    }
+    match &mut draft.source {
+        InputSourceConfig::Blank | InputSourceConfig::Virtual { .. } => {}
+        InputSourceConfig::Color { rgba } => {
+            ui.label("Solid color");
+            rgba_editor(ui, rgba);
+        }
+        InputSourceConfig::TestPattern { pattern, animated } => {
+            choose(
+                ui,
+                "Pattern",
+                pattern,
+                &[
+                    TestPatternKind::SmpteBars,
+                    TestPatternKind::ColorBars75,
+                    TestPatternKind::Checkerboard,
+                    TestPatternKind::MovingSweep,
+                    TestPatternKind::Grid,
+                ],
+            );
+            ui.checkbox(animated, "Animated");
+        }
+        InputSourceConfig::VideoFile { path } => {
+            browse = path_field(ui, "Media file", path, FileDialogKind::SelectMediaFile);
+        }
+        InputSourceConfig::Image { path } => {
+            browse = path_field(ui, "Image file", path, FileDialogKind::SelectImageOrFolder);
+        }
+        InputSourceConfig::ImageSequence { directory, fps } => {
+            browse = path_field(
+                ui,
+                "Sequence folder",
+                directory,
+                FileDialogKind::SelectImageFolder,
+            );
+            frame_rate(ui, fps);
+        }
+        InputSourceConfig::AudioFile { path } => {
+            browse = path_field(ui, "Audio file", path, FileDialogKind::SelectAudioFile);
+        }
+        InputSourceConfig::AudioDevice {
+            device_id,
+            channels,
+            sample_rate_hz,
+            loopback,
+        } => {
+            refresh = device_field(ui, devices, device_id, true);
+            ui.add(egui::Slider::new(channels, 1..=16).text("Channels"));
+            optional_number(ui, "Sample rate (Hz)", sample_rate_hz, 8_000..=192_000);
+            ui.checkbox(loopback, "Loopback");
+        }
+        InputSourceConfig::CaptureDevice {
+            device_id,
+            width,
+            height,
+            fps,
+            pixel_format,
+        } => {
+            refresh = device_field(ui, devices, device_id, false);
+            optional_number(ui, "Width", width, 1..=7680);
+            optional_number(ui, "Height", height, 1..=4320);
+            let mut custom = fps.is_some();
+            if ui.checkbox(&mut custom, "Custom frame rate").changed() {
+                *fps = custom.then(|| FrameRate::new(30, 1));
+            }
+            if let Some(fps) = fps {
+                frame_rate(ui, fps);
+            }
+            let mut format = pixel_format.clone().unwrap_or_default();
+            if text(ui, "Pixel format", &mut format) {
+                *pixel_format = (!format.is_empty()).then_some(format);
+            }
+        }
+        InputSourceConfig::ScreenCapture {
+            target,
+            capture_cursor,
+        } => {
+            let mut window = matches!(target, ScreenCaptureTarget::Window { .. });
+            if ui.checkbox(&mut window, "Capture window").changed() {
+                *target = if window {
+                    ScreenCaptureTarget::Window {
+                        title_hint: String::new(),
+                        handle_hint: None,
+                    }
+                } else {
+                    ScreenCaptureTarget::Display(0)
+                };
+            }
+            match target {
+                ScreenCaptureTarget::Display(index) => {
+                    ui.add(egui::DragValue::new(index).prefix("Display "));
+                }
+                ScreenCaptureTarget::Window { title_hint, .. } => {
+                    text(ui, "Window title", title_hint);
+                }
+            }
+            ui.checkbox(capture_cursor, "Capture cursor");
+        }
+        InputSourceConfig::NetworkStream {
+            protocol,
+            url,
+            latency_ms,
+        } => {
+            choose(
+                ui,
+                "Protocol",
+                protocol,
+                &[
+                    StreamProtocol::Srt,
+                    StreamProtocol::Rtmp,
+                    StreamProtocol::Rtsp,
+                    StreamProtocol::HttpHls,
+                    StreamProtocol::Ndi,
+                    StreamProtocol::WebRtc,
+                ],
+            );
+            text(ui, "URL and port", url);
+            ui.add(
+                egui::DragValue::new(latency_ms)
+                    .range(0..=30_000)
+                    .prefix("Latency ")
+                    .suffix(" ms"),
+            );
+        }
+        InputSourceConfig::Title { template_path } => {
+            let selected = TITLE_TEMPLATES
+                .iter()
+                .find(|(_, path)| path == template_path)
+                .map_or("Custom SVG", |(title, _)| *title);
+            egui::ComboBox::from_label("Template")
+                .selected_text(selected)
+                .show_ui(ui, |ui| {
+                    for (title, path) in TITLE_TEMPLATES {
+                        ui.selectable_value(template_path, path.to_owned(), title);
+                    }
+                });
+            browse = path_field(
+                ui,
+                "Template path",
+                template_path,
+                FileDialogKind::SelectImageOrFolder,
+            );
+            text(ui, "Text override", &mut draft.title_text);
+            ui.label("Accent color");
+            rgba_editor(ui, &mut draft.title_color);
+        }
+        InputSourceConfig::Playlist { items, shuffle } => {
+            let mut remove = None;
+            for (index, entry) in items.iter_mut().enumerate() {
+                ui.push_id(index, |ui| {
+                    text(ui, "Path", &mut entry.path);
+                    text(ui, "Title", &mut entry.title);
+                    ui.add(
+                        egui::DragValue::new(&mut entry.duration_ms)
+                            .prefix("Duration ")
+                            .suffix(" ms"),
+                    );
+                    if ui.button("Remove item").clicked() {
+                        remove = Some(index);
+                    }
+                });
+            }
+            if let Some(index) = remove {
+                items.remove(index);
+            }
+            if ui.button("Browse for playlist item…").clicked() {
+                browse = Some(FileDialogKind::SelectMediaFile);
+            }
+            if ui.button("Add playlist item").clicked() {
+                items.push(PlaylistEntry {
+                    path: String::new(),
+                    title: String::new(),
+                    duration_ms: 0,
+                });
+            }
+            ui.checkbox(shuffle, "Shuffle");
+        }
+        InputSourceConfig::Mix { mix } => {
+            choose(ui, "Auxiliary mix", mix, &MixId::ALL[1..]);
+        }
+    }
+    if draft.source.kind().is_time_based() {
+        ui.checkbox(&mut draft.loop_enabled, "Loop");
+        ui.checkbox(&mut draft.auto_play, "Auto-play on transition");
+    }
+    (browse, refresh)
+}
+
+pub(super) fn rgba_editor(ui: &mut Ui, rgba: &mut [u8; 4]) -> bool {
+    ui.color_edit_button_srgba_unmultiplied(rgba).changed()
+}
+
+fn path_field(
+    ui: &mut Ui,
+    label: &str,
+    path: &mut String,
+    kind: FileDialogKind,
+) -> Option<FileDialogKind> {
+    text(ui, label, path);
+    ui.button("Browse…").clicked().then_some(kind)
+}
+
+fn device_field(
+    ui: &mut Ui,
+    devices: &[CaptureDeviceOption],
+    id: &mut String,
+    audio: bool,
+) -> bool {
+    let selected = devices
+        .iter()
+        .find(|device| device.audio == audio && device.id == *id)
+        .map_or("Select device", |device| &device.label);
+    egui::ComboBox::from_label("Devices")
+        .selected_text(selected)
+        .show_ui(ui, |ui| {
+            for device in devices.iter().filter(|device| device.audio == audio) {
+                ui.selectable_value(id, device.id.clone(), &device.label);
+            }
+        });
+    text(ui, "Device ID", id);
+    ui.button("Refresh devices").clicked()
+}
+
+fn frame_rate(ui: &mut Ui, fps: &mut FrameRate) {
+    ui.horizontal(|ui| {
+        ui.label("Frame rate");
+        ui.add(egui::DragValue::new(&mut fps.num).range(1..=u32::MAX));
+        ui.label("/");
+        ui.add(egui::DragValue::new(&mut fps.den).range(1..=u32::MAX));
+    });
+}
+
+fn optional_number(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut Option<u32>,
+    range: std::ops::RangeInclusive<u32>,
+) {
+    let mut number = value.unwrap_or(0);
+    if ui
+        .add(
+            egui::DragValue::new(&mut number)
+                .range(0..=*range.end())
+                .prefix(format!("{label} ")),
+        )
+        .on_hover_text("0 uses the device default")
+        .changed()
+    {
+        *value = (number != 0).then(|| number.max(*range.start()));
+    }
+}

@@ -1,0 +1,315 @@
+use openmix_audio::{AudioCommand, AudioTarget};
+use openmix_compositor::SharedTextureHandle;
+use openmix_core::{
+    AudioBusId, AudioMeterFrame, CoreCommand, InputCategory, InputId, MixId, StudioEvent,
+    StudioSnapshot,
+};
+use openmix_video::VideoCommand;
+
+/// Errors returned by non-blocking command dispatch from `openmix-ui`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiDispatchError {
+    QueueFull,
+    Disconnected,
+}
+
+/// Real-time video/system telemetry aggregated by `openmix-app` for footer display.
+/// Note: Master audio LUFS is read from `AudioMeterFrame.master_loudness`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TelemetrySnapshot {
+    pub fps_actual: f32,
+    pub fps_target: f32,
+    pub render_ms: f32,
+    pub cpu_pct: f32,
+    pub gpu_pct: f32,
+    pub dropped_compositor: u64,
+    pub dropped_encoder: u64,
+}
+
+/// App-level notifications delivered to `openmix-ui` outside `openmix-core::StudioEvent`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiNotice {
+    RecoveryAvailable { timestamp: String },
+    PresetSaved { path: std::path::PathBuf },
+    DispatchFailed(UiDispatchError),
+    FileIoError(String),
+}
+
+/// Normalized keyboard event forwarded to `openmix-app` / `ShortcutEngine` (`02` §6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiKeyEvent {
+    pub key: String, // e.g. "Space", "Enter", "F1", "Digit1"
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub meta: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortcutHandled {
+    Consumed,
+    Unhandled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileDialogKind {
+    OpenPreset,
+    SavePresetAs,
+    SelectMediaFile,
+    SelectImageOrFolder,
+    SelectImageFolder,
+    SelectAudioFile,
+    SelectRecordDirectory,
+    SelectIsoDirectory,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileDialogRequest {
+    pub request_id: u64,
+    pub kind: FileDialogKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileDialogResult {
+    pub request_id: u64,
+    pub kind: FileDialogKind,
+    pub path: Option<std::path::PathBuf>,
+}
+
+/// Backend boundary decoupling `openmix-ui` from live threads, GPU, and OS dialogs.
+pub trait UiBackend: Send + Sync + std::fmt::Debug {
+    /// Submit any pending compositor pass to the shared queue before egui paints.
+    /// A backend that publishes already-submitted surfaces can leave this empty.
+    fn prepare_frame(&self) {}
+    fn snapshot(&self) -> std::sync::Arc<StudioSnapshot>;
+    fn meters(&self) -> std::sync::Arc<AudioMeterFrame>;
+    fn telemetry(&self) -> TelemetrySnapshot;
+    fn surface_handles(&self) -> std::sync::Arc<[SharedTextureHandle]>;
+    fn poll_events(&self) -> Vec<StudioEvent>;
+    fn poll_notices(&self) -> Vec<UiNotice>;
+    fn dispatch_core(&self, cmd: CoreCommand) -> Result<(), UiDispatchError>;
+    fn dispatch_audio(&self, cmd: AudioCommand) -> Result<(), UiDispatchError>;
+    fn dispatch_video(&self, cmd: VideoCommand) -> Result<(), UiDispatchError>;
+    /// Queue preset I/O on a background worker and eventually publish the resulting core event or notice.
+    fn open_preset(&self, path: &std::path::Path) -> Result<(), UiNotice>;
+    /// Queue save and report completion with `UiNotice::PresetSaved` after `MarkPresetSaved`.
+    fn save_preset(&self, path: &std::path::Path, name: &str) -> Result<(), UiNotice>;
+    fn restore_recovery(&self) -> Result<(), UiNotice>;
+    fn discard_recovery(&self) -> Result<(), UiNotice>;
+    /// Forwards non-text-focused key presses to `ShortcutEngine` (`02` §6) before built-in defaults run.
+    fn forward_key_event(&self, event: UiKeyEvent) -> ShortcutHandled;
+    fn request_file_dialog(&self, req: FileDialogRequest);
+    fn poll_file_dialog_results(&self) -> Vec<FileDialogResult>;
+    /// Installs a wakeup callback for asynchronous snapshots and events.
+    fn connect_repaint(&self, _ctx: &egui::Context) {}
+    /// Latest application-owned output configuration.
+    fn output_config(&self) -> Option<openmix_video::OutputSinkConfig> {
+        None
+    }
+    fn output_stats(&self, _channel: u8) -> Option<openmix_video::StreamStats> {
+        None
+    }
+    fn free_record_bytes(&self) -> Option<u64> {
+        None
+    }
+    fn capture_devices(&self) -> Vec<CaptureDeviceOption> {
+        Vec::new()
+    }
+    fn shortcut_rules(&self) -> Vec<ShortcutRule> {
+        Vec::new()
+    }
+    fn apply_shortcut_edit(&self, _edit: ShortcutEdit) -> Result<(), UiNotice> {
+        Err(UiNotice::FileIoError(
+            "Shortcut editing is unavailable".into(),
+        ))
+    }
+    /// A color picked from a backend-provided preview, if sampling is supported.
+    fn request_preview_color(&self, _input: InputId) {}
+    fn poll_preview_colors(&self) -> Vec<(InputId, [u8; 3])> {
+        Vec::new()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CardDensity {
+    Compact,
+    #[default]
+    Standard,
+    Large,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RackViewMode {
+    #[default]
+    Grid,
+    List,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MixerFilter {
+    #[default]
+    All,
+    ActiveOnly,
+    BusesOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InputSettingsTab {
+    #[default]
+    General,
+    PositionCrop,
+    ColorCorrection,
+    Keying,
+    Layers,
+    AudioDsp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OutputSettingsTab {
+    #[default]
+    Streaming,
+    Recording,
+    IsoRecord,
+    ExternalFullscreen,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveModal {
+    AddInput,
+    InputSettings {
+        input_id: InputId,
+        tab: InputSettingsTab,
+    },
+    BusDsp {
+        bus: AudioBusId,
+    },
+    OutputSettings(OutputSettingsTab),
+    ShortcutsAndTriggers,
+    ConfirmDirtyPreset,
+    ConfirmRemoveOnAir {
+        input_id: InputId,
+    },
+    About,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingPresetAction {
+    NewPreset,
+    OpenPreset,
+    CloseApp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastSeverity {
+    Info,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToastMessage {
+    pub severity: ToastSeverity,
+    pub text: String,
+    pub remaining_ms: u32,
+}
+
+/// Presentation-only UI state owned by `openmix-ui`.
+/// Authoritative switcher state (including `preset_dirty` and `tbar`) lives in `StudioSnapshot`.
+#[derive(Debug, Clone)]
+pub struct StudioUiState {
+    pub active_mix: MixId,
+    pub tbar_dragging: bool,
+    pub tbar_drag_start_y: f32,
+    pub tbar_drag_start_raw: f32,
+    pub active_category: Option<InputCategory>, // None = All
+    pub search_query: String,
+    pub search_focus_requested: bool,
+    pub card_density: CardDensity,
+    pub view_mode: RackViewMode,
+    pub mixer_collapsed: bool,
+    pub mixer_filter: MixerFilter,
+    pub show_unused_buses: bool,
+    pub show_safe_guides: bool,
+    pub double_click_cuts: bool,
+    pub ui_scale: f32, // 0.85..=1.50
+    pub active_preset_path: Option<std::path::PathBuf>,
+    pub recovery_banner_timestamp: Option<String>,
+    pub open_modal: Option<ActiveModal>,
+    pub modal_key_capture_active: bool,
+    pub pending_preset_action: Option<PendingPresetAction>,
+    pub local_clip_latched: std::collections::HashMap<AudioTarget, bool>,
+    pub toasts: Vec<ToastMessage>,
+}
+
+impl Default for StudioUiState {
+    fn default() -> Self {
+        Self {
+            active_mix: MixId::Main,
+            tbar_dragging: false,
+            tbar_drag_start_y: 0.0,
+            tbar_drag_start_raw: 0.0,
+            active_category: None,
+            search_query: String::new(),
+            search_focus_requested: false,
+            card_density: CardDensity::default(),
+            view_mode: RackViewMode::default(),
+            mixer_collapsed: false,
+            mixer_filter: MixerFilter::default(),
+            show_unused_buses: true,
+            show_safe_guides: false,
+            double_click_cuts: true,
+            ui_scale: 1.0,
+            active_preset_path: None,
+            recovery_banner_timestamp: None,
+            open_modal: None,
+            modal_key_capture_active: false,
+            pending_preset_action: None,
+            local_clip_latched: std::collections::HashMap::new(),
+            toasts: Vec::new(),
+        }
+    }
+}
+
+/// A device reported by the application after an asynchronous enumeration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureDeviceOption {
+    pub id: String,
+    pub label: String,
+    pub audio: bool,
+}
+
+/// Application-owned event binding exposed through the UI boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActivatorEvent {
+    OnTransitionIn,
+    OnTransitionOut,
+    OnCompletion,
+    OnOverlayIn,
+    OnOverlayOut,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuleTrigger {
+    Keyboard(UiKeyEvent),
+    Activator(ActivatorEvent),
+}
+
+/// Preserves the host function names and values without depending on openmix-api.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortcutRule {
+    pub id: Option<u64>,
+    pub enabled: bool,
+    pub trigger: RuleTrigger,
+    pub function: String,
+    pub input: Option<InputId>,
+    pub value: String,
+    pub duration_ms: u32,
+    pub delay_ms: u32,
+    pub mix: MixId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShortcutEdit {
+    Upsert(ShortcutRule),
+    Remove(u64),
+}

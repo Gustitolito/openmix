@@ -7,3 +7,26 @@ repository.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+default = []
+desktop = ["dep:eframe", "dep:rfd"]
+
+[dependencies]
+# egui PR #9018 lets eframe and openmix-compositor share wgpu 31.
+egui = { git = "https://github.com/emilk/egui.git", rev = "919318047be52750242306255afcc20126c56cd9", default-features = false, features = ["default_fonts"] }
+eframe = { git = "https://github.com/emilk/egui.git", rev = "919318047be52750242306255afcc20126c56cd9", optional = true, default-features = false, features = ["wgpu", "accesskit", "default_fonts", "wayland", "x11"] }
+rfd = { version = "0.17", optional = true }
+openmix-core = { path = "../openmix-core" }
+openmix-compositor = { path = "../openmix-compositor" }
+openmix-audio = { path = "../openmix-audio" }
+openmix-video = { path = "../openmix-video" }
+tracing = "0.1"
+
+[dev-dependencies]
+criterion = "0.7"
+
+
+[[bench]]
+name = "studio_frame"
+harness = false

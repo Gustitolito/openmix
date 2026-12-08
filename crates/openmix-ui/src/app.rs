@@ -1,0 +1,821 @@
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use egui::{Context, Key, Rect, Ui, ViewportCommand, pos2, vec2};
+use openmix_audio::{AudioCommand, AudioTarget};
+use openmix_core::{
+    AudioBusId, AudioMeterFrame, CoreCommand, InputCategory, InputId, InputSourceConfig,
+    InputState, MixId, OverlayChannel, OverlayState, SlotNumber, StudioEventKind, StudioSnapshot,
+    TransitionSlotIndex,
+};
+use openmix_video::{OutputSinkConfig, VideoCommand};
+
+use crate::backend::{
+    ActiveModal, FileDialogKind, FileDialogRequest, FileDialogResult, InputSettingsTab,
+    OutputSettingsTab, PendingPresetAction, ShortcutHandled, StudioUiState, TelemetrySnapshot,
+    ToastMessage, ToastSeverity, UiBackend, UiDispatchError, UiKeyEvent, UiNotice,
+};
+use crate::dialogs::{AddInputDraft, ShortcutDraft};
+use crate::palette::{BORDER_SUBTLE, STATUS_WARN, TALLY_PROGRAM, TEXT_PRIMARY, icon, install};
+use crate::{SurfaceCache, TextureRegistry};
+
+/// Responsive layout measured in logical points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Breakpoint {
+    Wide,
+    Standard,
+    Compact,
+}
+
+impl Breakpoint {
+    #[must_use]
+    pub fn for_width(width: f32) -> Self {
+        if width >= 1500.0 {
+            Self::Wide
+        } else if width >= 1180.0 {
+            Self::Standard
+        } else {
+            Self::Compact
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct FrameData {
+    pub snapshot: Arc<StudioSnapshot>,
+    pub meters: Arc<AudioMeterFrame>,
+    pub telemetry: TelemetrySnapshot,
+}
+
+/// Presentation state and egui frame renderer shared by desktop and headless callers.
+#[derive(Debug)]
+pub struct StudioApp {
+    pub state: StudioUiState,
+    pub surfaces: SurfaceCache,
+    pub breakpoint: Breakpoint,
+    pub monitor_rects: [Rect; 2],
+    pub(crate) backend: Arc<dyn UiBackend>,
+    pub(crate) added: AddInputDraft,
+    pub(crate) output: Option<OutputSinkConfig>,
+    pub(crate) shortcuts: ShortcutDraft,
+    pub(crate) editing_preset_path: Option<PathBuf>,
+    pub(crate) preset_name: String,
+    pub(crate) tbar_last_raw: Option<f32>,
+    pub(crate) transition_slot: Option<(MixId, TransitionSlotIndex, u64)>,
+    pub(crate) clip_clear_pending: HashSet<AudioTarget>,
+    pub(crate) lock_aspect: bool,
+    pub(crate) layout_height: f32,
+    pub(crate) mixer_width: Option<f32>,
+    configured: bool,
+    compact_open: bool,
+    close_allowed: bool,
+    saving_path: Option<PathBuf>,
+    next_dialog_id: u64,
+    dialogs: HashMap<u64, FileDialogKind>,
+}
+
+impl StudioApp {
+    #[must_use]
+    pub fn new(backend: Arc<dyn UiBackend>) -> Self {
+        Self {
+            state: StudioUiState::default(),
+            surfaces: SurfaceCache::default(),
+            breakpoint: Breakpoint::Standard,
+            monitor_rects: [Rect::NOTHING; 2],
+            backend,
+            added: AddInputDraft::default(),
+            output: None,
+            shortcuts: ShortcutDraft::default(),
+            editing_preset_path: None,
+            preset_name: "Untitled".into(),
+            tbar_last_raw: None,
+            transition_slot: None,
+            clip_clear_pending: HashSet::new(),
+            lock_aspect: false,
+            layout_height: 0.42,
+            mixer_width: None,
+            configured: false,
+            compact_open: false,
+            close_allowed: false,
+            saving_path: None,
+            next_dialog_id: 0,
+            dialogs: HashMap::new(),
+        }
+    }
+
+    /// Run inside an egui pass. The host submits its compositor work before this call.
+    pub fn show(&mut self, ui: &mut Ui, textures: &mut impl TextureRegistry) {
+        self.backend.prepare_frame();
+        let handles = self.backend.surface_handles();
+        self.surfaces.sync(&handles, textures);
+        self.show_registered(ui);
+    }
+
+    /// Draw using registrations supplied by the host renderer.
+    pub fn show_registered(&mut self, root: &mut Ui) {
+        let ctx = root.ctx().clone();
+        if !self.configured {
+            install(&ctx);
+            self.backend.connect_repaint(&ctx);
+            self.configured = true;
+        }
+        ctx.set_zoom_factor(self.state.ui_scale.clamp(0.85, 1.50));
+        let frame = FrameData {
+            snapshot: self.backend.snapshot(),
+            meters: self.backend.meters(),
+            telemetry: self.backend.telemetry(),
+        };
+        self.poll(&ctx, &frame.snapshot);
+        let keyboard_was_focused = ctx.egui_wants_keyboard_input();
+        self.breakpoint = Breakpoint::for_width(ctx.content_rect().width());
+
+        egui::CentralPanel::default().show(root, |ui| {
+            self.top_bar(ui, &frame.snapshot);
+            self.recovery(ui);
+            let space = ui.available_rect_before_wrap();
+            let footer_height = if self.breakpoint == Breakpoint::Wide {
+                38.0
+            } else {
+                59.0
+            };
+            let workspace_height = (space.height() - footer_height - 12.0).max(0.0);
+            let height = (workspace_height * self.layout_height).clamp(
+                240.0_f32.min(workspace_height),
+                (space.height() * 0.65).max(240.0).min(workspace_height),
+            );
+            let top = Rect::from_min_size(space.min, vec2(space.width(), height));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(top), |ui| {
+                self.deck(ui, &frame);
+            });
+            let split = Rect::from_min_size(top.left_bottom(), vec2(top.width(), 8.0));
+            let resize = ui.interact(
+                split,
+                ui.scope_id().with("top splitter"),
+                egui::Sense::drag(),
+            );
+            ui.painter().hline(
+                split.x_range(),
+                split.center().y,
+                egui::Stroke::new(1.0, BORDER_SUBTLE),
+            );
+            if resize
+                .on_hover_cursor(egui::CursorIcon::ResizeVertical)
+                .dragged()
+            {
+                self.layout_height = (self.layout_height
+                    + ctx.input(|i| i.pointer.delta().y) / workspace_height.max(1.0))
+                .clamp(0.25, 0.65);
+            }
+
+            let bottom = Rect::from_min_max(
+                split.left_bottom(),
+                pos2(space.right(), space.bottom() - footer_height - 4.0),
+            );
+            self.workspace(ui, bottom, &frame);
+            let footer = Rect::from_min_max(pos2(space.left(), bottom.bottom() + 4.0), space.max);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
+                self.transport(ui, &frame);
+            });
+        });
+        self.modals(&ctx, &frame.snapshot);
+        self.keyboard(&ctx, &frame.snapshot, keyboard_was_focused);
+        self.toast_area(&ctx);
+        if is_animating(&frame) {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+    }
+
+    fn workspace(&mut self, ui: &mut Ui, rect: Rect, frame: &FrameData) {
+        let compact = self.breakpoint == Breakpoint::Compact;
+        let collapsed = if compact {
+            !self.compact_open
+        } else {
+            self.state.mixer_collapsed
+        };
+        let default = rect.width()
+            * if self.breakpoint == Breakpoint::Wide {
+                0.32
+            } else {
+                0.30
+            };
+        let max = (rect.width() * 0.55).min(rect.width() - 426.0).max(32.0);
+        let width = if collapsed {
+            32.0
+        } else {
+            self.mixer_width
+                .unwrap_or(default)
+                .clamp(280.0_f32.min(max), max)
+        };
+        let mixer_rect = Rect::from_min_max(pos2(rect.right() - width, rect.top()), rect.max);
+        let rack_rect = Rect::from_min_max(
+            rect.min,
+            pos2((mixer_rect.left() - 6.0).max(rect.left()), rect.bottom()),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rack_rect), |ui| {
+            ui.set_clip_rect(rack_rect.intersect(ui.clip_rect()));
+            self.rack(ui, frame);
+        });
+        if !collapsed {
+            let gutter = Rect::from_min_max(rack_rect.right_top(), mixer_rect.left_bottom());
+            let resize = ui.interact(
+                gutter,
+                ui.scope_id().with("mixer splitter"),
+                egui::Sense::drag(),
+            );
+            if resize
+                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+                .dragged()
+            {
+                self.mixer_width = Some(
+                    (width - ui.input(|i| i.pointer.delta().x)).clamp(280.0_f32.min(max), max),
+                );
+            }
+        }
+        ui.scope_builder(egui::UiBuilder::new().max_rect(mixer_rect), |ui| {
+            ui.set_clip_rect(mixer_rect.intersect(ui.clip_rect()));
+            if collapsed {
+                if icon(ui, "‹", "Expand audio mixer").clicked() {
+                    if compact {
+                        self.compact_open = true;
+                    } else {
+                        self.state.mixer_collapsed = false;
+                    }
+                }
+            } else if self.mixer(ui, frame) {
+                if compact {
+                    self.compact_open = false;
+                } else {
+                    self.state.mixer_collapsed = true;
+                }
+            }
+        });
+    }
+
+    fn top_bar(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot) {
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("OpenMix");
+            ui.separator();
+            if ui.button("New").on_hover_text("Ctrl+N").clicked() {
+                self.guard_preset(snapshot, PendingPresetAction::NewPreset);
+            }
+            if ui.button("Open…").on_hover_text("Ctrl+O").clicked() {
+                self.guard_preset(snapshot, PendingPresetAction::OpenPreset);
+            }
+            if ui
+                .button(if snapshot.preset_dirty {
+                    "Save *"
+                } else {
+                    "Save"
+                })
+                .on_hover_text("Ctrl+S")
+                .clicked()
+            {
+                self.save(false);
+            }
+            if ui
+                .button("Save As…")
+                .on_hover_text("Ctrl+Shift+S")
+                .clicked()
+            {
+                self.save(true);
+            }
+            ui.label(&self.preset_name);
+            ui.separator();
+            for mix in MixId::ALL {
+                ui.selectable_value(
+                    &mut self.state.active_mix,
+                    mix,
+                    format!("M{}", mix.index() + 1),
+                );
+            }
+            ui.separator();
+            if ui.button("Shortcuts").clicked() {
+                self.state.open_modal = Some(ActiveModal::ShortcutsAndTriggers);
+            }
+            if ui.button("Settings").clicked() {
+                self.state.open_modal =
+                    Some(ActiveModal::OutputSettings(OutputSettingsTab::Streaming));
+            }
+            if icon(ui, "?", "About OpenMix").clicked() {
+                self.state.open_modal = Some(ActiveModal::About);
+            }
+        });
+        ui.separator();
+    }
+
+    pub(crate) fn core(&mut self, cmd: CoreCommand) -> bool {
+        let result = self.backend.dispatch_core(cmd);
+        self.dispatched(result)
+    }
+
+    pub(crate) fn audio(&mut self, cmd: AudioCommand) -> bool {
+        let result = self.backend.dispatch_audio(cmd);
+        self.dispatched(result)
+    }
+
+    pub(crate) fn video(&mut self, cmd: VideoCommand) -> bool {
+        let result = self.backend.dispatch_video(cmd);
+        self.dispatched(result)
+    }
+
+    fn dispatched(&mut self, result: Result<(), UiDispatchError>) -> bool {
+        if let Err(error) = result {
+            tracing::warn!(?error, "Studio command was not queued");
+            self.notice(UiNotice::DispatchFailed(error));
+            false
+        } else {
+            true
+        }
+    }
+
+    pub(crate) fn notice(&mut self, notice: UiNotice) {
+        let (severity, text) = match notice {
+            UiNotice::RecoveryAvailable { timestamp } => {
+                self.state.recovery_banner_timestamp = Some(timestamp);
+                return;
+            }
+            UiNotice::PresetSaved { path } => {
+                self.set_preset_path(path);
+                (ToastSeverity::Info, "Preset saved".to_owned())
+            }
+            UiNotice::DispatchFailed(error) => (
+                ToastSeverity::Warning,
+                match error {
+                    UiDispatchError::QueueFull => "Command queue is full".to_owned(),
+                    UiDispatchError::Disconnected => {
+                        "Studio command channel disconnected".to_owned()
+                    }
+                },
+            ),
+            UiNotice::FileIoError(error) => (ToastSeverity::Error, error),
+        };
+        if let Some(last) = self.state.toasts.last_mut()
+            && last.text == text
+            && last.severity == severity
+        {
+            last.remaining_ms = 4500;
+            return;
+        }
+        if self.state.toasts.len() >= 5 {
+            self.state.toasts.remove(0);
+        }
+        self.state.toasts.push(ToastMessage {
+            severity,
+            text,
+            remaining_ms: 4500,
+        });
+    }
+
+    fn poll(&mut self, ctx: &Context, snapshot: &StudioSnapshot) {
+        for event in self.backend.poll_events() {
+            match event.kind {
+                StudioEventKind::StudioReset => {
+                    self.state.active_preset_path = None;
+                    self.preset_name = "Untitled".into();
+                }
+                StudioEventKind::PresetLoaded { name } => {
+                    self.preset_name = name;
+                    if let Some(path) = self.editing_preset_path.take() {
+                        self.state.active_preset_path = Some(path);
+                    }
+                }
+                StudioEventKind::InputRemoved { id, .. } => {
+                    self.state
+                        .local_clip_latched
+                        .remove(&AudioTarget::Input(id));
+                    self.clip_clear_pending.remove(&AudioTarget::Input(id));
+                }
+                StudioEventKind::TransitionCompleted { mix, .. }
+                | StudioEventKind::TransitionCancelled { mix }
+                    if self
+                        .transition_slot
+                        .is_some_and(|(pending_mix, _, revision)| {
+                            pending_mix == mix && revision < event.revision
+                        }) =>
+                {
+                    self.transition_slot = None;
+                }
+                _ => {}
+            }
+        }
+        for notice in self.backend.poll_notices() {
+            let saved = matches!(&notice, UiNotice::PresetSaved { path } if self.saving_path.as_ref() == Some(path));
+            if matches!(
+                notice,
+                UiNotice::FileIoError(_) | UiNotice::DispatchFailed(_)
+            ) && self.saving_path.take().is_some()
+            {
+                self.state.pending_preset_action = None;
+            }
+            self.notice(notice);
+            if saved {
+                self.saving_path = None;
+                if let Some(action) = self.state.pending_preset_action.take() {
+                    self.perform_preset(action);
+                }
+            }
+        }
+        for result in self.backend.poll_file_dialog_results() {
+            if self.dialogs.remove(&result.request_id).as_ref() != Some(&result.kind) {
+                continue;
+            }
+            self.file_result(result);
+        }
+        for (id, color) in self.backend.poll_preview_colors() {
+            if let Some(input) = snapshot.input_by_id(id) {
+                let mut config = input.chroma_key;
+                config.key_color_rgb = color;
+                self.core(CoreCommand::SetInputChromaKey { id, config });
+            }
+        }
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.close_allowed
+            && (snapshot.preset_dirty || self.state.pending_preset_action.is_some())
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            if self.state.pending_preset_action.is_none() {
+                self.guard_preset(snapshot, PendingPresetAction::CloseApp);
+            }
+        }
+        if self.close_allowed {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+
+    pub(crate) fn request_dialog(&mut self, kind: FileDialogKind) {
+        if self.dialogs.values().any(|pending| *pending == kind) {
+            return;
+        }
+        self.next_dialog_id += 1;
+        self.dialogs.insert(self.next_dialog_id, kind.clone());
+        self.backend.request_file_dialog(FileDialogRequest {
+            request_id: self.next_dialog_id,
+            kind,
+        });
+    }
+
+    fn file_result(&mut self, result: FileDialogResult) {
+        let Some(path) = result.path else {
+            if result.kind == FileDialogKind::SavePresetAs {
+                self.state.pending_preset_action = None;
+            }
+            return;
+        };
+        match result.kind {
+            FileDialogKind::OpenPreset => match self.backend.open_preset(&path) {
+                Ok(()) => self.editing_preset_path = Some(path),
+                Err(notice) => self.notice(notice),
+            },
+            FileDialogKind::SavePresetAs => self.save_at(path),
+            FileDialogKind::SelectMediaFile
+            | FileDialogKind::SelectImageOrFolder
+            | FileDialogKind::SelectImageFolder
+            | FileDialogKind::SelectAudioFile => {
+                self.added.accept_file(result.kind, &path);
+            }
+            FileDialogKind::SelectRecordDirectory | FileDialogKind::SelectIsoDirectory => {
+                if let Some(output) = &mut self.output {
+                    if result.kind == FileDialogKind::SelectRecordDirectory {
+                        output.recording.directory = path;
+                    } else {
+                        output.iso_recorder.directory = path;
+                    }
+                }
+            }
+        }
+    }
+
+    fn set_preset_path(&mut self, path: PathBuf) {
+        if let Some(stem) = path.file_stem() {
+            self.preset_name = stem.to_string_lossy().into_owned();
+        }
+        self.state.active_preset_path = Some(path);
+    }
+
+    pub(crate) fn save(&mut self, save_as: bool) {
+        if self.saving_path.is_some() {
+            return;
+        }
+        if let Some(path) = self.state.active_preset_path.clone().filter(|_| !save_as) {
+            self.save_at(path);
+        } else {
+            self.request_dialog(FileDialogKind::SavePresetAs);
+        }
+    }
+
+    fn save_at(&mut self, path: PathBuf) {
+        let name = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or(&self.preset_name);
+        match self.backend.save_preset(&path, name) {
+            Ok(()) => self.saving_path = Some(path),
+            Err(notice) => {
+                self.state.pending_preset_action = None;
+                self.notice(notice);
+            }
+        }
+    }
+
+    pub(crate) fn guard_preset(&mut self, snapshot: &StudioSnapshot, action: PendingPresetAction) {
+        if self.state.pending_preset_action.is_some() {
+            return;
+        }
+        if snapshot.preset_dirty {
+            self.state.pending_preset_action = Some(action);
+            self.state.open_modal = Some(ActiveModal::ConfirmDirtyPreset);
+        } else {
+            self.perform_preset(action);
+        }
+    }
+
+    pub(crate) fn perform_preset(&mut self, action: PendingPresetAction) {
+        match action {
+            PendingPresetAction::NewPreset => {
+                if self.core(CoreCommand::ResetStudio) {
+                    self.editing_preset_path = None;
+                    self.state.active_preset_path = None;
+                    self.preset_name = "Untitled".into();
+                }
+            }
+            PendingPresetAction::OpenPreset => self.request_dialog(FileDialogKind::OpenPreset),
+            PendingPresetAction::CloseApp => self.close_allowed = true,
+        }
+    }
+
+    fn recovery(&mut self, ui: &mut Ui) {
+        if let Some(timestamp) = self.state.recovery_banner_timestamp.clone() {
+            ui.horizontal(|ui| {
+                ui.colored_label(STATUS_WARN, format!("Recovery available · {timestamp}"));
+                let result = if ui.button("Restore Session").clicked() {
+                    Some(self.backend.restore_recovery())
+                } else if ui.button("Discard").clicked() {
+                    Some(self.backend.discard_recovery())
+                } else {
+                    None
+                };
+                match result {
+                    Some(Ok(())) => self.state.recovery_banner_timestamp = None,
+                    Some(Err(notice)) => self.notice(notice),
+                    None => {}
+                }
+            });
+        }
+    }
+
+    fn toast_area(&mut self, ctx: &Context) {
+        if self.state.toasts.is_empty() {
+            return;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let elapsed = ctx.input(|input| (input.unstable_dt * 1000.0).max(0.0) as u32);
+        for toast in &mut self.state.toasts {
+            toast.remaining_ms = toast.remaining_ms.saturating_sub(elapsed);
+        }
+        self.state.toasts.retain(|toast| toast.remaining_ms > 0);
+        egui::Area::new(egui::Id::unique("operator notices"))
+            .anchor(egui::Align2::RIGHT_TOP, vec2(-12.0, 48.0))
+            .show(ctx, |ui| {
+                for toast in &self.state.toasts {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.colored_label(
+                            match toast.severity {
+                                ToastSeverity::Info => TEXT_PRIMARY,
+                                ToastSeverity::Warning => STATUS_WARN,
+                                ToastSeverity::Error => TALLY_PROGRAM,
+                            },
+                            &toast.text,
+                        );
+                    });
+                }
+            });
+        ctx.request_repaint_after(Duration::from_millis(100));
+    }
+
+    fn keyboard(&mut self, ctx: &Context, snapshot: &StudioSnapshot, was_focused: bool) {
+        let escape = ctx.input(|i| i.key_pressed(Key::Escape));
+        if escape {
+            if self.state.modal_key_capture_active {
+                self.state.modal_key_capture_active = false;
+            } else if let Some(modal) = self.state.open_modal.take() {
+                if modal == ActiveModal::ConfirmDirtyPreset {
+                    self.state.pending_preset_action = None;
+                }
+            } else {
+                self.state.search_query.clear();
+            }
+            ctx.memory_mut(|memory| {
+                if let Some(id) = memory.focused() {
+                    memory.surrender_focus(id);
+                }
+            });
+            ctx.request_repaint();
+            return;
+        }
+        let events = ctx.input(|i| i.events.clone());
+        let focus_guard =
+            was_focused || ctx.egui_wants_keyboard_input() || self.state.search_focus_requested;
+        for event in events {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                repeat: false,
+                modifiers,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            let event = UiKeyEvent {
+                key: digit(key)
+                    .map_or_else(|| format!("{key:?}"), |number| format!("Digit{number}")),
+                ctrl: modifiers.ctrl,
+                alt: modifiers.alt,
+                shift: modifiers.shift,
+                meta: modifiers.mac_cmd,
+            };
+            if self.state.modal_key_capture_active {
+                if !matches!(key, Key::Tab) {
+                    self.shortcuts.capture(event);
+                    self.state.modal_key_capture_active = false;
+                }
+                return;
+            }
+            if focus_guard
+                || matches!(
+                    self.state.open_modal,
+                    Some(ActiveModal::ConfirmDirtyPreset | ActiveModal::ConfirmRemoveOnAir { .. })
+                )
+            {
+                return;
+            }
+            if self.backend.forward_key_event(event) == ShortcutHandled::Unhandled {
+                self.default_key(key, modifiers, snapshot);
+                ctx.request_repaint();
+            }
+            if self.state.search_focus_requested {
+                return;
+            }
+        }
+    }
+
+    fn default_key(&mut self, key: Key, mods: egui::Modifiers, snapshot: &StudioSnapshot) {
+        let mix = self.state.active_mix;
+        if mods.alt || mods.mac_cmd {
+            return;
+        }
+        if mods.ctrl {
+            match (key, mods.shift) {
+                (Key::M, false) => {
+                    self.core(CoreCommand::ToggleBusMute {
+                        bus: AudioBusId::Master,
+                    });
+                }
+                (Key::R, false) => {
+                    self.core(CoreCommand::SetRecording {
+                        active: !snapshot.outputs.recording.active,
+                    });
+                }
+                (Key::F, false) => self.state.search_focus_requested = true,
+                (Key::I, false) => self.open_add(),
+                (Key::N, false) => self.guard_preset(snapshot, PendingPresetAction::NewPreset),
+                (Key::O, false) => self.guard_preset(snapshot, PendingPresetAction::OpenPreset),
+                (Key::S, shift) => self.save(shift),
+                _ => {}
+            }
+        } else if mods.shift {
+            if let Some(channel) = digit(key)
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|n| OverlayChannel::ALL.get(n as usize))
+            {
+                let overlay = snapshot.overlay(*channel);
+                if let Some(input) = overlay.input.or(snapshot.mix(MixId::Main).preview) {
+                    self.core(CoreCommand::OverlayToggle {
+                        channel: *channel,
+                        input,
+                    });
+                }
+            }
+        } else {
+            let slot = match key {
+                Key::Enter | Key::F1 => Some(TransitionSlotIndex::Slot1),
+                Key::F2 => Some(TransitionSlotIndex::Slot2),
+                Key::F3 => Some(TransitionSlotIndex::Slot3),
+                Key::F4 => Some(TransitionSlotIndex::Slot4),
+                _ => None,
+            };
+            if let Some(slot) = slot {
+                self.trigger_slot(slot, snapshot);
+            } else if let Some(input) = digit(key)
+                .and_then(|n| SlotNumber::new(if n == 0 { 10 } else { n }))
+                .and_then(|slot| snapshot.input_by_slot(slot))
+            {
+                self.core(CoreCommand::SetPreview {
+                    mix,
+                    input: input.id,
+                });
+            } else if key == Key::Space {
+                self.core(CoreCommand::Cut { mix });
+            } else if key == Key::F9 {
+                self.core(CoreCommand::ToggleFadeToBlack);
+            }
+        }
+    }
+
+    pub(crate) fn trigger_slot(&mut self, slot: TransitionSlotIndex, snapshot: &StudioSnapshot) {
+        let mix = self.state.active_mix;
+        if self.core(CoreCommand::TriggerTransitionSlot {
+            mix,
+            transition_slot: slot,
+            target_input: None,
+        }) {
+            self.transition_slot = Some((mix, slot, snapshot.revision));
+        }
+    }
+
+    pub(crate) fn open_add(&mut self) {
+        self.added = AddInputDraft::default();
+        self.state.open_modal = Some(ActiveModal::AddInput);
+    }
+
+    pub(crate) fn add(
+        &mut self,
+        title: String,
+        category: InputCategory,
+        source: InputSourceConfig,
+    ) -> bool {
+        self.core(CoreCommand::AddInput {
+            id: None,
+            title,
+            short_title: None,
+            category,
+            source,
+            insert_at: None,
+            auto_assign_bus: true,
+        })
+    }
+
+    pub(crate) fn settings(&mut self, input_id: InputId, tab: InputSettingsTab) {
+        self.state.open_modal = Some(ActiveModal::InputSettings { input_id, tab });
+    }
+}
+
+fn digit(key: Key) -> Option<u32> {
+    [
+        Key::Num0,
+        Key::Num1,
+        Key::Num2,
+        Key::Num3,
+        Key::Num4,
+        Key::Num5,
+        Key::Num6,
+        Key::Num7,
+        Key::Num8,
+        Key::Num9,
+    ]
+    .into_iter()
+    .zip(0..=9)
+    .find_map(|(candidate, number)| (candidate == key).then_some(number))
+}
+
+fn is_animating(frame: &FrameData) -> bool {
+    let snapshot = &frame.snapshot;
+    let outputs = &snapshot.outputs;
+    snapshot
+        .inputs
+        .iter()
+        .any(|input| input.playback.state == InputState::Running)
+        || snapshot.mixes.iter().any(|mix| {
+            mix.active_transition.is_some()
+                || mix.fade_to_black.transitioning
+                || mix.fade_to_black.active
+        })
+        || snapshot.overlays.iter().any(|overlay| {
+            matches!(
+                overlay.state,
+                OverlayState::TransitionIn | OverlayState::TransitionOut
+            )
+        })
+        || frame
+            .meters
+            .buses
+            .iter()
+            .chain(frame.meters.inputs.values())
+            .any(|reading| reading.peak_left > 0.000_031_623 || reading.peak_right > 0.000_031_623)
+        || outputs.recording.active
+        || outputs.streaming.any_active()
+        || outputs.iso_recorder.active
+        || outputs.external.active
+}
+
+pub(crate) fn timecode(ms: u64) -> String {
+    let seconds = ms / 1000;
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
