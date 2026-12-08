@@ -1,0 +1,424 @@
+//! The `CoreCommand` enum: every studio state mutation.
+
+use serde::{Deserialize, Serialize};
+
+use crate::audio::{
+    AudioBusId, AudioBusRouting, AudioChannelMode, AudioDspConfig, HeadphonesState,
+};
+use crate::ids::{
+    DynamicSlot, InputId, LayerSlot, MixId, OverlayChannel, ProductionSettings, SlotNumber,
+    StingerSlot, TransitionSlotIndex,
+};
+use crate::input::{InputCategory, InputSourceConfig, InputState, SourceHealth};
+use crate::outputs::{OutputRoutingSource, StreamStatus};
+use crate::overlay::OverlayLayout;
+use crate::preset::StudioPreset;
+use crate::switcher::{StingerConfig, TransitionKind, TransitionSlotConfig};
+use crate::visual::{
+    AspectFitMode, ChromaKeyConfig, ColorCorrectionConfig, CropRect, LayerConfig, LumaKeyConfig,
+    Transform2D3D,
+};
+
+/// All studio state mutations pass through `CoreCommand`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CoreCommand {
+    // --- Clock ---
+    Tick {
+        dt_us: u64,
+    },
+
+    // --- Production Settings ---
+    SetProductionSettings(ProductionSettings),
+
+    // --- Input Rack Management ---
+    AddInput {
+        /// `None` => generate UUID v4.
+        id: Option<InputId>,
+        title: String,
+        short_title: Option<String>,
+        category: InputCategory,
+        source: InputSourceConfig,
+        /// `None` => append at N+1.
+        insert_at: Option<SlotNumber>,
+        /// Default `true`.
+        auto_assign_bus: bool,
+    },
+    DuplicateInput {
+        source: InputId,
+        new_id: Option<InputId>,
+        title: Option<String>,
+    },
+    RemoveInput {
+        id: InputId,
+    },
+    ReorderInput {
+        id: InputId,
+        new_slot: SlotNumber,
+    },
+    RenameInput {
+        id: InputId,
+        title: String,
+        short_title: Option<String>,
+    },
+    SetInputCategory {
+        id: InputId,
+        category: InputCategory,
+    },
+
+    // --- Input Playback & Source Telemetry ---
+    PlayInput {
+        id: InputId,
+    },
+    PauseInput {
+        id: InputId,
+    },
+    PlayPauseInput {
+        id: InputId,
+    },
+    RestartInput {
+        id: InputId,
+    },
+    SeekInput {
+        id: InputId,
+        position_ms: u64,
+    },
+    SetInputLoop {
+        id: InputId,
+        enabled: bool,
+    },
+    SetInputPlaybackRate {
+        id: InputId,
+        rate: f32,
+    },
+    SetInputMarkPoints {
+        id: InputId,
+        mark_in_ms: Option<u64>,
+        mark_out_ms: Option<u64>,
+    },
+    SetInputAutoPlayback {
+        id: InputId,
+        auto_play: bool,
+        auto_restart: bool,
+        auto_pause_out: bool,
+    },
+    /// Ephemeral feedback reported by `openmix-video` / `openmix-audio` threads.
+    ReportInputPlayback {
+        id: InputId,
+        state: InputState,
+        position_ms: u64,
+        duration_ms: u64,
+    },
+    ReportSourceHealth {
+        id: InputId,
+        health: SourceHealth,
+    },
+    ReportInputAudioCapability {
+        id: InputId,
+        has_audio: bool,
+    },
+    /// Select a specific 0-based entry inside an `InputKind::Playlist` input.
+    SelectPlaylistItem {
+        id: InputId,
+        index: usize,
+    },
+
+    // --- Visual Pipeline, Layers & Dynamic Title Fields ---
+    SetInputTransform {
+        id: InputId,
+        transform: Transform2D3D,
+    },
+    ResetInputTransform {
+        id: InputId,
+    },
+    SetInputCrop {
+        id: InputId,
+        crop: CropRect,
+    },
+    SetInputFitMode {
+        id: InputId,
+        fit_mode: AspectFitMode,
+    },
+    SetInputChromaKey {
+        id: InputId,
+        config: ChromaKeyConfig,
+    },
+    SetInputLumaKey {
+        id: InputId,
+        config: LumaKeyConfig,
+    },
+    SetInputColorCorrection {
+        id: InputId,
+        config: ColorCorrectionConfig,
+    },
+    ResetInputColorCorrection {
+        id: InputId,
+    },
+    SetLayer {
+        parent: InputId,
+        layer_slot: LayerSlot,
+        layer: Option<LayerConfig>,
+    },
+    SetLayerVisibility {
+        parent: InputId,
+        layer_slot: LayerSlot,
+        visible: bool,
+    },
+    SetLayerTransform {
+        parent: InputId,
+        layer_slot: LayerSlot,
+        transform: Transform2D3D,
+    },
+    SetLayerCrop {
+        parent: InputId,
+        layer_slot: LayerSlot,
+        crop: CropRect,
+    },
+    SetInputTextField {
+        id: InputId,
+        field_name: String,
+        value: String,
+    },
+    SetInputImageField {
+        id: InputId,
+        field_name: String,
+        path: String,
+    },
+    SetInputColorField {
+        id: InputId,
+        field_name: String,
+        rgba: [u8; 4],
+    },
+
+    // --- Switcher Buses & Transitions ---
+    SetPreview {
+        mix: MixId,
+        input: InputId,
+    },
+    Cut {
+        mix: MixId,
+    },
+    CutDirect {
+        mix: MixId,
+        input: InputId,
+    },
+    StartTransition {
+        mix: MixId,
+        kind: TransitionKind,
+        duration_ms: Option<u32>,
+        target_input: Option<InputId>,
+    },
+    TriggerTransitionSlot {
+        mix: MixId,
+        transition_slot: TransitionSlotIndex,
+        target_input: Option<InputId>,
+    },
+    QuickPlay {
+        mix: MixId,
+        input: InputId,
+    },
+    SetTBar {
+        mix: MixId,
+        position: f32,
+    },
+    ReverseTransition {
+        mix: MixId,
+    },
+    CancelTransition {
+        mix: MixId,
+    },
+    ConfigureTransitionSlot {
+        config: TransitionSlotConfig,
+    },
+    ConfigureStinger {
+        config: StingerConfig,
+    },
+    SetTBarEffect {
+        kind: TransitionKind,
+    },
+    ToggleFadeToBlack,
+    SetFadeToBlack {
+        active: bool,
+        duration_ms: Option<u32>,
+    },
+
+    // --- Overlay Channels 1..4 ---
+    OverlayIn {
+        channel: OverlayChannel,
+        input: InputId,
+    },
+    OverlayOut {
+        channel: OverlayChannel,
+    },
+    OverlayToggle {
+        channel: OverlayChannel,
+        input: InputId,
+    },
+    OverlayPreview {
+        channel: OverlayChannel,
+        input: InputId,
+    },
+    OverlayOff {
+        channel: OverlayChannel,
+    },
+    OverlayAllOff {
+        immediate: bool,
+    },
+    OverlayLast {
+        channel: OverlayChannel,
+    },
+    OverlayZoom {
+        channel: OverlayChannel,
+    },
+    ConfigureOverlay {
+        channel: OverlayChannel,
+        effect: TransitionKind,
+        duration_ms: u32,
+        is_stinger: bool,
+        stinger_slot: Option<StingerSlot>,
+        layout: OverlayLayout,
+        auto_off_ms: Option<u32>,
+    },
+
+    // --- Audio Control Plane ---
+    SetInputVolume {
+        id: InputId,
+        volume: f32,
+    },
+    SetInputGainDb {
+        id: InputId,
+        gain_db: f32,
+    },
+    SetInputBalance {
+        id: InputId,
+        balance: f32,
+    },
+    SetInputMute {
+        id: InputId,
+        muted: bool,
+    },
+    ToggleInputMute {
+        id: InputId,
+    },
+    SetInputSolo {
+        id: InputId,
+        solo: bool,
+    },
+    SetInputSoloPfl {
+        id: InputId,
+        pfl: bool,
+    },
+    SetInputAutoMix {
+        id: InputId,
+        enabled: bool,
+    },
+    SetInputAudioBuses {
+        id: InputId,
+        buses: AudioBusRouting,
+    },
+    ToggleInputAudioBus {
+        id: InputId,
+        bus: AudioBusId,
+    },
+    SetInputAudioDelay {
+        id: InputId,
+        delay_ms: u16,
+    },
+    SetInputAudioChannelMode {
+        id: InputId,
+        mode: AudioChannelMode,
+    },
+    SetInputAudioDsp {
+        id: InputId,
+        dsp: AudioDspConfig,
+    },
+    SetBusVolume {
+        bus: AudioBusId,
+        volume: f32,
+    },
+    SetBusGainDb {
+        bus: AudioBusId,
+        gain_db: f32,
+    },
+    SetBusMute {
+        bus: AudioBusId,
+        muted: bool,
+    },
+    ToggleBusMute {
+        bus: AudioBusId,
+    },
+    SetBusSolo {
+        bus: AudioBusId,
+        solo: bool,
+    },
+    SetBusSendToMaster {
+        bus: AudioBusId,
+        enabled: bool,
+    },
+    SetBusDsp {
+        bus: AudioBusId,
+        dsp: AudioDspConfig,
+    },
+    SetHeadphones {
+        headphones: HeadphonesState,
+    },
+
+    // --- Outputs, Recording, Streaming, ISO Recorder, Fullscreen, Playlist ---
+    SetRecording {
+        active: bool,
+    },
+    SetRecordingPaused {
+        paused: bool,
+    },
+    /// `channel: None` => all 3 channels (1..=3).
+    SetStreaming {
+        channel: Option<u8>,
+        active: bool,
+    },
+    ReportStreamStatus {
+        channel: u8,
+        status: StreamStatus,
+    },
+    SetExternalOutput {
+        active: bool,
+    },
+    SetIsoRecorder {
+        active: bool,
+    },
+    SetIsoRecorderInputs {
+        inputs: Vec<InputId>,
+    },
+    /// `output_index`: 1 or 2.
+    SetFullscreen {
+        output_index: u8,
+        active: bool,
+    },
+    SetFullscreenSource {
+        output_index: u8,
+        source: OutputRoutingSource,
+    },
+    SetPlaylistActive {
+        active: bool,
+        playlist_name: Option<String>,
+    },
+    /// Set 0-based active item index on the studio-level session playlist (`OutputsState::playlist`).
+    SetSessionPlaylistIndex {
+        index: usize,
+    },
+
+    // --- Dynamic Slots ---
+    SetDynamicInput {
+        dynamic_slot: DynamicSlot,
+        input: Option<InputId>,
+    },
+    SetDynamicValue {
+        dynamic_slot: DynamicSlot,
+        value: String,
+    },
+
+    // --- Presets & Session Lifecycle ---
+    LoadPreset {
+        preset: Box<StudioPreset>,
+    },
+    MarkPresetSaved,
+    ResetStudio,
+}

@@ -1,0 +1,690 @@
+//! Versioned, deterministic JSON & TOML preset persistence and transactional
+//! preset validation.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::audio::{
+    AudioBusId, AudioBusRouting, AudioChannelMode, AudioControlState, AudioDspConfig,
+    InputAudioState,
+};
+use crate::error::CoreError;
+use crate::graph;
+use crate::ids::{InputId, MixId, OverlayChannel, ProductionSettings, SlotNumber, StingerSlot};
+use crate::input::{
+    InputCategory, InputDynamicFields, InputRecord, InputSourceConfig, PlaybackState, SourceHealth,
+};
+use crate::num::canonical_zero;
+use crate::outputs::{DynamicSlotsState, OutputRoutingSource, OutputsState};
+use crate::overlay::{OverlayChannelState, OverlayLayout};
+use crate::snapshot::StudioSnapshot;
+use crate::switcher::{MixBusState, TransitionBankState, TransitionKind};
+use crate::validate::{duration_ms, finite};
+use crate::visual::{
+    AspectFitMode, ChromaKeyConfig, ColorCorrectionConfig, CropRect, LayerStack, LumaKeyConfig,
+    Transform2D3D,
+};
+
+/// Required value of `PresetMetadata::format`.
+pub const PRESET_FORMAT_ID: &str = "openmix-preset";
+/// Current (maximum supported) preset schema version.
+pub const PRESET_SCHEMA_VERSION: u32 = 1;
+
+/// On-disk preset encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PresetFormat {
+    Json,
+    Toml,
+}
+
+/// Preset header.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresetMetadata {
+    /// Must equal `"openmix-preset"`.
+    pub format: String,
+    /// Currently `1`.
+    pub schema_version: u32,
+    pub name: String,
+    pub description: String,
+    /// E.g. `"openmix-core 0.1.0"`.
+    pub created_with: String,
+}
+
+/// Persisted playback preferences (excludes ephemeral playhead position & state).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlaybackPreset {
+    pub loop_enabled: bool,
+    pub playback_rate: f32,
+    pub mark_in_ms: Option<u64>,
+    pub mark_out_ms: Option<u64>,
+    pub auto_play_on_transition: bool,
+    pub auto_restart_on_transition: bool,
+    pub auto_pause_on_transition_out: bool,
+}
+
+/// Persisted per-input audio configuration (excludes derived `effective_on_air`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InputAudioPreset {
+    pub has_audio: bool,
+    pub volume: f32,
+    pub gain_db: f32,
+    pub balance: f32,
+    pub muted: bool,
+    pub solo: bool,
+    pub solo_pfl: bool,
+    pub auto_mix: bool,
+    pub buses: AudioBusRouting,
+    pub delay_ms: u16,
+    pub channel_mode: AudioChannelMode,
+    pub dsp: AudioDspConfig,
+}
+
+/// Persisted input configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InputPreset {
+    pub id: InputId,
+    pub slot: SlotNumber,
+    pub title: String,
+    pub short_title: String,
+    pub category: InputCategory,
+    pub source: InputSourceConfig,
+    pub playback: PlaybackPreset,
+    pub transform: Transform2D3D,
+    pub crop: CropRect,
+    pub fit_mode: AspectFitMode,
+    pub chroma_key: ChromaKeyConfig,
+    pub luma_key: LumaKeyConfig,
+    pub color_correction: ColorCorrectionConfig,
+    pub layers: LayerStack,
+    pub dynamic_fields: InputDynamicFields,
+    pub audio: InputAudioPreset,
+}
+
+/// Persisted Program / Preview assignment of one mix bus.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MixBusPreset {
+    pub id: MixId,
+    pub program: Option<InputId>,
+    pub preview: Option<InputId>,
+}
+
+/// Persisted switcher configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitcherPreset {
+    pub mixes: [MixBusPreset; 4],
+    pub ftb_duration_ms: u32,
+    pub ftb_mute_master_audio: bool,
+}
+
+/// Persisted overlay channel configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OverlayPreset {
+    pub channel: OverlayChannel,
+    pub effect: TransitionKind,
+    pub duration_ms: u32,
+    pub is_stinger: bool,
+    pub stinger_slot: Option<StingerSlot>,
+    pub layout: OverlayLayout,
+    pub auto_off_ms: Option<u32>,
+}
+
+/// Persisted stream channel configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamChannelPreset {
+    pub channel: u8,
+    pub profile_name: String,
+    pub destination_label: String,
+}
+
+/// Persisted output configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputsConfigPreset {
+    pub recording_profile: String,
+    pub dual_record: bool,
+    pub stream_channels: [StreamChannelPreset; 3],
+    pub iso_recorder_inputs: Vec<InputId>,
+    pub fullscreen_source_1: OutputRoutingSource,
+    pub fullscreen_source_2: OutputRoutingSource,
+}
+
+/// Complete persisted studio production.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StudioPreset {
+    pub metadata: PresetMetadata,
+    pub production: ProductionSettings,
+    /// Strictly ordered by `SlotNumber` `1..=N`.
+    pub inputs: Vec<InputPreset>,
+    pub switcher: SwitcherPreset,
+    pub overlays: [OverlayPreset; 4],
+    pub transitions: TransitionBankState,
+    pub audio: AudioControlState,
+    pub dynamic_slots: DynamicSlotsState,
+    pub outputs_config: OutputsConfigPreset,
+}
+
+impl StudioPreset {
+    /// Pure snapshot-to-preset conversion usable by lock-free readers (`openmix-ui`,
+    /// `openmix-api`) holding only `Arc<StudioSnapshot>`, without locking `StudioEngine`.
+    #[must_use]
+    pub fn from_snapshot(
+        snapshot: &StudioSnapshot,
+        name: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        let main_ftb = &snapshot.mix(MixId::Main).fade_to_black;
+        let outputs = &snapshot.outputs;
+        Self {
+            metadata: PresetMetadata {
+                format: PRESET_FORMAT_ID.to_owned(),
+                schema_version: PRESET_SCHEMA_VERSION,
+                name: name.into(),
+                description: description.into(),
+                created_with: format!("openmix-core {}", env!("CARGO_PKG_VERSION")),
+            },
+            production: snapshot.production.clone(),
+            inputs: snapshot
+                .inputs
+                .iter()
+                .map(|record| input_to_preset(record))
+                .collect(),
+            switcher: SwitcherPreset {
+                mixes: snapshot.mixes.clone().map(|mix| MixBusPreset {
+                    id: mix.id,
+                    program: mix.program,
+                    preview: mix.preview,
+                }),
+                ftb_duration_ms: main_ftb.duration_ms,
+                ftb_mute_master_audio: main_ftb.mute_master_audio,
+            },
+            overlays: snapshot.overlays.clone().map(|overlay| OverlayPreset {
+                channel: overlay.channel,
+                effect: overlay.effect,
+                duration_ms: overlay.duration_ms,
+                is_stinger: overlay.is_stinger,
+                stinger_slot: overlay.stinger_slot,
+                layout: overlay.layout,
+                auto_off_ms: overlay.auto_off_ms,
+            }),
+            transitions: snapshot.transitions.clone(),
+            audio: snapshot.audio.clone(),
+            dynamic_slots: snapshot.dynamic_slots.clone(),
+            outputs_config: OutputsConfigPreset {
+                recording_profile: outputs.recording.profile_name.clone(),
+                dual_record: outputs.recording.dual_record,
+                stream_channels: outputs.streaming.channels.clone().map(|channel| {
+                    StreamChannelPreset {
+                        channel: channel.channel,
+                        profile_name: channel.profile_name,
+                        destination_label: channel.destination_label,
+                    }
+                }),
+                iso_recorder_inputs: outputs.iso_recorder.selected_inputs.clone(),
+                fullscreen_source_1: outputs.fullscreen.source_1,
+                fullscreen_source_2: outputs.fullscreen.source_2,
+            },
+        }
+    }
+
+    /// Runs every header, structural, bound, referential, and acyclicity check that
+    /// `CoreCommand::LoadPreset` performs, without touching any engine.
+    pub fn validate(&self) -> Result<(), CoreError> {
+        build_state(self.clone()).map(|_| ())
+    }
+
+    /// Validates every `f32` is finite and normalizes `-0.0` to `+0.0` in place.
+    pub fn canonicalize_floats(&mut self) -> Result<(), CoreError> {
+        visit_floats(self, &mut |field, value| {
+            finite(field, *value)?;
+            *value = canonical_zero(*value);
+            Ok(())
+        })
+    }
+}
+
+fn input_to_preset(record: &InputRecord) -> InputPreset {
+    let playback = &record.playback;
+    let audio = &record.audio;
+    InputPreset {
+        id: record.id,
+        slot: record.slot,
+        title: record.title.clone(),
+        short_title: record.short_title.clone(),
+        category: record.category,
+        source: record.source.clone(),
+        playback: PlaybackPreset {
+            loop_enabled: playback.loop_enabled,
+            playback_rate: playback.playback_rate,
+            mark_in_ms: playback.mark_in_ms,
+            mark_out_ms: playback.mark_out_ms,
+            auto_play_on_transition: playback.auto_play_on_transition,
+            auto_restart_on_transition: playback.auto_restart_on_transition,
+            auto_pause_on_transition_out: playback.auto_pause_on_transition_out,
+        },
+        transform: record.transform,
+        crop: record.crop,
+        fit_mode: record.fit_mode,
+        chroma_key: record.chroma_key,
+        luma_key: record.luma_key,
+        color_correction: record.color_correction,
+        layers: record.layers.clone(),
+        dynamic_fields: record.dynamic_fields.clone(),
+        audio: InputAudioPreset {
+            has_audio: audio.has_audio,
+            volume: audio.volume,
+            gain_db: audio.gain_db,
+            balance: audio.balance,
+            muted: audio.muted,
+            solo: audio.solo,
+            solo_pfl: audio.solo_pfl,
+            auto_mix: audio.auto_mix,
+            buses: audio.buses,
+            delay_ms: audio.delay_ms,
+            channel_mode: audio.channel_mode.clone(),
+            dsp: audio.dsp,
+        },
+    }
+}
+
+fn preset_to_input(preset: InputPreset) -> InputRecord {
+    let mut playback = PlaybackState::for_source(&preset.source);
+    playback.loop_enabled = preset.playback.loop_enabled;
+    playback.playback_rate = preset.playback.playback_rate;
+    playback.mark_in_ms = preset.playback.mark_in_ms;
+    playback.mark_out_ms = preset.playback.mark_out_ms;
+    playback.auto_play_on_transition = preset.playback.auto_play_on_transition;
+    playback.auto_restart_on_transition = preset.playback.auto_restart_on_transition;
+    playback.auto_pause_on_transition_out = preset.playback.auto_pause_on_transition_out;
+    playback.reset_ephemeral(&preset.source);
+    InputRecord {
+        id: preset.id,
+        slot: preset.slot,
+        title: preset.title,
+        short_title: preset.short_title,
+        category: preset.category,
+        source: preset.source,
+        playback,
+        health: SourceHealth::Ready,
+        transform: preset.transform,
+        crop: preset.crop,
+        fit_mode: preset.fit_mode,
+        chroma_key: preset.chroma_key,
+        luma_key: preset.luma_key,
+        color_correction: preset.color_correction,
+        layers: preset.layers,
+        dynamic_fields: preset.dynamic_fields,
+        audio: InputAudioState::from(preset.audio),
+    }
+}
+
+type FloatVisitor<'a> = dyn FnMut(&'static str, &mut f32) -> Result<(), CoreError> + 'a;
+
+fn visit_transform(t: &mut Transform2D3D, f: &mut FloatVisitor<'_>) -> Result<(), CoreError> {
+    f("pan_x", &mut t.pan_x)?;
+    f("pan_y", &mut t.pan_y)?;
+    f("zoom_x", &mut t.zoom_x)?;
+    f("zoom_y", &mut t.zoom_y)?;
+    f("rotation_x_deg", &mut t.rotation_x_deg)?;
+    f("rotation_y_deg", &mut t.rotation_y_deg)?;
+    f("rotation_z_deg", &mut t.rotation_z_deg)
+}
+
+fn visit_crop(c: &mut CropRect, f: &mut FloatVisitor<'_>) -> Result<(), CoreError> {
+    f("crop.left", &mut c.left)?;
+    f("crop.top", &mut c.top)?;
+    f("crop.right", &mut c.right)?;
+    f("crop.bottom", &mut c.bottom)
+}
+
+fn visit_dsp(d: &mut AudioDspConfig, f: &mut FloatVisitor<'_>) -> Result<(), CoreError> {
+    f("hpf_freq_hz", &mut d.hpf_freq_hz)?;
+    f("eq_low_gain_db", &mut d.eq_low_gain_db)?;
+    f("eq_mid_gain_db", &mut d.eq_mid_gain_db)?;
+    f("eq_high_gain_db", &mut d.eq_high_gain_db)?;
+    f("gate_threshold_db", &mut d.gate_threshold_db)?;
+    f("comp_threshold_db", &mut d.comp_threshold_db)?;
+    f("comp_ratio", &mut d.comp_ratio)?;
+    f("limiter_ceiling_db", &mut d.limiter_ceiling_db)
+}
+
+fn visit_input(input: &mut InputPreset, f: &mut FloatVisitor<'_>) -> Result<(), CoreError> {
+    f("playback_rate", &mut input.playback.playback_rate)?;
+    visit_transform(&mut input.transform, f)?;
+    visit_crop(&mut input.crop, f)?;
+    let chroma = &mut input.chroma_key;
+    f("chroma_key.similarity", &mut chroma.similarity)?;
+    f("chroma_key.smoothness", &mut chroma.smoothness)?;
+    f(
+        "chroma_key.spill_suppression",
+        &mut chroma.spill_suppression,
+    )?;
+    let luma = &mut input.luma_key;
+    f("luma_key.threshold_min", &mut luma.threshold_min)?;
+    f("luma_key.threshold_max", &mut luma.threshold_max)?;
+    f("luma_key.smoothness", &mut luma.smoothness)?;
+    let cc = &mut input.color_correction;
+    for value in &mut cc.lift {
+        f("color_correction.lift", value)?;
+    }
+    for value in &mut cc.gamma {
+        f("color_correction.gamma", value)?;
+    }
+    for value in &mut cc.gain {
+        f("color_correction.gain", value)?;
+    }
+    f("color_correction.brightness", &mut cc.brightness)?;
+    f("color_correction.contrast", &mut cc.contrast)?;
+    f("color_correction.saturation", &mut cc.saturation)?;
+    f("color_correction.hue_deg", &mut cc.hue_deg)?;
+    for layer in input.layers.slots.iter_mut().flatten() {
+        f("opacity", &mut layer.opacity)?;
+        visit_transform(&mut layer.transform, f)?;
+        visit_crop(&mut layer.crop, f)?;
+        f("border.thickness_px", &mut layer.border.thickness_px)?;
+        f(
+            "border.corner_radius_px",
+            &mut layer.border.corner_radius_px,
+        )?;
+    }
+    let audio = &mut input.audio;
+    f("volume", &mut audio.volume)?;
+    f("gain_db", &mut audio.gain_db)?;
+    f("balance", &mut audio.balance)?;
+    if let AudioChannelMode::CustomMatrix(entries) = &mut audio.channel_mode {
+        for entry in entries {
+            f("matrix_gain", &mut entry.gain)?;
+        }
+    }
+    visit_dsp(&mut audio.dsp, f)
+}
+
+fn visit_floats(preset: &mut StudioPreset, f: &mut FloatVisitor<'_>) -> Result<(), CoreError> {
+    for input in &mut preset.inputs {
+        visit_input(input, f)?;
+    }
+    for overlay in &mut preset.overlays {
+        visit_transform(&mut overlay.layout.transform, f)?;
+        visit_crop(&mut overlay.layout.crop, f)?;
+    }
+    for stinger in &mut preset.transitions.stingers {
+        f("cut_point", &mut stinger.cut_point)?;
+    }
+    for bus in &mut preset.audio.buses {
+        f("volume", &mut bus.volume)?;
+        f("gain_db", &mut bus.gain_db)?;
+        visit_dsp(&mut bus.dsp, f)?;
+    }
+    f("headphones.volume", &mut preset.audio.headphones.volume)
+}
+
+/// Serializes a preset deterministically (byte-identical for logically equal presets).
+/// Every `f32` must be finite; `-0.0` is normalized to `+0.0`.
+pub fn serialize_preset(preset: &StudioPreset, format: PresetFormat) -> Result<String, CoreError> {
+    let mut canonical = preset.clone();
+    canonical.canonicalize_floats()?;
+    let result = match format {
+        PresetFormat::Json => serde_json::to_string_pretty(&canonical).map_err(|e| e.to_string()),
+        PresetFormat::Toml => toml::to_string_pretty(&canonical).map_err(|e| e.to_string()),
+    };
+    result.map_err(|message| CoreError::PresetValidationError {
+        reason: format!("failed to serialize {format:?} preset: {message}"),
+    })
+}
+
+/// Parses a preset. Header, bounds, and referential checks run on `LoadPreset`
+/// (or [`StudioPreset::validate`]).
+pub fn deserialize_preset(raw: &str, format: PresetFormat) -> Result<StudioPreset, CoreError> {
+    let result = match format {
+        PresetFormat::Json => serde_json::from_str(raw).map_err(|e| e.to_string()),
+        PresetFormat::Toml => toml::from_str(raw).map_err(|e| e.to_string()),
+    };
+    result.map_err(|message| CoreError::PresetParseError { format, message })
+}
+
+fn invalid(reason: impl Into<String>) -> CoreError {
+    CoreError::PresetValidationError {
+        reason: reason.into(),
+    }
+}
+
+fn check_header(metadata: &PresetMetadata) -> Result<(), CoreError> {
+    if metadata.format != PRESET_FORMAT_ID {
+        return Err(invalid(format!(
+            "metadata.format is '{}', expected '{PRESET_FORMAT_ID}'",
+            metadata.format
+        )));
+    }
+    if metadata.schema_version > PRESET_SCHEMA_VERSION {
+        return Err(CoreError::UnsupportedPresetVersion {
+            found: metadata.schema_version,
+            max_supported: PRESET_SCHEMA_VERSION,
+        });
+    }
+    if metadata.schema_version == 0 {
+        return Err(invalid(
+            "metadata.schema_version 0 is not a valid schema version",
+        ));
+    }
+    Ok(())
+}
+
+/// Deterministic schema migrations from older versions up to `PRESET_SCHEMA_VERSION`.
+/// Version 1 is the first published schema, so there is nothing to migrate yet.
+fn migrate(preset: StudioPreset) -> StudioPreset {
+    preset
+}
+
+fn check_input(input: &InputPreset, index: usize) -> Result<(), CoreError> {
+    if input.slot.index() != index {
+        return Err(invalid(format!(
+            "input {} has slot {} but slots must be contiguous 1..=N (expected {})",
+            input.id,
+            input.slot,
+            index + 1
+        )));
+    }
+    input.source.validate()?;
+    PlaybackState::validate_rate(input.playback.playback_rate)?;
+    PlaybackState::validate_marks(input.playback.mark_in_ms, input.playback.mark_out_ms)?;
+    input.transform.validate()?;
+    input.crop.validate()?;
+    input.chroma_key.validate()?;
+    input.luma_key.validate()?;
+    input.color_correction.validate()?;
+    for (_, layer) in input.layers.iter() {
+        layer.validate()?;
+    }
+    Ok(())
+}
+
+fn check_ref(ids: &BTreeSet<InputId>, id: InputId) -> Result<(), CoreError> {
+    if ids.contains(&id) {
+        Ok(())
+    } else {
+        Err(CoreError::InputNotFound(id))
+    }
+}
+
+fn check_input_refs(preset: &StudioPreset, ids: &BTreeSet<InputId>) -> Result<(), CoreError> {
+    for input in &preset.inputs {
+        for (_, layer) in input.layers.iter() {
+            check_ref(ids, layer.source)?;
+        }
+        if let Some(source) = input.source.virtual_source() {
+            check_ref(ids, source)?;
+        }
+    }
+    for (index, mix) in preset.switcher.mixes.iter().enumerate() {
+        if mix.id.index() != index {
+            return Err(invalid(format!(
+                "switcher mix at index {index} is {:?}",
+                mix.id
+            )));
+        }
+        for id in mix.program.into_iter().chain(mix.preview) {
+            check_ref(ids, id)?;
+        }
+    }
+    for stinger in &preset.transitions.stingers {
+        if let Some(id) = stinger.input_id {
+            check_ref(ids, id)?;
+        }
+    }
+    for id in preset.dynamic_slots.inputs.iter().flatten() {
+        check_ref(ids, *id)?;
+    }
+    let outputs = &preset.outputs_config;
+    for id in &outputs.iso_recorder_inputs {
+        check_ref(ids, *id)?;
+    }
+    for source in [outputs.fullscreen_source_1, outputs.fullscreen_source_2] {
+        if let OutputRoutingSource::Input(id) = source {
+            check_ref(ids, id)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_globals(preset: &StudioPreset) -> Result<(), CoreError> {
+    duration_ms("ftb_duration_ms", preset.switcher.ftb_duration_ms)?;
+    for (index, overlay) in preset.overlays.iter().enumerate() {
+        if overlay.channel.index() != index {
+            return Err(invalid(format!(
+                "overlay at index {index} is {:?}",
+                overlay.channel
+            )));
+        }
+        OverlayChannelState::validate_config(
+            overlay.duration_ms,
+            overlay.is_stinger,
+            overlay.stinger_slot,
+            &overlay.layout,
+        )?;
+    }
+    preset.transitions.validate()?;
+    for (index, bus) in preset.audio.buses.iter().enumerate() {
+        if bus.id.index() != index {
+            return Err(invalid(format!(
+                "audio bus at index {index} is {:?}",
+                bus.id
+            )));
+        }
+        bus.validate()?;
+    }
+    // Master bus invariants enforced by the runtime commands: Master is always
+    // enabled and never soloed (solo is only applicable to buses A..G).
+    let master = &preset.audio.buses[AudioBusId::Master.index()];
+    if !master.enabled {
+        return Err(invalid("audio Master bus must always be enabled"));
+    }
+    if master.solo {
+        return Err(invalid(
+            "audio Master bus cannot be soloed (solo applies to buses A..G)",
+        ));
+    }
+    preset.audio.headphones.validate()?;
+    for (index, channel) in preset.outputs_config.stream_channels.iter().enumerate() {
+        if usize::from(channel.channel) != index + 1 {
+            return Err(invalid(format!(
+                "stream channel at index {index} is {}",
+                channel.channel
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Validates a preset and builds the corresponding clean studio state
+/// (revision/clock zeroed, every ephemeral field reset). Never touches an engine.
+pub(crate) fn build_state(preset: StudioPreset) -> Result<StudioSnapshot, CoreError> {
+    check_header(&preset.metadata)?;
+    let mut preset = migrate(preset);
+    preset.canonicalize_floats()?;
+    preset.production.validate()?;
+
+    let mut ids = BTreeSet::new();
+    for (index, input) in preset.inputs.iter().enumerate() {
+        if !ids.insert(input.id) {
+            return Err(CoreError::DuplicateInputId(input.id));
+        }
+        check_input(input, index)?;
+    }
+    for input in &preset.inputs {
+        InputAudioState::from(input.audio.clone()).validate()?;
+    }
+    check_input_refs(&preset, &ids)?;
+    check_globals(&preset)?;
+
+    let inputs: Vec<Arc<InputRecord>> = preset
+        .inputs
+        .into_iter()
+        .map(|input| Arc::new(preset_to_input(input)))
+        .collect();
+    if let Some((parent, target)) = graph::find_cycle(&inputs) {
+        return Err(CoreError::LayerCycleDetected { parent, target });
+    }
+
+    let mut state = StudioSnapshot::new(preset.production);
+    state.inputs = inputs;
+    state.mixes = preset.switcher.mixes.map(|mix| {
+        let mut bus = MixBusState::new(mix.id);
+        bus.program = mix.program;
+        bus.preview = mix.preview;
+        bus
+    });
+    let ftb = &mut state.mixes[MixId::Main.index()].fade_to_black;
+    ftb.duration_ms = preset.switcher.ftb_duration_ms;
+    ftb.mute_master_audio = preset.switcher.ftb_mute_master_audio;
+    state.overlays = preset.overlays.map(|config| {
+        let mut overlay = OverlayChannelState::new(config.channel);
+        overlay.effect = config.effect;
+        overlay.duration_ms = config.duration_ms;
+        overlay.is_stinger = config.is_stinger;
+        overlay.stinger_slot = config.stinger_slot;
+        overlay.layout = config.layout;
+        overlay.auto_off_ms = config.auto_off_ms;
+        overlay
+    });
+    state.transitions = preset.transitions;
+    state.audio = preset.audio;
+    state.dynamic_slots = preset.dynamic_slots;
+    let config = preset.outputs_config;
+    let mut outputs = OutputsState::default();
+    outputs.recording.profile_name = config.recording_profile;
+    outputs.recording.dual_record = config.dual_record;
+    for (channel, stream) in outputs
+        .streaming
+        .channels
+        .iter_mut()
+        .zip(config.stream_channels)
+    {
+        channel.profile_name = stream.profile_name;
+        channel.destination_label = stream.destination_label;
+    }
+    outputs.iso_recorder.selected_inputs = config.iso_recorder_inputs;
+    outputs.fullscreen.source_1 = config.fullscreen_source_1;
+    outputs.fullscreen.source_2 = config.fullscreen_source_2;
+    state.outputs = outputs;
+    Ok(state)
+}
+
+impl From<InputAudioPreset> for InputAudioState {
+    fn from(audio: InputAudioPreset) -> Self {
+        Self {
+            has_audio: audio.has_audio,
+            volume: audio.volume,
+            gain_db: audio.gain_db,
+            balance: audio.balance,
+            muted: audio.muted,
+            solo: audio.solo,
+            solo_pfl: audio.solo_pfl,
+            auto_mix: audio.auto_mix,
+            buses: audio.buses,
+            delay_ms: audio.delay_ms,
+            channel_mode: audio.channel_mode,
+            dsp: audio.dsp,
+            effective_on_air: false,
+        }
+    }
+}
