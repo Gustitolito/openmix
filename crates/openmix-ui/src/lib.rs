@@ -1,4 +1,29 @@
 //! Desktop broadcast studio interface for OpenMix.
+#![forbid(unsafe_code)]
+#![warn(missing_debug_implementations)]
+
+mod app;
+mod backend;
+mod deck;
+mod dialogs;
+mod inputs;
+mod mixer;
+mod palette;
+mod texture;
+
+#[cfg(feature = "desktop")]
+pub mod desktop;
+
+pub use app::{Breakpoint, StudioApp};
+pub use backend::*;
+pub use palette::*;
+pub use texture::*;
+
+#[cfg(test)]
+mod test_backend;
+
+#[cfg(test)]
+mod tests;
 
 /// High-level studio layout mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -7,14 +32,4 @@ pub enum StudioLayout {
     Standard,
     Multiview,
     AudioFocus,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_layout_is_standard() {
-        assert_eq!(StudioLayout::default(), StudioLayout::Standard);
-    }
 }

@@ -1,0 +1,873 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use egui::{
+    Context, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, epaint::Shape,
+    vec2,
+};
+use openmix_audio::{AudioCommand, AudioTarget};
+use openmix_compositor::SurfaceTarget;
+use openmix_core::{
+    AudioBusId, CoreCommand, InputCategory, InputSourceConfig, LayerConfig, LayerSlot, MixId,
+    OverlayChannel, OverlayState, SlotNumber, StreamProtocol, StudioEvent, StudioEventKind,
+    TBarState, TransitionSlotIndex,
+};
+
+use crate::test_backend::MockUiBackend;
+use crate::*;
+
+struct Harness {
+    ctx: Context,
+    app: StudioApp,
+    backend: Arc<MockUiBackend>,
+    textures: MockTextureRegistry,
+    size: egui::Vec2,
+    time: f64,
+    output: FullOutput,
+}
+
+impl Harness {
+    fn new(inputs: usize) -> Self {
+        let backend = Arc::new(MockUiBackend::new(inputs));
+        let mut result = Self {
+            ctx: Context::default(),
+            app: StudioApp::new(backend.clone()),
+            backend,
+            textures: MockTextureRegistry::default(),
+            size: vec2(1920.0, 1080.0),
+            time: 0.0,
+            output: FullOutput::default(),
+        };
+        result.frame(Vec::new());
+        result.frame(Vec::new());
+        result
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        self.time += 0.016;
+        self.output = self.ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+                time: Some(self.time),
+                events,
+                ..RawInput::default()
+            },
+            |ui| self.app.show(ui, &mut self.textures),
+        );
+        self.output.textures_delta.clear();
+    }
+
+    fn idle(&mut self) {
+        self.frame(Vec::new());
+        self.frame(Vec::new());
+    }
+
+    fn key(&mut self, key: Key, modifiers: Modifiers) {
+        self.frame(vec![Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }]);
+        self.frame(vec![Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: false,
+            repeat: false,
+            modifiers,
+        }]);
+    }
+
+    fn pointer(&mut self, pos: Pos2, pressed: bool) {
+        self.frame(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+    }
+
+    fn click(&mut self, point: Pos2) {
+        self.frame(vec![Event::PointerMoved(point)]);
+        self.pointer(point, true);
+        self.pointer(point, false);
+    }
+
+    fn click_text(&mut self, label: &str) {
+        let point = self.text_pos(label);
+        self.click(point);
+    }
+
+    fn text_pos(&self, label: &str) -> Pos2 {
+        let texts = self.texts();
+        texts
+            .iter()
+            .find_map(|(text, point)| (label == text).then_some(*point))
+            .unwrap_or_else(|| {
+                panic!(
+                    "Missing {label:?} in {:?}",
+                    texts.iter().map(|(text, _)| text).collect::<Vec<_>>()
+                )
+            })
+    }
+
+    fn texts(&self) -> Vec<(String, Pos2)> {
+        self.shapes()
+            .into_iter()
+            .filter_map(|shape| {
+                let Shape::Text(text) = shape else {
+                    return None;
+                };
+                Some((
+                    text.galley.text().to_owned(),
+                    text.pos + text.galley.rect.center().to_vec2(),
+                ))
+            })
+            .collect()
+    }
+
+    fn shapes(&self) -> Vec<&Shape> {
+        fn flatten<'a>(shape: &'a Shape, shapes: &mut Vec<&'a Shape>) {
+            if let Shape::Vec(nested) = shape {
+                for shape in nested {
+                    flatten(shape, shapes);
+                }
+            } else {
+                shapes.push(shape);
+            }
+        }
+        let mut shapes = Vec::new();
+        for clipped in &self.output.shapes {
+            flatten(&clipped.shape, &mut shapes);
+        }
+        shapes
+    }
+
+    fn id(&self, slot: usize) -> openmix_core::InputId {
+        self.backend.snapshot.lock().unwrap().inputs[slot - 1].id
+    }
+
+    fn take(&self) -> Vec<CoreCommand> {
+        std::mem::take(&mut *self.backend.commands.lock().unwrap())
+    }
+
+    fn tbar_top(&self) -> Pos2 {
+        self.shapes()
+            .into_iter()
+            .find_map(|shape| match shape {
+                Shape::LineSegment { points, stroke }
+                    if stroke.width.to_bits() == 5.0_f32.to_bits()
+                        && (points[1].y - points[0].y - 111.0).abs() < 0.1 =>
+                {
+                    Some(points[0])
+                }
+                _ => None,
+            })
+            .expect("T-bar track")
+    }
+
+    fn tbar_drag(&mut self, initial: f32, positions: &[f32]) {
+        let top = self.tbar_top();
+        let at = |raw| top + vec2(0.0, raw * 111.0);
+        self.pointer(at(initial), true);
+        for &raw in positions {
+            self.frame(vec![Event::PointerMoved(at(raw))]);
+        }
+        self.pointer(at(*positions.last().unwrap()), false);
+    }
+}
+
+#[test]
+fn ui_01_layout_and_breakpoints() {
+    let mut h = Harness::new(12);
+    for (width, height, breakpoint) in [
+        (1920.0, 1080.0, Breakpoint::Wide),
+        (1280.0, 720.0, Breakpoint::Standard),
+        (1024.0, 640.0, Breakpoint::Compact),
+    ] {
+        h.size = vec2(width, height);
+        h.idle();
+        assert_eq!(h.app.breakpoint, breakpoint);
+        for rect in h.app.monitor_rects {
+            assert!(rect.is_positive());
+            assert!((rect.aspect_ratio() - 16.0 / 9.0).abs() < 0.0001);
+        }
+        assert_eq!(
+            h.texts().iter().any(|(label, _)| label == "Audio Mixer"),
+            breakpoint != Breakpoint::Compact
+        );
+    }
+}
+
+#[test]
+fn ui_02_tally_and_snapshot_sync() {
+    let mut h = Harness::new(3);
+    let (program, preview, overlay) = (h.id(1), h.id(2), h.id(3));
+    {
+        let mut snapshot = h.backend.snapshot.lock().unwrap();
+        snapshot.mixes[0].program = Some(program);
+        snapshot.mixes[0].preview = Some(preview);
+        snapshot.overlays[0].input = Some(overlay);
+        snapshot.overlays[0].state = OverlayState::OnAir;
+        snapshot.overlays[0].progress = 1.0;
+    }
+    h.idle();
+    h.text_pos("PGM · ON AIR");
+    h.text_pos("#1");
+    h.text_pos("#2");
+    assert!(h.texts().iter().any(|(text, _)| text.starts_with("#1 PGM")));
+    assert!(h.texts().iter().any(|(text, _)| text.starts_with("#2 PRV")));
+    assert!(
+        h.shapes()
+            .iter()
+            .any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == OVERLAY_1))
+    );
+    let snapshot = h.backend.snapshot.lock().unwrap();
+    assert!(
+        snapshot
+            .overlay_mask_for_input(overlay)
+            .contains(openmix_core::OverlayMask::OVERLAY_1)
+    );
+}
+
+#[test]
+fn ui_03_hotkey_dispatch() {
+    let mut h = Harness::new(10);
+    let input = h.id(2);
+    h.backend.snapshot.lock().unwrap().mixes[0].preview = Some(input);
+    for (key, mods) in [
+        (Key::Space, Modifiers::NONE),
+        (Key::Enter, Modifiers::NONE),
+        (Key::F2, Modifiers::NONE),
+        (Key::F9, Modifiers::NONE),
+        (Key::Num1, Modifiers::NONE),
+        (Key::Num0, Modifiers::NONE),
+        (Key::Num3, Modifiers::SHIFT),
+    ] {
+        h.key(key, mods);
+    }
+    let mix = MixId::Main;
+    assert_eq!(
+        h.take(),
+        [
+            CoreCommand::Cut { mix },
+            CoreCommand::TriggerTransitionSlot {
+                mix,
+                transition_slot: TransitionSlotIndex::Slot1,
+                target_input: None
+            },
+            CoreCommand::TriggerTransitionSlot {
+                mix,
+                transition_slot: TransitionSlotIndex::Slot2,
+                target_input: None
+            },
+            CoreCommand::ToggleFadeToBlack,
+            CoreCommand::SetPreview {
+                mix,
+                input: h.id(1)
+            },
+            CoreCommand::SetPreview {
+                mix,
+                input: h.id(10)
+            },
+            CoreCommand::OverlayToggle {
+                channel: OverlayChannel::Channel3,
+                input
+            },
+        ]
+    );
+}
+
+#[test]
+fn ui_04_focus_guard() {
+    let mut h = Harness::new(3);
+    h.key(Key::F, Modifiers::CTRL);
+    assert!(h.ctx.egui_wants_keyboard_input());
+    for (key, mods) in [
+        (Key::Num1, Modifiers::NONE),
+        (Key::Space, Modifiers::NONE),
+        (Key::Enter, Modifiers::NONE),
+        (Key::M, Modifiers::CTRL),
+        (Key::R, Modifiers::CTRL),
+    ] {
+        h.key(key, mods);
+    }
+    assert_eq!(h.take(), []);
+    assert_eq!(h.backend.keys.lock().unwrap().len(), 1);
+    h.key(Key::Escape, Modifiers::NONE);
+    h.key(Key::Space, Modifiers::NONE);
+    assert_eq!(h.take(), [CoreCommand::Cut { mix: MixId::Main }]);
+}
+
+#[test]
+fn ui_05_tbar_drag_and_release() {
+    let mut h = Harness::new(2);
+    h.tbar_drag(0.0, &[0.2, 0.50]);
+    assert!(
+        matches!(h.take().last(), Some(CoreCommand::SetTBar { position, .. }) if (*position - 0.50).abs() < 0.001)
+    );
+    h.backend.snapshot.lock().unwrap().mixes[0].tbar.position = 0.50;
+    h.idle();
+    h.tbar_drag(0.50, &[0.8, 0.98]);
+    assert_eq!(
+        h.take().last(),
+        Some(&CoreCommand::SetTBar {
+            mix: MixId::Main,
+            position: 1.0
+        })
+    );
+    h.backend.snapshot.lock().unwrap().mixes[0].tbar = TBarState {
+        position: 0.4,
+        inverted: true,
+    };
+    h.idle();
+    let expected = h.tbar_top().y + 0.6 * 111.0;
+    assert!(h.shapes().iter().any(|shape| matches!(shape, Shape::Rect(rect) if (rect.rect.width() - 33.0).abs() < 0.1 && (rect.rect.center().y - expected).abs() < 0.1)));
+}
+
+#[test]
+fn ui_06_tbar_cancel() {
+    let mut h = Harness::new(2);
+    h.tbar_drag(0.0, &[0.25, 0.02]);
+    assert_eq!(
+        h.take().last(),
+        Some(&CoreCommand::SetTBar {
+            mix: MixId::Main,
+            position: 0.0
+        })
+    );
+}
+
+#[test]
+fn ui_07_card_drag_reorder() {
+    let mut h = Harness::new(3);
+    let first = h.text_pos("#1 PGM Camera 1");
+    let third = h.text_pos("#3  Camera 3");
+    h.frame(vec![Event::PointerMoved(first)]);
+    h.pointer(first, true);
+    h.frame(vec![Event::PointerMoved(first + vec2(22.0, 0.0))]);
+    h.frame(vec![Event::PointerMoved(third)]);
+    h.pointer(third, false);
+    assert_eq!(
+        h.take(),
+        [CoreCommand::ReorderInput {
+            id: h.id(1),
+            new_slot: SlotNumber::new(3).unwrap()
+        }]
+    );
+}
+
+#[test]
+fn ui_08_categories_and_search() {
+    let mut h = Harness::new(5);
+    let visible = |h: &Harness| {
+        h.texts()
+            .iter()
+            .filter(|(text, _)| text.starts_with('#') && text.contains(" Camera"))
+            .count()
+    };
+    assert_eq!(visible(&h), 5);
+    h.click_text("Red");
+    assert_eq!(visible(&h), 3);
+    h.click_text("Search inputs");
+    h.frame(vec![Event::Text("CAMERA 2".into())]);
+    assert_eq!(visible(&h), 1);
+    h.key(Key::Escape, Modifiers::NONE);
+    h.click_text("All");
+    assert_eq!(visible(&h), 5);
+    assert_eq!(h.app.state.active_category, None::<InputCategory>);
+}
+
+#[test]
+fn ui_09_fader_and_routing() {
+    let mut h = Harness::new(1);
+    {
+        let mut snapshot = h.backend.snapshot.lock().unwrap();
+        Arc::make_mut(&mut snapshot.inputs[0])
+            .audio
+            .buses
+            .insert(AudioBusId::BusA.routing_flag());
+    }
+    h.app.state.show_unused_buses = false;
+    h.idle();
+    let fader = h
+        .shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(rect)
+                if rect.fill == BORDER_FOCUS && (rect.rect.width() - 24.0).abs() < 0.1 =>
+            {
+                Some(rect.rect.center())
+            }
+            _ => None,
+        })
+        .nth(1)
+        .expect("Bus A fader");
+    h.click(fader);
+    h.click(fader);
+    h.click_text("→ M");
+    let mute = h
+        .texts()
+        .into_iter()
+        .find(|(label, point)| label == "M" && point.x < 600.0)
+        .expect("input mute button")
+        .1;
+    h.click(mute);
+    let route = h
+        .texts()
+        .into_iter()
+        .find(|(label, point)| label == "B" && point.x > 1200.0)
+        .unwrap_or_else(|| panic!("Missing Bus B routing pill: {:?}", h.texts()))
+        .1;
+    h.click(route);
+    let commands = h.take();
+    assert!(commands.contains(&CoreCommand::SetBusVolume {
+        bus: AudioBusId::BusA,
+        volume: 100.0
+    }));
+    assert!(commands.contains(&CoreCommand::ToggleInputMute { id: h.id(1) }));
+    assert!(commands.contains(&CoreCommand::ToggleInputAudioBus {
+        id: h.id(1),
+        bus: AudioBusId::BusB
+    }));
+    assert!(commands.iter().any(|cmd| matches!(
+        cmd,
+        CoreCommand::SetBusSendToMaster {
+            bus: AudioBusId::BusA,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn ui_10_clip_and_telemetry() {
+    let mut h = Harness::new(1);
+    {
+        let mut meters = h.backend.meters.lock().unwrap();
+        meters.buses[0].clip = true;
+        meters.master_loudness.short_term_lufs = -14.2;
+    }
+    h.backend.telemetry.lock().unwrap().dropped_encoder = 3;
+    h.idle();
+    h.backend.meters.lock().unwrap().buses[0].clip = false;
+    h.idle();
+    h.text_pos("-14.2 LUFS");
+    h.text_pos("DROP 3");
+    h.click_text("CLIP");
+    assert!(matches!(
+        h.backend.audio.lock().unwrap().as_slice(),
+        [AudioCommand::ClearClip {
+            target: Some(AudioTarget::Bus(AudioBusId::Master))
+        }]
+    ));
+    assert!(
+        !h.app
+            .state
+            .local_clip_latched
+            .contains_key(&AudioTarget::Bus(AudioBusId::Master))
+    );
+}
+
+#[test]
+fn ui_11_add_network_stream() {
+    let mut h = Harness::new(0);
+    h.click_text("+ Add Input");
+    h.idle();
+    h.click_text("Network Stream");
+    h.idle();
+    let url_field = h.text_pos("URL and port") + vec2(98.0, 0.0);
+    h.click(url_field);
+    h.frame(vec![Event::Text(
+        "srt://localhost:9000?mode=caller".to_owned(),
+    )]);
+    let latency = h.text_pos("120");
+    h.frame(vec![Event::PointerMoved(latency)]);
+    h.pointer(latency, true);
+    let adjusted = latency + vec2(45.0, 0.0);
+    h.frame(vec![Event::PointerMoved(adjusted)]);
+    h.pointer(adjusted, false);
+    let submit = h
+        .texts()
+        .into_iter()
+        .find_map(|(text, pos)| (text == "Add Input" && pos.y > url_field.y).then_some(pos))
+        .unwrap_or_else(|| panic!("Missing add input form submit button: {:?}", h.texts()));
+    h.click(submit);
+    let commands = h.take();
+    assert!(
+        matches!(commands.as_slice(), [CoreCommand::AddInput { source: InputSourceConfig::NetworkStream { protocol: StreamProtocol::Srt, url, latency_ms }, .. }] if url == "srt://localhost:9000?mode=caller" && *latency_ms > 120),
+        "{commands:?}"
+    );
+    assert!(h.app.state.open_modal.is_none());
+}
+
+#[test]
+fn ui_12_live_keying_edit() {
+    let mut h = Harness::new(2);
+    let id = h.id(2);
+    h.app.settings(id, InputSettingsTab::General);
+    h.idle();
+    h.click_text("Keying");
+    h.idle();
+    h.click_text("Enable Chroma Key");
+    let similarity = h.text_pos("Similarity");
+    h.click(similarity - vec2(100.0, 0.0));
+    h.click_text("Reset");
+    let commands = h.take();
+    assert!(
+        matches!(commands.first(), Some(CoreCommand::SetInputChromaKey { id: input, config }) if *input == id && config.enabled)
+    );
+    assert!(commands.iter().any(|cmd| matches!(
+        cmd,
+        CoreCommand::SetInputChromaKey { id: input, config }
+            if *input == id && (config.similarity - openmix_core::ChromaKeyConfig::default().similarity).abs() > f32::EPSILON
+    )), "{commands:?}");
+    assert!(commands.iter().any(|cmd| matches!(cmd, CoreCommand::SetInputChromaKey { id: input, config } if *input == id && *config == openmix_core::ChromaKeyConfig::default())));
+}
+
+#[test]
+fn ui_13_multiview_layout() {
+    let mut h = Harness::new(3);
+    let (parent, source_a, source_b) = (h.id(1), h.id(2), h.id(3));
+    {
+        let mut snapshot = h.backend.snapshot.lock().unwrap();
+        let input = Arc::make_mut(&mut snapshot.inputs[0]);
+        for (index, source) in [source_a, source_b].into_iter().enumerate() {
+            input.layers.slots[index] = Some(LayerConfig {
+                visible: false,
+                ..LayerConfig::new(source)
+            });
+        }
+    }
+    h.app.settings(parent, InputSettingsTab::Layers);
+    h.idle();
+    for number in 1..=10 {
+        h.text_pos(&format!("Layer {number}"));
+    }
+    for slot in [LayerSlot::L1, LayerSlot::L2] {
+        let label = format!("Layer {}", slot.index() + 1);
+        h.click_text(&label);
+        h.idle();
+        h.click_text("Visible");
+        assert_eq!(
+            h.take(),
+            [CoreCommand::SetLayerVisibility {
+                parent,
+                layer_slot: slot,
+                visible: true,
+            }]
+        );
+        h.click_text(&label);
+        h.idle();
+    }
+    h.click_text("Side-by-Side");
+    let commands = h.take();
+    assert_eq!(commands.len(), 2);
+    for (command, slot, x) in commands
+        .into_iter()
+        .zip([(LayerSlot::L1, -0.5), (LayerSlot::L2, 0.5)])
+        .map(|(cmd, (slot, x))| (cmd, slot, x))
+    {
+        assert!(
+            matches!(command, CoreCommand::SetLayer { parent: input, layer_slot, layer: Some(layer) } if input == parent && layer_slot == slot && (layer.transform.pan_x - x).abs() < f32::EPSILON)
+        );
+    }
+}
+
+#[test]
+fn ui_14_dirty_guard_cancel() {
+    let mut h = Harness::new(1);
+    h.backend.snapshot.lock().unwrap().preset_dirty = true;
+    h.click_text("New");
+    h.idle();
+    assert_eq!(
+        h.app.state.open_modal,
+        Some(ActiveModal::ConfirmDirtyPreset)
+    );
+    h.click_text("Cancel");
+    assert_eq!(h.take(), []);
+    assert!(h.app.state.pending_preset_action.is_none());
+}
+
+#[test]
+fn ui_15_texture_lifecycle() {
+    let h = Harness::new(1);
+    let mut cache = SurfaceCache::default();
+    let mut registry = MockTextureRegistry::default();
+    let a = SurfaceInfo {
+        target: SurfaceTarget::InputThumbnail(h.id(1)),
+        generation: 1,
+        width: 160,
+        height: 90,
+    };
+    let b = SurfaceInfo { generation: 2, ..a };
+    let resized = SurfaceInfo {
+        width: 320,
+        height: 180,
+        ..b
+    };
+    cache.sync_mock(&[a], &mut registry);
+    let id = cache.get(a.target).unwrap().texture_id;
+    cache.sync_mock(&[a], &mut registry);
+    cache.sync_mock(&[b], &mut registry);
+    cache.sync_mock(&[resized], &mut registry);
+    cache.sync_mock(&[], &mut registry);
+    assert!(cache.get(a.target).is_none());
+    assert_eq!(
+        registry.operations,
+        [
+            TextureOperation::Register(a),
+            TextureOperation::Update(id, b),
+            TextureOperation::Update(id, resized),
+            TextureOperation::Free(id)
+        ]
+    );
+}
+
+#[test]
+fn ui_16_select_mix() {
+    let mut h = Harness::new(4);
+    h.click_text("M2");
+    h.text_pos("MIX 2");
+    h.click_text("#4  Camera 4");
+    h.key(Key::Space, Modifiers::NONE);
+    assert_eq!(
+        h.take(),
+        [
+            CoreCommand::SetPreview {
+                mix: MixId::Mix2,
+                input: h.id(4)
+            },
+            CoreCommand::Cut { mix: MixId::Mix2 }
+        ]
+    );
+}
+
+#[test]
+fn ui_17_shortcut_override() {
+    let mut h = Harness::new(0);
+    h.backend.consume_keys.store(true, Ordering::Relaxed);
+    h.key(Key::Space, Modifiers::NONE);
+    assert_eq!(h.take(), []);
+    assert_eq!(h.backend.keys.lock().unwrap()[0].key, "Space");
+}
+
+#[test]
+fn preview_pfl_toggles_headphone_solo() {
+    let mut h = Harness::new(2);
+    let id = h.id(2);
+    {
+        let mut snapshot = h.backend.snapshot.lock().unwrap();
+        snapshot.mixes[0].preview = Some(id);
+        let audio = &mut Arc::make_mut(&mut snapshot.inputs[1]).audio;
+        audio.solo_pfl = true;
+        audio.solo = false;
+    }
+    h.idle();
+    h.click_text("PFL");
+    assert_eq!(
+        h.take(),
+        [
+            CoreCommand::SetInputSoloPfl { id, pfl: true },
+            CoreCommand::SetInputSolo { id, solo: true },
+        ]
+    );
+    {
+        let mut snapshot = h.backend.snapshot.lock().unwrap();
+        let audio = &mut Arc::make_mut(&mut snapshot.inputs[1]).audio;
+        audio.solo_pfl = true;
+        audio.solo = true;
+    }
+    h.idle();
+    h.click_text("PFL");
+    assert_eq!(h.take(), [CoreCommand::SetInputSolo { id, solo: false }]);
+}
+
+#[test]
+fn normalized_save_as_completes_pending_preset_actions() {
+    for action in [
+        PendingPresetAction::NewPreset,
+        PendingPresetAction::OpenPreset,
+        PendingPresetAction::CloseApp,
+    ] {
+        let mut h = Harness::new(0);
+        h.backend.snapshot.lock().unwrap().preset_dirty = true;
+        h.app.guard_preset(&h.backend.snapshot(), action);
+        h.idle();
+        h.click_text("Save");
+        let request = h.backend.file_requests.lock().unwrap().pop().unwrap();
+        assert_eq!(request.kind, FileDialogKind::SavePresetAs);
+        let requested = PathBuf::from("my-preset");
+        h.backend
+            .file_results
+            .lock()
+            .unwrap()
+            .push(FileDialogResult {
+                request_id: request.request_id,
+                kind: request.kind,
+                path: Some(requested.clone()),
+            });
+        h.idle();
+        assert_eq!(*h.backend.saves.lock().unwrap(), [requested]);
+        assert_eq!(h.app.state.pending_preset_action, Some(action));
+
+        let normalized = PathBuf::from("my-preset.json");
+        h.backend
+            .notices
+            .lock()
+            .unwrap()
+            .push(UiNotice::PresetSaved {
+                path: normalized.clone(),
+            });
+        h.frame(Vec::new());
+        assert_eq!(h.app.state.pending_preset_action, None, "{action:?}");
+        let requests = std::mem::take(&mut *h.backend.file_requests.lock().unwrap());
+        match action {
+            PendingPresetAction::NewPreset => {
+                assert_eq!(h.take(), [CoreCommand::ResetStudio]);
+                assert_eq!(h.app.state.active_preset_path, None);
+            }
+            PendingPresetAction::OpenPreset => {
+                assert!(
+                    matches!(requests.as_slice(), [request] if request.kind == FileDialogKind::OpenPreset)
+                );
+                assert_eq!(h.app.state.active_preset_path, Some(normalized));
+            }
+            PendingPresetAction::CloseApp => {
+                assert!(
+                    h.output.viewport_output[&egui::ViewportId::ROOT]
+                        .commands
+                        .contains(&egui::ViewportCommand::Close)
+                );
+                assert_eq!(h.app.state.active_preset_path, Some(normalized));
+            }
+        }
+        h.app.save(true);
+        let next_request = h.backend.file_requests.lock().unwrap().pop().unwrap();
+        assert_eq!(next_request.kind, FileDialogKind::SavePresetAs);
+    }
+}
+
+#[test]
+fn mixer_input_afv_fits_and_is_clickable_at_small_resolutions() {
+    for size in [vec2(1280.0, 720.0), vec2(1024.0, 640.0)] {
+        let mut h = Harness::new(1);
+        h.app.state.show_unused_buses = false;
+        Arc::make_mut(&mut h.backend.snapshot.lock().unwrap().inputs[0])
+            .audio
+            .auto_mix = true;
+        h.size = size;
+        h.idle();
+        if h.app.breakpoint == Breakpoint::Compact {
+            h.click_text("\u{2039}");
+            h.idle();
+        }
+
+        let afv = h.text_pos("AFV");
+        let selection_fill = h.ctx.style_of(egui::Theme::Dark).visuals.selection.bg_fill;
+        let button = h
+            .output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Rect(rect) if rect.fill == selection_fill && rect.rect.contains(afv) => {
+                    Some((rect.rect, clipped.clip_rect))
+                }
+                _ => None,
+            });
+        let (rect, viewport) = button.expect("selected AFV button");
+        assert!(
+            viewport.contains_rect(rect),
+            "{size:?}: AFV {rect:?} outside {viewport:?}"
+        );
+        h.click(afv);
+        assert_eq!(
+            h.take(),
+            [CoreCommand::SetInputAutoMix {
+                id: h.id(1),
+                enabled: false
+            }]
+        );
+    }
+}
+
+#[test]
+fn output_settings_reload_after_close_and_preset_changes() {
+    let mut h = Harness::new(0);
+    let modal = Some(ActiveModal::OutputSettings(OutputSettingsTab::Recording));
+    h.app.state.open_modal = modal;
+    h.idle();
+    h.app.output.as_mut().unwrap().recording.directory = PathBuf::from("local-draft");
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(h.app.output.is_none());
+
+    h.app.state.open_modal = modal;
+    for (index, kind) in [
+        StudioEventKind::PresetLoaded {
+            name: "Other".into(),
+        },
+        StudioEventKind::StudioReset,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        h.idle();
+        let directory = PathBuf::from(format!("backend-{index}"));
+        h.backend.output_config.lock().unwrap().recording.directory = directory.clone();
+        h.backend.events.lock().unwrap().push(StudioEvent {
+            revision: u64::try_from(index).unwrap() + 1,
+            timestamp_us: 0,
+            kind,
+        });
+        h.idle();
+        assert_eq!(
+            h.app.output.as_ref().unwrap().recording.directory,
+            directory
+        );
+    }
+    h.click_text("Apply Output Settings");
+    assert!(h.app.state.open_modal.is_none());
+    assert!(h.app.output.is_none());
+}
+
+#[test]
+fn invalid_meter_values_render_as_silence() {
+    let mut h = Harness::new(0);
+    {
+        let mut meters = h.backend.meters.lock().unwrap();
+        let master = &mut meters.buses[AudioBusId::Master.index()];
+        master.rms_left = -0.5;
+        master.rms_right = f32::NAN;
+        master.peak_left = f32::INFINITY;
+        master.peak_right = f32::NAN;
+    }
+    h.idle();
+    h.text_pos("M -inf dBFS");
+    assert!(
+        !h.shapes()
+            .iter()
+            .any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == METER_RED))
+    );
+}
+
+#[test]
+fn output_settings_skip_invalid_stream_channels() {
+    let mut h = Harness::new(0);
+    {
+        let mut snapshot = h.backend.snapshot.lock().unwrap();
+        snapshot.outputs.streaming.channels[0].channel = 0;
+        snapshot.outputs.streaming.channels[2].channel = u8::MAX;
+    }
+    h.app.state.open_modal = Some(ActiveModal::OutputSettings(OutputSettingsTab::Streaming));
+    h.idle();
+    let streams: Vec<_> = h
+        .texts()
+        .into_iter()
+        .filter(|(label, _)| label.starts_with("Stream "))
+        .collect();
+    assert!(matches!(streams.as_slice(), [(label, _)] if label.starts_with("Stream 2 ")));
+}

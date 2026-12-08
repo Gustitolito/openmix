@@ -1,0 +1,156 @@
+mod add;
+mod output;
+mod settings;
+mod shortcuts;
+
+pub(crate) use add::AddInputDraft;
+pub(crate) use settings::{crop_fields, transform_fields};
+pub(crate) use shortcuts::ShortcutDraft;
+
+use egui::{Context, Ui};
+use openmix_core::{CoreCommand, InputId, StudioSnapshot};
+
+use crate::app::StudioApp;
+use crate::backend::ActiveModal;
+
+impl StudioApp {
+    pub(crate) fn modals(&mut self, ctx: &Context, snapshot: &StudioSnapshot) {
+        let Some(modal) = self.state.open_modal else {
+            return;
+        };
+        let title = match modal {
+            ActiveModal::AddInput => "Add Input",
+            ActiveModal::InputSettings { .. } => "Input Settings",
+            ActiveModal::BusDsp { .. } => "Bus DSP",
+            ActiveModal::OutputSettings(_) => "Output Settings",
+            ActiveModal::ShortcutsAndTriggers => "Shortcuts & Triggers",
+            ActiveModal::ConfirmDirtyPreset => "Unsaved Preset",
+            ActiveModal::ConfirmRemoveOnAir { .. } => "Remove Live Input",
+            ActiveModal::About => "About OpenMix",
+        };
+        let mut open = true;
+        egui::Window::new(title)
+            .id(egui::Id::unique(("studio modal", title)))
+            .default_width(540.0)
+            .constrain(true)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height((ctx.content_rect().height() - 95.0).max(120.0))
+                    .show(ui, |ui| {
+                        self.modal_body(ui, snapshot, modal);
+                    });
+            });
+        if !open {
+            self.state.open_modal = None;
+            self.state.modal_key_capture_active = false;
+            if modal == ActiveModal::ConfirmDirtyPreset {
+                self.state.pending_preset_action = None;
+            }
+        }
+    }
+
+    fn modal_body(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, modal: ActiveModal) {
+        match modal {
+            ActiveModal::AddInput => self.add_modal(ui, snapshot),
+            ActiveModal::InputSettings { input_id, tab } => {
+                self.input_settings(ui, snapshot, input_id, tab);
+            }
+            ActiveModal::BusDsp { bus } => self.bus_dsp(ui, snapshot, bus),
+            ActiveModal::OutputSettings(tab) => self.output_settings(ui, snapshot, tab),
+            ActiveModal::ShortcutsAndTriggers => self.shortcut_settings(ui, snapshot),
+            ActiveModal::ConfirmDirtyPreset => {
+                ui.label("Save changes to the current preset?");
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        self.state.open_modal = None;
+                        self.save(false);
+                    }
+                    if ui.button("Don't Save").clicked() {
+                        self.state.open_modal = None;
+                        if let Some(action) = self.state.pending_preset_action.take() {
+                            self.perform_preset(action);
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.state.open_modal = None;
+                        self.state.pending_preset_action = None;
+                    }
+                });
+            }
+            ActiveModal::ConfirmRemoveOnAir { input_id } => {
+                ui.label(format!(
+                    "Remove {} from the rack and all outputs?",
+                    input_name(snapshot, Some(input_id))
+                ));
+                ui.horizontal(|ui| {
+                    if ui.button("Remove Input").clicked()
+                        && self.core(CoreCommand::RemoveInput { id: input_id })
+                    {
+                        self.state.open_modal = None;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.state.open_modal = None;
+                    }
+                });
+            }
+            ActiveModal::About => {
+                ui.heading("OpenMix");
+                ui.label("Live video production studio · Apache-2.0");
+                ui.add(
+                    egui::Slider::new(&mut self.state.ui_scale, 0.85..=1.50)
+                        .text("Interface scale"),
+                );
+                ui.checkbox(
+                    &mut self.state.double_click_cuts,
+                    "Double-click card to cut",
+                );
+            }
+        }
+    }
+}
+
+fn input_name(snapshot: &StudioSnapshot, value: Option<InputId>) -> String {
+    value.and_then(|id| snapshot.input_by_id(id)).map_or_else(
+        || "None".to_owned(),
+        |input| format!("#{} {}", input.slot.get(), input.title),
+    )
+}
+
+fn input_choice(
+    ui: &mut Ui,
+    label: &str,
+    snapshot: &StudioSnapshot,
+    input: &mut Option<InputId>,
+    exclude: Option<InputId>,
+) -> bool {
+    let previous = *input;
+    egui::ComboBox::from_label(label)
+        .selected_text(input_name(snapshot, *input))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(input, None, "None");
+            for available in &snapshot.inputs {
+                if Some(available.id) != exclude {
+                    ui.selectable_value(
+                        input,
+                        Some(available.id),
+                        input_name(snapshot, Some(available.id)),
+                    );
+                }
+            }
+        });
+    *input != previous
+}
+
+fn text(ui: &mut Ui, label: &str, value: &mut String) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.text_edit_singleline(value).changed()
+    })
+    .inner
+}
+
+fn slider(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>) -> bool {
+    ui.add(egui::Slider::new(value, range).text(label))
+        .changed()
+}
