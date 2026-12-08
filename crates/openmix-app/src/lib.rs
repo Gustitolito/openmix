@@ -272,7 +272,7 @@ fn compositor_config(production: &ProductionSettings, input_count: usize) -> Com
         width: production.width,
         height: production.height,
         frame_rate: production.frame_rate,
-        max_inputs_capacity: input_count.max(4),
+        max_inputs_capacity: input_count.max(CompositorConfig::default().max_inputs_capacity),
         thumbnail_width: production.width.min(320),
         thumbnail_height: production.height.min(180),
         readback_format: Some(ReadbackFormat::Rgba8),

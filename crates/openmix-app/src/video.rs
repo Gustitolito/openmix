@@ -99,23 +99,30 @@ impl Renderer {
         let snapshot = store.load_snapshot();
         let production = &snapshot.production;
         let config = self.context.config();
-        if config.frame_rate != production.frame_rate {
-            self.context = CompositorContext::from_shared_device(
+        self.frames
+            .retain(|id, _| snapshot.input_by_id(*id).is_some());
+        if config.frame_rate != production.frame_rate
+            || snapshot.inputs.len() > config.max_inputs_capacity
+        {
+            let mut context = CompositorContext::from_shared_device(
                 self.context.device().clone(),
                 self.context.queue().clone(),
                 CompositorConfig {
                     width: production.width,
                     height: production.height,
                     frame_rate: production.frame_rate,
+                    max_inputs_capacity: snapshot.inputs.len().max(config.max_inputs_capacity),
                     ..config.clone()
                 },
             )?;
-            self.frames.clear();
+            for (&id, frame) in &self.frames {
+                submit(&mut context, id, frame)?;
+            }
+            self.context = context;
             self.routes.clear();
             self.bridge.readback.lock().clear();
         } else if (config.width, config.height) != (production.width, production.height) {
             self.context.resize(production.width, production.height)?;
-            self.frames.clear();
             self.routes.clear();
             self.bridge.readback.lock().clear();
         }
@@ -138,8 +145,6 @@ impl Renderer {
                 }
             }
         }
-        self.frames
-            .retain(|id, _| snapshot.input_by_id(*id).is_some());
         let rate = production.frame_rate;
         // MasterClock reports integral microseconds, so round back to its frame index.
         let interval = u128::from(rate.den) * 1_000_000;
@@ -302,4 +307,120 @@ fn submit(
             planes: &planes[..format.plane_count()],
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use openmix_compositor::SurfaceTarget;
+    use openmix_core::{
+        CoreCommand, InputCategory, InputSourceConfig, ProductionSettings, StudioEngine,
+        TestPatternKind,
+    };
+    use openmix_video::{FrameBufferPool, FrameInfo, Rational, RationalTimestamp};
+
+    use super::*;
+
+    #[test]
+    fn growing_to_six_inputs_composites_new_sources_and_preserves_still_frames() {
+        let production = ProductionSettings {
+            width: 64,
+            height: 64,
+            ..ProductionSettings::default()
+        };
+        let config = crate::compositor_config(&production, 4);
+        assert_eq!(
+            config.max_inputs_capacity,
+            CompositorConfig::default().max_inputs_capacity
+        );
+        let context = crate::open_headless_device(CompositorConfig {
+            max_inputs_capacity: 4,
+            ..config
+        })
+        .unwrap();
+        let bridge = Arc::new(VideoBridge::default());
+        let mut renderer = Renderer::new(context, bridge.clone());
+        let mut engine = StudioEngine::new(production.clone());
+        let store = StudioStore::new(engine.snapshot());
+        let pool = FrameBufferPool::default();
+        let stats = VideoTelemetrySnapshot::default();
+        let colors = [
+            [255, 0, 0, 255],
+            [255, 255, 255, 255],
+            [255, 255, 0, 255],
+            [0, 255, 255, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+        ];
+        let ids = colors.map(|_| InputId::new());
+        for (index, (id, color)) in ids.into_iter().zip(colors).enumerate() {
+            engine
+                .apply(CoreCommand::AddInput {
+                    id: Some(id),
+                    title: format!("Test input {}", index + 1),
+                    short_title: None,
+                    category: InputCategory::None,
+                    source: InputSourceConfig::TestPattern {
+                        pattern: TestPatternKind::SmpteBars,
+                        animated: false,
+                    },
+                    insert_at: None,
+                    auto_assign_bus: false,
+                })
+                .unwrap();
+            let mut planes = pool.acquire(64, 64, PixelFormat::Rgba8).unwrap();
+            for pixel in planes.plane_bytes_mut(0).unwrap().as_chunks_mut::<4>().0 {
+                *pixel = color;
+            }
+            let frame = FrameInfo {
+                source_id: Some(id),
+                sequence: 0,
+                pts: RationalTimestamp::from_micros(0),
+                duration: Rational::frame_period(production.frame_rate),
+                width: 64,
+                height: 64,
+                format: PixelFormat::Rgba8,
+                colorimetry: Colorimetry::SRGB_FULL,
+                alpha: openmix_video::AlphaMode::Opaque,
+            }
+            .with_planes(planes);
+            bridge.submit_input_frame(id, Arc::new(frame));
+            if index == 3 {
+                store.publish_snapshot(Arc::new(engine.snapshot()));
+                renderer.render(0, &store, &stats).unwrap();
+            }
+        }
+        for command in [
+            CoreCommand::CutDirect {
+                mix: MixId::Main,
+                input: ids[4],
+            },
+            CoreCommand::SetPreview {
+                mix: MixId::Main,
+                input: ids[5],
+            },
+        ] {
+            engine.apply(command).unwrap();
+        }
+        store.publish_snapshot(Arc::new(engine.snapshot()));
+        renderer.render(100_000, &store, &stats).unwrap();
+
+        assert_eq!(renderer.context.config().max_inputs_capacity, 6);
+        for (target, color) in [
+            (SurfaceTarget::InputThumbnail(ids[0]), colors[0]),
+            (SurfaceTarget::InputThumbnail(ids[4]), colors[4]),
+            (SurfaceTarget::InputThumbnail(ids[5]), colors[5]),
+            (SurfaceTarget::Program(MixId::Main), colors[4]),
+            (SurfaceTarget::Preview(MixId::Main), colors[5]),
+        ] {
+            assert!(
+                bridge
+                    .surfaces
+                    .load()
+                    .iter()
+                    .any(|handle| handle.target == target)
+            );
+            let pixels = renderer.context.read_surface_blocking(target).unwrap();
+            assert_eq!(&pixels[(32 * 64 + 32) * 4..][..4], &color, "{target:?}");
+        }
+    }
 }

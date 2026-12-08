@@ -2,16 +2,13 @@
 #![warn(missing_debug_implementations)]
 //! OpenMix Broadcast Studio executable.
 
-use std::{
-    net::SocketAddr,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use clap::Parser;
 use openmix_api::ApiConfig;
 use openmix_app::{AppConfig, AppError, StudioRuntime};
 use openmix_ui::UiBackend;
+use parking_lot::Mutex;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
@@ -83,10 +80,11 @@ fn main() -> Result<(), AppError> {
             ))?;
             log_endpoints(&runtime);
             let backend: Arc<dyn UiBackend> = runtime.backend().clone();
-            *desktop_studio.lock().expect("desktop runtime") = Some(runtime);
+            *desktop_studio.lock() = Some(runtime);
             Ok(backend)
         });
-        if let Some(studio) = studio.lock().expect("desktop runtime").take() {
+        let studio = studio.lock().take();
+        if let Some(studio) = studio {
             executor.block_on(studio.shutdown())?;
         }
         result.map_err(|error| std::io::Error::other(error.to_string()).into())

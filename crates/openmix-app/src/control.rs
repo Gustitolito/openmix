@@ -1,5 +1,5 @@
 use std::{
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -23,6 +23,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     AppConfig, AppError, AppUiBackend, audio::AudioBridge, preset_format, video::VideoBridge,
 };
+
+const MAX_PRESET_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug)]
 pub(crate) enum Request {
@@ -173,14 +175,12 @@ impl Actor {
         }
         commands.close();
         // Join the coordinator and all source/output workers before the audio bridge is released.
-        let _ = tokio::task::spawn_blocking(move || self.video.shutdown()).await;
+        self.video.shutdown();
+        drop(self.audio);
     }
 
     fn tick(&mut self, dt_us: u64, media_us: u64) {
-        let outcome = self
-            .engine
-            .apply(CoreCommand::Tick { dt_us })
-            .expect("valid media tick");
+        let outcome = self.engine.tick(Duration::from_micros(dt_us));
         self.publish(&outcome);
         self.gateway
             .store
@@ -384,21 +384,96 @@ pub(crate) fn initial_state(
 }
 
 pub(crate) fn load_preset(path: &Path) -> Result<StudioPreset, AppError> {
-    Ok(deserialize_preset(
-        &std::fs::read_to_string(path)?,
-        preset_format(path)?,
-    )?)
+    let format = preset_format(path)?;
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(std::io::Error::other("Preset path must be a regular file").into());
+    }
+    let too_large = || std::io::Error::other("Preset file exceeds the 16 MiB size limit");
+    if meta.len() > MAX_PRESET_BYTES {
+        return Err(too_large().into());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_PRESET_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_PRESET_BYTES {
+        return Err(too_large().into());
+    }
+    Ok(deserialize_preset(std::str::from_utf8(&bytes)?, format)?)
 }
 
 fn save_preset(path: &Path, preset: &StudioPreset) -> Result<(), AppError> {
-    let contents = serialize_preset(preset, preset_format(path)?)?;
+    let format = preset_format(path)?;
+    if path.file_name().is_none() || path.is_dir() {
+        return Err(std::io::Error::other("Preset destination must name a file").into());
+    }
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    if !parent.is_dir() {
+        return Err(std::io::Error::other("Preset destination parent must be a directory").into());
+    }
+    let contents = serialize_preset(preset, format)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     file.write_all(contents.as_bytes())?;
     file.as_file().sync_all()?;
     file.persist(path).map_err(|error| error.error)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_preset_checks_extension_before_accessing_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = load_preset(&dir.path().join("missing.txt")).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Presets require a .json or .toml extension"
+        );
+    }
+
+    #[test]
+    fn load_preset_rejects_directories_and_oversized_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().join("directory.json");
+        std::fs::create_dir(&directory).unwrap();
+        let error = load_preset(&directory).unwrap_err();
+        assert_eq!(error.to_string(), "Preset path must be a regular file");
+
+        let oversized = dir.path().join("oversized.toml");
+        std::fs::File::create(&oversized)
+            .unwrap()
+            .set_len(MAX_PRESET_BYTES + 1)
+            .unwrap();
+        let error = load_preset(&oversized).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Preset file exceeds the 16 MiB size limit"
+        );
+    }
+
+    #[test]
+    fn save_preset_rejects_directory_targets_and_missing_parents() {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().join("directory.json");
+        std::fs::create_dir(&directory).unwrap();
+        let engine = StudioEngine::new(openmix_core::ProductionSettings::default());
+        let preset = StudioPreset::from_snapshot(engine.state(), "Test", "");
+
+        let error = save_preset(&directory, &preset).unwrap_err();
+        assert_eq!(error.to_string(), "Preset destination must name a file");
+        assert!(directory.is_dir());
+
+        let missing_parent = dir.path().join("missing").join("preset.json");
+        let error = save_preset(&missing_parent, &preset).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Preset destination parent must be a directory"
+        );
+    }
 }
