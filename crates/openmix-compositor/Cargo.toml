@@ -7,3 +7,21 @@ repository.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+openmix-core = { path = "../openmix-core" }
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
+thiserror = "2.0.21"
+tracing = "0.1.44"
+wgpu = "31.0.1"
+
+[dev-dependencies]
+naga = { version = "31.0.1", features = ["wgsl-in"] }
+uuid = "1.29.3"
+allocation-counter = "0.8"
+criterion = "0.7"
+
+[[bench]]
+name = "compositor_tick"
+harness = false
