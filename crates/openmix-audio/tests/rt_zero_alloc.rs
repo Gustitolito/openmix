@@ -1,0 +1,115 @@
+#![allow(unsafe_code)]
+#![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+#![warn(clippy::undocumented_unsafe_blocks)]
+
+mod common;
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+use common::{BLOCK, MASTER, RATE, active_dsp, headless, input_state};
+use openmix_audio::{AudioBackend, AudioBusId, AudioChannelParams, AudioCommand, AudioTarget};
+use openmix_core::{AudioControlDelta, InputId};
+
+thread_local! {
+    static COUNTS:Cell<Option<(usize,usize)>>=const {Cell::new(None)};
+}
+
+struct Allocator;
+
+#[global_allocator]
+static ALLOCATOR: Allocator = Allocator;
+
+// SAFETY: Layout and pointers are forwarded to the system allocator unchanged.
+unsafe impl GlobalAlloc for Allocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = COUNTS.try_with(|c| {
+            if let Some((a, d)) = c.get() {
+                c.set(Some((a + 1, d)));
+            }
+        });
+        // SAFETY: The caller supplies a valid layout, which is forwarded unchanged.
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        let _ = COUNTS.try_with(|c| {
+            if let Some((a, d)) = c.get() {
+                c.set(Some((a, d + 1)));
+            }
+        });
+        // SAFETY: The caller supplies the pointer and layout for this system allocation.
+        unsafe {
+            System.dealloc(ptr, layout);
+        }
+    }
+}
+
+#[test]
+fn rt_zero_alloc_process_block() {
+    let (mut ctl, mut driver, _) = headless();
+    let mut graph = driver.stop().unwrap();
+    let mut sources = Vec::new();
+    for _ in 0..8 {
+        let id = InputId::new();
+        ctl.apply_core_delta(AudioControlDelta::InputAdded {
+            id,
+            state: input_state(),
+        })
+        .unwrap();
+        let producer = ctl.attach_input_stream(id, RATE, 2).unwrap();
+        ctl.dispatch(AudioCommand::SetDspChain {
+            target: AudioTarget::Input(id),
+            rack: active_dsp(),
+        })
+        .unwrap();
+        sources.push(producer);
+    }
+    ctl.dispatch(AudioCommand::SetDspChain {
+        target: MASTER,
+        rack: active_dsp(),
+    })
+    .unwrap();
+    let (sink, _consumer) = ctl.attach_bus_sink(AudioBusId::Master).unwrap();
+    for i in 0..64 {
+        ctl.dispatch(AudioCommand::SetFader {
+            target: AudioTarget::Input(sources[i % 8].input_id()),
+            value_0_100: 75.0 + (i % 7) as f32,
+        })
+        .unwrap();
+    }
+    ctl.dispatch(AudioCommand::SetChannelParams {
+        target: AudioTarget::Input(sources[0].input_id()),
+        params: AudioChannelParams {
+            mute_headphones: true,
+            ..AudioChannelParams::default()
+        },
+    })
+    .unwrap();
+    let mut left = [0.0; BLOCK];
+    let mut right = left;
+    let pcm = [0.4; BLOCK * 2];
+    let mut total = (0, 0);
+    for i in 0..1000 {
+        if i == 500 {
+            let id = sources[0].input_id();
+            sources[0] = ctl.attach_input_stream(id, RATE, 2).unwrap();
+            ctl.detach_bus_sink(AudioBusId::Master, sink).unwrap();
+            ctl.apply_core_delta(AudioControlDelta::InputRemoved {
+                id: sources[7].input_id(),
+            })
+            .unwrap();
+            sources.pop();
+        }
+        for source in &mut sources {
+            assert_eq!(source.push_interleaved(&pcm), BLOCK);
+        }
+        COUNTS.with(|c| c.set(Some((0, 0))));
+        graph.process_block(&mut left, &mut right);
+        let (a, d) = COUNTS.with(|c| c.replace(None)).unwrap();
+        total.0 += a;
+        total.1 += d;
+        assert!(left.iter().all(|v| v.is_finite()));
+    }
+    assert_eq!(total, (0, 0));
+    assert_eq!(ctl.reclaim_retired(), 3);
+}

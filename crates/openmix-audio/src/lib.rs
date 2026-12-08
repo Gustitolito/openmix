@@ -1,24 +1,34 @@
-//! Real-time multi-bus audio mixer and DSP engine for OpenMix.
+﻿//! Real-time multi-bus audio mixer and DSP engine for OpenMix.
+//!
+//! The default build includes the deterministic and wall-clock Null drivers.
+//! Enable `cpal-backend` for portable hardware output or `wasapi-backend` on
+//! Windows for native rendering, endpoint taps, and desktop loopback capture.
 
-/// Audio routing bus identifiers (Master + auxiliary buses A through G).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AudioBus {
-    Master,
-    BusA,
-    BusB,
-    BusC,
-    BusD,
-    BusE,
-    BusF,
-    BusG,
-}
+#![warn(clippy::undocumented_unsafe_blocks)]
+// DSP conversions are between validated sample rates, bounded indices and amplitudes.
+#![allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::float_cmp
+)]
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+mod backend;
+mod control;
+mod dsp;
+mod error;
+mod graph;
+mod meter;
+mod pcm;
+mod signal;
+mod types;
 
-    #[test]
-    fn master_bus_differs_from_aux() {
-        assert_ne!(AudioBus::Master, AudioBus::BusA);
-    }
-}
+pub use backend::*;
+pub use control::AudioController;
+pub use dsp::{AudioEffect, compressor_gain_reduction_db};
+pub use error::AudioError;
+pub use graph::AudioGraph;
+pub use meter::MeterReader;
+pub use openmix_core::AudioBusId;
+pub use pcm::{AudioBusConsumer, AudioClock, AudioHeadphonesConsumer, AudioInputProducer};
+pub use types::*;
