@@ -25,15 +25,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
         run: cargo fmt --all -- --check
+      - name: Install Linux audio, desktop, Vulkan (Lavapipe), and FFmpeg packages
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config mesa-vulkan-drivers libvulkan1 ffmpeg libxkbcommon-dev libwayland-dev libx11-dev libdbus-1-dev
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Install Linux audio, Vulkan (Lavapipe), and FFmpeg packages
-        if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config mesa-vulkan-drivers libvulkan1 ffmpeg
       - name: Run clippy (openmix-audio WASAPI backend)
         if: matrix.os == 'windows-latest'
         run: cargo clippy -p openmix-audio --all-targets --features wasapi-backend -- -D warnings
       - name: Run clippy (openmix-audio CPAL backend)
         run: cargo clippy -p openmix-audio --all-targets --features cpal-backend -- -D warnings
+      - name: Run clippy (openmix-ui desktop host)
+        run: cargo clippy -p openmix-ui --all-targets --features desktop -- -D warnings
       - name: Run tests
         run: cargo test --workspace
