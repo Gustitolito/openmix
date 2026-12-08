@@ -194,7 +194,7 @@ pub struct PlaceDrawUniforms {
     pub place: PlacementUniforms,
     /// `[wipe_angle_rad, wipe_progress, wipe_enabled, mix_b_t]`
     pub fx: [f32; 4],
-    /// `[has_second_source, 0, 0, 0]`
+    /// `[has_second_source, canvas_w, canvas_h, 0]`
     pub fx2: [f32; 4],
 }
 

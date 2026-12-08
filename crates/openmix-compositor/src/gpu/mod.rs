@@ -606,11 +606,12 @@ impl CompositorContext {
             0,
             self.plan.uniform_bytes(),
         );
-        if !self.plan.hud_instances().is_empty() {
+        let instances = self.plan.hud_instances();
+        if !instances.is_empty() {
             self.queue.write_buffer(
                 &self.resources.hud_buffer,
                 0,
-                bytemuck::cast_slice(self.plan.hud_instances()),
+                bytemuck::cast_slice(&instances[..instances.len().min(HUD_CAPACITY)]),
             );
         }
 
@@ -972,8 +973,12 @@ impl CompositorContext {
                     None => rp.set_scissor_rect(0, 0, target.width, target.height),
                 }
                 if draw.pipeline == crate::plan::PipelineKind::Hud {
+                    let end = draw.instances[1].min(HUD_CAPACITY as u32);
+                    if draw.instances[0] >= end {
+                        continue;
+                    }
                     rp.set_vertex_buffer(0, self.resources.hud_buffer.slice(..));
-                    rp.draw(0..draw.vertex_count, draw.instances[0]..draw.instances[1]);
+                    rp.draw(0..draw.vertex_count, draw.instances[0]..end);
                 } else {
                     rp.draw(0..draw.vertex_count, 0..1);
                 }

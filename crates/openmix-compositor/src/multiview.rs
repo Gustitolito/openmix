@@ -260,14 +260,17 @@ pub fn meter_color_hex(dbfs: f32) -> u32 {
 }
 
 /// Formats a media countdown (`MM:SS`, or `H:MM:SS` at or above one hour) into `buf`.
+/// The hours field is capped at 999,999.
 pub fn format_countdown(rem_s: u64, buf: &mut [u8; 12]) -> usize {
-    let h = rem_s / 3600;
+    let h = (rem_s / 3600).min(999_999);
     let m = (rem_s / 60) % 60;
     let s = rem_s % 60;
     let mut n = 0;
     let mut push = |b: u8| {
-        buf[n] = b;
-        n += 1;
+        if n < buf.len() {
+            buf[n] = b;
+            n += 1;
+        }
     };
     let digit = |v: u64| b'0' + u8::try_from(v % 10).unwrap_or(0);
     if h > 0 {
@@ -434,13 +437,13 @@ pub struct HudBuilder<'a> {
 }
 
 impl<'a> HudBuilder<'a> {
-    /// Wraps an instance buffer (its capacity is never exceeded).
+    /// Wraps an instance buffer and limits appends to its capacity and `HUD_CAPACITY`.
     pub fn new(out: &'a mut Vec<HudInstanceRecord>) -> Self {
         Self { out }
     }
 
     fn push(&mut self, record: HudInstanceRecord) {
-        if self.out.len() < self.out.capacity() {
+        if self.out.len() < self.out.capacity().min(HUD_CAPACITY) {
             self.out.push(record);
         }
     }
@@ -646,6 +649,25 @@ mod tests {
         assert_eq!(&buf[..n], b"01:15");
         let n = format_countdown(3725, &mut buf);
         assert_eq!(&buf[..n], b"1:02:05");
+    }
+
+    #[test]
+    fn countdown_clamps_large_hours() {
+        let mut buf = [0_u8; 12];
+        let n = format_countdown(u64::MAX / 1000, &mut buf);
+        assert_eq!(&buf[..n], b"999999:25:51");
+        let n = format_countdown(3_600_000_000, &mut buf);
+        assert_eq!(&buf[..n], b"999999:00:00");
+    }
+
+    #[test]
+    fn hud_builder_caps_instances() {
+        let mut out = Vec::with_capacity(HUD_CAPACITY + 1);
+        let mut hud = HudBuilder::new(&mut out);
+        for _ in 0..=HUD_CAPACITY {
+            hud.rect(0.0, 0.0, 1.0, 1.0, [1.0; 4]);
+        }
+        assert_eq!(out.len(), HUD_CAPACITY);
     }
 
     #[test]
