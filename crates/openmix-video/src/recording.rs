@@ -26,6 +26,7 @@ use crate::{
 pub const MIN_START_DISK_BYTES: u64 = 512 * 1024 * 1024;
 pub const WARN_DISK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const STOP_DISK_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_RECORDING_STEM_CHARS: usize = 120;
 
 pub trait DiskSpace: Send + Sync + std::fmt::Debug {
     fn available_bytes(&self, path: &Path) -> std::io::Result<u64>;
@@ -976,13 +977,24 @@ fn reserve_path(config: &RecordingConfig) -> Result<PathBuf, VideoError> {
         .replace("{time}", &time)
         .replace("{mix}", &mix)
         .replace("{preset}", "OpenMix");
+    let explicit_sequence = template.split_once("{seq}");
     for sequence in 1..=10_000 {
-        let stem = if template.contains("{seq}") {
-            template.replace("{seq}", &format!("{sequence:04}"))
+        let stem = if let Some((prefix, suffix)) = explicit_sequence {
+            let number = format!("{sequence:04}");
+            let prefix: String = prefix
+                .chars()
+                .take(MAX_RECORDING_STEM_CHARS - number.len())
+                .collect();
+            format!("{prefix}{number}{}", suffix.replace("{seq}", &number))
         } else if sequence == 1 {
             template.clone()
         } else {
-            format!("{template}_{sequence}")
+            let suffix = format!("_{sequence}");
+            let prefix: String = template
+                .chars()
+                .take(MAX_RECORDING_STEM_CHARS - suffix.len())
+                .collect();
+            format!("{prefix}{suffix}")
         };
         let path = config
             .directory
@@ -1006,7 +1018,7 @@ fn reserve_path(config: &RecordingConfig) -> Result<PathBuf, VideoError> {
 fn sanitize_stem(raw: &str) -> String {
     let stem: String = raw
         .chars()
-        .take(120)
+        .take(MAX_RECORDING_STEM_CHARS)
         .map(|c| {
             if c.is_alphanumeric() || matches!(c, '_' | '-' | ' ') {
                 c

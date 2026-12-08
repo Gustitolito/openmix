@@ -738,6 +738,53 @@ impl DiskSpace for MockDisk {
     }
 }
 
+fn reserve_recording_pair(template: String) -> (String, String) {
+    let dir = Fixture::new();
+    let config = RecordingConfig {
+        directory: dir.path().into(),
+        filename_template: template,
+        container: RecordingContainer::Mkv,
+        ..RecordingConfig::default()
+    };
+    let open = || {
+        RecordingSink::open(
+            config.clone(),
+            &production(FPS_30),
+            FfmpegCliBackend::new(FfmpegPaths::default()),
+            Arc::new(MockDisk(AtomicU64::new(3 * 1024 * 1024 * 1024))),
+        )
+        .unwrap()
+    };
+    let first = open();
+    std::fs::write(first.path(), b"original recording").unwrap();
+    let second = open();
+    assert_eq!(std::fs::read(first.path()).unwrap(), b"original recording");
+
+    let stem = |sink: &RecordingSink| {
+        sink.path()
+            .file_stem()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    (stem(&first), stem(&second))
+}
+
+#[test]
+fn long_recording_template_keeps_explicit_sequence() {
+    let (first, second) = reserve_recording_pair(format!("{}{{seq}}", "a".repeat(118)));
+    assert_eq!(first, format!("{}0001", "a".repeat(116)));
+    assert_eq!(second, format!("{}0002", "a".repeat(116)));
+}
+
+#[test]
+fn long_recording_template_keeps_automatic_collision_suffix() {
+    let (first, second) = reserve_recording_pair("a".repeat(120));
+    assert_eq!(first, "a".repeat(120));
+    assert_eq!(second, format!("{}_2", "a".repeat(118)));
+}
+
 #[test]
 fn vid_13_disk_preflight_and_finalize() {
     let dir = Fixture::new();
