@@ -1,5 +1,6 @@
 //! Listener lifecycle shared by HTTP, WebSocket and TCP.
 use std::{
+    io,
     net::SocketAddr,
     sync::{
         Arc,
@@ -15,6 +16,9 @@ use tokio::{
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{ApiConfig, ApiDispatcher, ApiError, AuthMode, CommandSink, shortcuts::ShortcutEngine};
+
+const HTTP_HEADER_TIMEOUT: Duration = Duration::from_secs(5);
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 #[derive(Debug)]
 pub struct ApiServer;
@@ -124,6 +128,7 @@ impl ApiServer {
                 "shortcut dispatcher and server must use the same preset sandbox",
             ));
         }
+        let shutdown = shutdown.child_token();
         let shortcuts = shortcuts.unwrap_or_else(|| {
             ShortcutEngine::new(
                 ApiDispatcher::new(sink, &config, shutdown.child_token()),
@@ -145,12 +150,17 @@ impl ApiServer {
         state.shortcuts.start();
         let shortcuts = state.shortcuts.clone();
         let task = tokio::spawn(async move {
-            let mut http = tokio::spawn(listen_http(http, app, state.shutdown.clone()));
+            let mut http = tokio::spawn(listen_http(
+                http,
+                app,
+                state.shutdown.clone(),
+                state.config.max_connections,
+            ));
             let mut tcp = tokio::spawn(crate::tcp::listen(tcp, state.clone()));
             let result = tokio::select! {
                 () = state.shutdown.cancelled() => Ok(()),
-                result = &mut http => flatten(result),
-                result = &mut tcp => flatten(result),
+                result = &mut http => result.map_err(|error| ApiError::Io(error.to_string())),
+                result = &mut tcp => result.map_err(|error| ApiError::Io(error.to_string())),
             };
             state.shutdown.cancel();
             let drained = tokio::time::timeout(Duration::from_secs(2), async {
@@ -188,28 +198,40 @@ impl ApiServer {
     }
 }
 
-fn flatten(result: Result<std::io::Result<()>, tokio::task::JoinError>) -> Result<(), ApiError> {
-    result.map_err(|error| ApiError::Io(error.to_string()))??;
-    Ok(())
+pub(crate) async fn accept_with_retry<T, F: Future<Output = io::Result<T>>>(
+    protocol: &str,
+    mut accept: impl FnMut() -> F,
+) -> T {
+    loop {
+        match accept().await {
+            Ok(connection) => return connection,
+            Err(error) => {
+                tracing::warn!(protocol, %error, "API connection accept failed");
+                tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
+            }
+        }
+    }
 }
 
 async fn listen_http(
     listener: TcpListener,
     app: axum::Router,
     shutdown: CancellationToken,
-) -> std::io::Result<()> {
+    max_connections: usize,
+) {
     let mut clients = JoinSet::new();
     loop {
         tokio::select! {
             biased;
             () = shutdown.cancelled() => break,
             _ = clients.join_next(), if !clients.is_empty() => {},
-            next = listener.accept() => {
-                let (stream, _) = next?;
+            (stream, _) = accept_with_retry("HTTP", || listener.accept()), if clients.len() < max_connections => {
                 let service = hyper_util::service::TowerToHyperService::new(app.clone());
                 let token = shutdown.clone();
                 clients.spawn(async move {
                     let mut connection = std::pin::pin!(hyper::server::conn::http1::Builder::new()
+                        .timer(hyper_util::rt::TokioTimer::new())
+                        .header_read_timeout(HTTP_HEADER_TIMEOUT)
                         .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
                         .with_upgrades());
                     tokio::select! {
@@ -224,5 +246,25 @@ async fn listen_http(
         }
     }
     while clients.join_next().await.is_some() {}
-    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::Instant;
+
+    #[tokio::test(start_paused = true)]
+    async fn accept_recovers_after_transient_errors_with_backoff() {
+        let start = Instant::now();
+        let mut attempts = [
+            Err(io::ErrorKind::ConnectionAborted.into()),
+            Err(io::ErrorKind::Other.into()),
+            Ok(42),
+        ]
+        .into_iter();
+        let connection =
+            accept_with_retry("test", || std::future::ready(attempts.next().unwrap())).await;
+        assert_eq!(connection, 42);
+        assert_eq!(start.elapsed(), ACCEPT_RETRY_DELAY * 2);
+    }
 }

@@ -154,9 +154,20 @@ impl Http {
 }
 
 async fn http(addr: SocketAddr, method: &str, path: &str, headers: &str, body: &str) -> Http {
+    http_with_host(addr, &addr.to_string(), method, path, headers, body).await
+}
+
+async fn http_with_host(
+    addr: SocketAddr,
+    host: &str,
+    method: &str,
+    path: &str,
+    headers: &str,
+    body: &str,
+) -> Http {
     time::timeout(DEADLINE, async {
         let mut stream = TcpStream::connect(addr).await.unwrap();
-        let request = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len());
+        let request = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len());
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).await.unwrap();
@@ -1244,7 +1255,7 @@ async fn api_20_graceful_shutdown() {
     let mut partial_request = TcpStream::connect(server.http_addr).await.unwrap();
     partial_request
         .write_all(
-            b"POST /api/v1/command HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\n{",
+            b"POST /api/v1/command HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{",
         )
         .await
         .unwrap();
@@ -1266,4 +1277,231 @@ async fn api_20_graceful_shutdown() {
         .await
         .unwrap();
     assert!(start.elapsed() < DEADLINE);
+}
+
+#[tokio::test]
+async fn browser_request_checks_cover_reads_commands_and_preflights() {
+    let f = Fixture::new(
+        ApiConfig {
+            http_allowed_hosts: vec!["mixer.example:8443".into()],
+            cors_allowed_origins: vec!["https://panel.example".into()],
+            ..ApiConfig::default()
+        },
+        256,
+    )
+    .await;
+    let server = f.start().await;
+    let addr = server.http_addr;
+    for path in ["/api/", "/api/v1/state", "/api/v1/health"] {
+        assert_eq!(
+            http_with_host(addr, "rebind.example", "GET", path, "", "")
+                .await
+                .status(),
+            403
+        );
+    }
+    for headers in [
+        "Origin: https://untrusted.example\r\n",
+        "Sec-Fetch-Site: cross-site\r\n",
+        "Origin: https://panel.example\r\nSec-Fetch-Site: cross-site\r\n",
+    ] {
+        assert_eq!(
+            http(addr, "GET", "/api/?Function=Cut", headers, "")
+                .await
+                .status(),
+            403
+        );
+    }
+    assert_eq!(f.sink.snapshot().mixes[0].program, Some(f.ids[0]));
+    let preflight = "Origin: https://panel.example\r\nAccess-Control-Request-Method: POST\r\n";
+    let response = http_with_host(
+        addr,
+        "mixer.example:8443",
+        "OPTIONS",
+        "/api/v1/command",
+        preflight,
+        "",
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    assert!(
+        response
+            .headers
+            .contains("access-control-allow-origin: https://panel.example")
+    );
+    assert_eq!(
+        http_with_host(
+            addr,
+            "rebind.example",
+            "OPTIONS",
+            "/api/v1/command",
+            preflight,
+            ""
+        )
+        .await
+        .status(),
+        403
+    );
+    for (host, status) in [
+        ("mixer.example:8443", 200),
+        ("mixer.example:8444", 403),
+        ("[::1]:8443", 200),
+    ] {
+        assert_eq!(
+            http_with_host(
+                addr,
+                host,
+                "GET",
+                "/api/v1/state",
+                "Origin: https://panel.example\r\n",
+                ""
+            )
+            .await
+            .status(),
+            status
+        );
+    }
+    f.finish(server).await;
+}
+
+#[tokio::test]
+async fn v1_posts_require_json_before_dispatch() {
+    let f = Fixture::new(ApiConfig::default(), 256).await;
+    let server = f.start().await;
+    let addr = server.http_addr;
+    let command = json!({"kind":"function","function":"Cut"}).to_string();
+    let shortcut = serde_json::to_string(&rule(
+        TriggerSource::Http {
+            endpoint_tag: "test".into(),
+        },
+        "Cut",
+        None,
+        "",
+        0,
+    ))
+    .unwrap();
+    for (path, payload) in [
+        ("/api/v1/command", command),
+        ("/api/v1/shortcuts", shortcut),
+    ] {
+        for headers in [
+            "",
+            "Content-Type: text/plain\r\n",
+            "Content-Type: application/json\r\nContent-Type: text/plain\r\n",
+        ] {
+            assert_eq!(
+                http(addr, "POST", path, headers, &payload).await.status(),
+                415
+            );
+        }
+        assert_eq!(f.sink.snapshot().mixes[0].program, Some(f.ids[0]));
+        assert_eq!(f.shortcuts.rules(), []);
+        // Check a parameterized media type without changing the fixture state.
+        assert_eq!(
+            http(
+                addr,
+                "POST",
+                path,
+                "Content-Type: application/json; charset=utf-8\r\n",
+                "{"
+            )
+            .await
+            .status(),
+            400
+        );
+    }
+    f.finish(server).await;
+}
+
+#[tokio::test]
+async fn unsandboxed_file_functions_reject_windows_network_and_device_paths() {
+    let f = Fixture::new(ApiConfig::default(), 256).await;
+    let server = f.start().await;
+    for (name, path) in [
+        (
+            "OpenPreset",
+            r"\\localhost\openmix-test-missing\file.omx.json",
+        ),
+        ("SavePreset", r"\\?\C:\openmix-test-missing\file.omx.json"),
+        ("Snapshot", r"\\.\C:\file.png"),
+    ] {
+        let response = post(
+            &server,
+            "/api/v1/command",
+            json!({"kind":"function","function":name,"value":path}),
+        )
+        .await;
+        assert_eq!(response.status(), 403, "{}", response.body);
+        assert_eq!(response.json()["code"], "ForbiddenPath");
+    }
+    f.finish(server).await;
+}
+
+#[tokio::test]
+async fn cancelling_api_leaves_the_caller_token_and_engine_running() {
+    let f = Fixture::new(ApiConfig::default(), 256).await;
+    let server = f.start().await;
+    server.cancel();
+    time::timeout(DEADLINE, server.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!f.token.is_cancelled());
+    time::timeout(DEADLINE, f.sink.dispatch(C::SetRecording { active: true }))
+        .await
+        .unwrap()
+        .unwrap();
+    f.token.cancel();
+    f.actor.await.unwrap();
+}
+
+#[tokio::test]
+async fn http_header_timeout_releases_a_saturated_connection_slot() {
+    let f = Fixture::new(
+        ApiConfig {
+            max_connections: 1,
+            ..ApiConfig::default()
+        },
+        256,
+    )
+    .await;
+    let server = f.start().await;
+    let mut slow = BufReader::new(TcpStream::connect(server.http_addr).await.unwrap());
+    slow.get_mut()
+        .write_all(b"GET /api/v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    assert!(line(&mut slow).await.starts_with("HTTP/1.1 200"));
+    slow.get_mut()
+        .write_all(b"GET /api/v1/health HTTP/1.1\r\nHost:")
+        .await
+        .unwrap();
+
+    let mut queued = BufReader::new(TcpStream::connect(server.http_addr).await.unwrap());
+    queued
+        .get_mut()
+        .write_all(b"GET /api/v1/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut response = String::new();
+    assert!(
+        time::timeout(
+            Duration::from_millis(250),
+            queued.read_to_string(&mut response)
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(response, "");
+    time::timeout(Duration::from_secs(8), queued.read_to_string(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(response.starts_with("HTTP/1.1 200"));
+    let mut remaining = Vec::new();
+    time::timeout(DEADLINE, slow.read_to_end(&mut remaining))
+        .await
+        .unwrap()
+        .unwrap();
+    f.finish(server).await;
 }

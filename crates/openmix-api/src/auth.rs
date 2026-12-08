@@ -129,10 +129,15 @@ pub fn validate_sandboxed_path(
         return Err(ApiError::invalid("path", "empty path or embedded NUL"));
     }
     let path = Path::new(raw_path);
+    let forbidden = || ApiError::ForbiddenPath(raw_path.to_owned());
     let Some(sandbox) = sandbox_dir else {
+        if matches!(raw_path.as_bytes(), [b'\\' | b'/', b'\\' | b'/', ..])
+            || raw_path.starts_with(r"\??\")
+        {
+            return Err(forbidden());
+        }
         return Ok(path.to_owned());
     };
-    let forbidden = || ApiError::ForbiddenPath(raw_path.to_owned());
     let root = fs::canonicalize(sandbox)?;
     if !root.is_dir() {
         return Err(ApiError::Io("configured sandbox is not a directory".into()));

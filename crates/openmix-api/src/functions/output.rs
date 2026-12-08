@@ -154,14 +154,14 @@ impl ApiDispatcher {
                 Ok(Some(command))
             }
             _ => {
-                let capture = self.capture.as_ref().ok_or_else(|| {
-                    ApiError::Unsupported("snapshot capture sink is unavailable".into())
-                })?;
                 let path = tokio::task::spawn_blocking(move || {
                     validate_sandboxed_path(&raw, sandbox.as_deref())
                 })
                 .await
                 .map_err(|e| ApiError::Io(e.to_string()))??;
+                let capture = self.capture.as_ref().ok_or_else(|| {
+                    ApiError::Unsupported("snapshot capture sink is unavailable".into())
+                })?;
                 if r.name == "SnapshotInput" {
                     capture.capture_input(r.id()?, &path).await
                 } else {

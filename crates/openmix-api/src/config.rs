@@ -117,9 +117,12 @@ pub struct ApiConfig {
     pub auth: ApiAuthConfig,
     pub xml_root_mode: XmlRootMode,
     pub strict_http_status: bool,
+    /// Additional HTTP Host authorities. A host without a port permits any port.
+    pub http_allowed_hosts: Vec<String>,
     pub cors_allowed_origins: Vec<String>,
     pub max_http_body_bytes: usize,
     pub default_meter_interval_ms: u64,
+    /// Concurrent HTTP connections and, separately, combined TCP and WebSocket sessions.
     pub max_connections: usize,
     pub preset_sandbox_dir: Option<PathBuf>,
 }
@@ -133,6 +136,7 @@ impl fmt::Debug for ApiConfig {
             .field("auth", &self.auth)
             .field("xml_root_mode", &self.xml_root_mode)
             .field("strict_http_status", &self.strict_http_status)
+            .field("http_allowed_hosts", &self.http_allowed_hosts)
             .field("cors_allowed_origins", &self.cors_allowed_origins)
             .field("max_http_body_bytes", &self.max_http_body_bytes)
             .field("default_meter_interval_ms", &self.default_meter_interval_ms)
@@ -151,6 +155,7 @@ impl Default for ApiConfig {
             auth: ApiAuthConfig::default(),
             xml_root_mode: XmlRootMode::default(),
             strict_http_status: false,
+            http_allowed_hosts: Vec::new(),
             cors_allowed_origins: Vec::new(),
             max_http_body_bytes: 1_048_576,
             default_meter_interval_ms: 50,

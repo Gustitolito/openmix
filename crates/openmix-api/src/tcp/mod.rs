@@ -15,7 +15,7 @@ use crate::{
     auth::{TcpAuthOutcome, TcpAuthSession},
     http::query::extract_function_params,
     outbound::{self, Outbound, OutboundReader, WRITE_TIMEOUT},
-    server::ServerState,
+    server::{ServerState, accept_with_retry},
     shortcuts::TriggerSource,
     xml::xpath::{XPathError, evaluate_xpath},
 };
@@ -23,27 +23,23 @@ use protocol::{
     MAX_TCP_LINE_BYTES, SubscriptionTopic, TcpCommand, TcpParseError, TcpResponse, parse_tcp_line,
 };
 
-pub(crate) async fn listen(listener: TcpListener, state: Arc<ServerState>) -> io::Result<()> {
+pub(crate) async fn listen(listener: TcpListener, state: Arc<ServerState>) {
     let mut clients = JoinSet::new();
-    let result = loop {
+    loop {
         tokio::select! {
             biased;
-            () = state.shutdown.cancelled() => break Ok(()),
+            () = state.shutdown.cancelled() => break,
             _ = clients.join_next(), if !clients.is_empty() => {}
-            accepted = listener.accept() => match accepted {
-                Ok((stream, _)) => {
-                    let Some(client) = state.admit(false) else { continue; };
-                    let state = state.clone();
-                    clients.spawn(async move {
-                        let _client = client;
-                        let _ = connection(stream, &state).await;
-                    });
-                }
-                Err(error) => break Err(error),
+            (stream, _) = accept_with_retry("TCP", || listener.accept()) => {
+                let Some(client) = state.admit(false) else { continue; };
+                let state = state.clone();
+                clients.spawn(async move {
+                    let _client = client;
+                    let _ = connection(stream, &state).await;
+                });
             }
         }
-    };
-    state.shutdown.cancel();
+    }
     if tokio::time::timeout(Duration::from_millis(1800), async {
         while clients.join_next().await.is_some() {}
     })
@@ -52,7 +48,6 @@ pub(crate) async fn listen(listener: TcpListener, state: Arc<ServerState>) -> io
     {
         clients.shutdown().await;
     }
-    result
 }
 
 async fn write(writer: &mut (impl AsyncWriteExt + Unpin), line: &str) -> io::Result<()> {

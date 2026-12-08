@@ -165,6 +165,27 @@ fn sandbox_checks_existing_and_new_paths() {
     assert!(validate_sandboxed_path("new", Some(&tmp.path().join("absent"))).is_err());
 }
 
+#[test]
+fn unsandboxed_windows_network_and_device_paths_are_forbidden() {
+    for raw in [
+        r"\\host\share\file.omx.json",
+        "//host/share/file.omx.json",
+        r"/\host\share\file.omx.json",
+        r"\\?\UNC\host\share\file.omx.json",
+        r"\\?\C:\file.omx.json",
+        r"\\.\C:\file.omx.json",
+        r"\??\C:\file.omx.json",
+    ] {
+        assert_eq!(
+            validate_sandboxed_path(raw, None),
+            Err(ApiError::ForbiddenPath(raw.into()))
+        );
+    }
+    for raw in [r"C:\file.omx.json", "file.omx.json"] {
+        assert_eq!(validate_sandboxed_path(raw, None).unwrap(), Path::new(raw));
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn sandbox_follows_existing_links_and_rejects_dangling_ones() {

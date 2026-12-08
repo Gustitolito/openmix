@@ -3,6 +3,7 @@ pub mod query;
 mod websocket;
 
 use std::{
+    net::IpAddr,
     str::FromStr,
     sync::{Arc, atomic::Ordering},
 };
@@ -11,7 +12,7 @@ use axum::{
     Json, Router,
     body::to_bytes,
     extract::{Request, State},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header, uri::Authority},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
@@ -31,20 +32,11 @@ use crate::{
 use query::{CaseInsensitiveParams, FunctionParams, extract_function_params};
 
 pub(crate) fn router(state: &Arc<ServerState>) -> Result<Router, ApiError> {
-    let origins = state
-        .config
-        .cors_allowed_origins
-        .iter()
-        .map(|value| {
-            HeaderValue::from_str(value)
-                .map_err(|_| ApiError::invalid("cors_allowed_origins", "invalid origin header"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let cors = if origins.is_empty() {
-        AllowOrigin::predicate(|value, parts| local_origin(value, &parts.headers))
-    } else {
-        AllowOrigin::list(origins)
-    };
+    let policy = Arc::new(RequestPolicy::new(&state.config)?);
+    let cors_policy = policy.clone();
+    let cors = AllowOrigin::predicate(move |origin, parts| {
+        cors_policy.allows_origin(origin, host_header(&parts.headers).as_ref())
+    });
     Ok(Router::new()
         .route("/api", get(legacy).post(legacy))
         .route("/api/", get(legacy).post(legacy))
@@ -67,23 +59,129 @@ pub(crate) fn router(state: &Arc<ServerState>) -> Result<Router, ApiError> {
                     header::IF_NONE_MATCH,
                 ]),
         )
+        .layer(middleware::from_fn_with_state(policy, validate_request))
         .with_state(state.clone()))
 }
 
-fn local_origin(value: &HeaderValue, headers: &HeaderMap) -> bool {
-    let Ok(uri) = axum::http::Uri::from_str(value.to_str().unwrap_or_default()) else {
-        return false;
+struct RequestPolicy {
+    bind_ip: IpAddr,
+    hosts: Vec<Authority>,
+    origins: Vec<HeaderValue>,
+}
+
+impl RequestPolicy {
+    fn new(config: &crate::ApiConfig) -> Result<Self, ApiError> {
+        let hosts = config
+            .http_allowed_hosts
+            .iter()
+            .map(|value| {
+                parse_authority(value)
+                    .ok_or_else(|| ApiError::invalid("http_allowed_hosts", "invalid HTTP host"))
+            })
+            .collect::<Result<_, _>>()?;
+        let origins = config
+            .cors_allowed_origins
+            .iter()
+            .map(|value| {
+                let invalid = || ApiError::invalid("cors_allowed_origins", "invalid HTTP origin");
+                origin_authority(value).ok_or_else(invalid)?;
+                HeaderValue::from_str(value).map_err(|_| invalid())
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            bind_ip: config.effective_http_bind().ip(),
+            hosts,
+            origins,
+        })
+    }
+
+    fn allows_host(&self, authority: &Authority) -> bool {
+        let host = authority.host();
+        is_loopback_host(host)
+            || (!self.bind_ip.is_unspecified() && host_ip(host) == Some(self.bind_ip))
+            || self.hosts.iter().any(|allowed| {
+                host.eq_ignore_ascii_case(allowed.host())
+                    && allowed
+                        .port_u16()
+                        .is_none_or(|port| authority.port_u16() == Some(port))
+            })
+    }
+
+    fn allows_origin(&self, value: &HeaderValue, host: Option<&Authority>) -> bool {
+        if !self.origins.is_empty() {
+            return self.origins.contains(value);
+        }
+        value
+            .to_str()
+            .ok()
+            .and_then(origin_authority)
+            .is_some_and(|origin| {
+                is_loopback_host(origin.host())
+                    || host.is_some_and(|host| origin.as_str().eq_ignore_ascii_case(host.as_str()))
+            })
+    }
+}
+
+fn parse_authority(value: &str) -> Option<Authority> {
+    let authority = Authority::from_str(value).ok()?;
+    (!value.contains('@') && (authority.port_u16().is_some() || value == authority.host()))
+        .then_some(authority)
+}
+
+fn host_header(headers: &HeaderMap) -> Option<Authority> {
+    let mut values = headers.get_all(header::HOST).iter();
+    let value = values.next()?.to_str().ok()?;
+    if values.next().is_some() {
+        return None;
+    }
+    parse_authority(value)
+}
+
+fn origin_authority(value: &str) -> Option<Authority> {
+    let uri = Uri::from_str(value).ok()?;
+    if !matches!(uri.scheme_str(), Some("http" | "https"))
+        || uri.path() != "/"
+        || uri.query().is_some()
+    {
+        return None;
+    }
+    parse_authority(uri.authority()?.as_str())
+}
+
+fn host_ip(host: &str) -> Option<IpAddr> {
+    host.trim_matches(['[', ']']).parse().ok()
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || host_ip(host).is_some_and(|ip| ip.is_loopback())
+}
+
+async fn validate_request(
+    State(policy): State<Arc<RequestPolicy>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let headers = request.headers();
+    let Some(host) = host_header(headers).filter(|host| policy.allows_host(host)) else {
+        return StatusCode::FORBIDDEN.into_response();
     };
-    let local = uri.host().is_some_and(|host| {
-        host.eq_ignore_ascii_case("localhost") || matches!(host, "127.0.0.1" | "[::1]")
-    });
-    let same_host = uri.authority().is_some_and(|authority| {
-        headers
-            .get(header::HOST)
-            .and_then(|host| host.to_str().ok())
-            .is_some_and(|host| host.eq_ignore_ascii_case(authority.as_str()))
-    });
-    (local || same_host) && matches!(uri.scheme_str(), Some("http" | "https"))
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    if request
+        .uri()
+        .authority()
+        .is_some_and(|target| !host.as_str().eq_ignore_ascii_case(target.as_str()))
+        || headers
+            .get_all("sec-fetch-site")
+            .iter()
+            .any(|site| site.as_bytes().eq_ignore_ascii_case(b"cross-site"))
+        || origins
+            .next()
+            .is_some_and(|origin| !policy.allows_origin(origin, Some(&host)))
+        || origins.next().is_some()
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(request).await
 }
 
 async fn authorize(
@@ -110,22 +208,6 @@ async fn authorize(
                 .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static(value));
         }
         return response;
-    }
-    // Browsers apply HTTP CORS response headers themselves. WebSocket upgrades
-    // require a server-side Origin check.
-    if path == "/api/v1/ws"
-        && request.headers().get(header::ORIGIN).is_some_and(|origin| {
-            let allowed = &state.config.cors_allowed_origins;
-            if allowed.is_empty() {
-                !local_origin(origin, request.headers())
-            } else {
-                !allowed
-                    .iter()
-                    .any(|configured| origin == configured.as_str())
-            }
-        })
-    {
-        return StatusCode::FORBIDDEN.into_response();
     }
     tokio::select! {
         () = state.shutdown.cancelled() => StatusCode::SERVICE_UNAVAILABLE.into_response(),
@@ -169,6 +251,20 @@ fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, ApiError> {
     serde_json::from_slice(bytes).map_err(|err| ApiError::invalid("body", &err.to_string()))
 }
 
+fn has_json_content_type(headers: &HeaderMap) -> bool {
+    let mut values = headers.get_all(header::CONTENT_TYPE).iter();
+    values
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+        })
+        && values.next().is_none()
+}
+
 async fn legacy(State(state): State<Arc<ServerState>>, request: Request) -> Response {
     let query = CaseInsensitiveParams::from_query(request.uri().query().unwrap_or_default());
     if request.method() == Method::GET && query.get("Function").is_none() {
@@ -195,15 +291,7 @@ async fn legacy(State(state): State<Arc<ServerState>>, request: Request) -> Resp
                     .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"))
             })
         });
-    let json_content = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|s| {
-            s.split(';')
-                .next()
-                .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"))
-        });
+    let json_content = has_json_content_type(request.headers());
     let mut as_json = accepts_json
         || query
             .get("format")
@@ -337,6 +425,9 @@ pub(super) fn core_command(value: &Value) -> Result<CoreCommand, ApiError> {
 }
 
 async fn command(State(state): State<Arc<ServerState>>, request: Request) -> Response {
+    if !has_json_content_type(request.headers()) {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
     let result = async {
         let value: Value = decode(&body(&state, request).await?)?;
         match value.get("kind").and_then(Value::as_str) {
@@ -362,6 +453,9 @@ async fn list_rules(State(state): State<Arc<ServerState>>) -> Json<Vec<ShortcutR
 }
 
 async fn upsert_rule(State(state): State<Arc<ServerState>>, request: Request) -> Response {
+    if !has_json_content_type(request.headers()) {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
     let result = async {
         let rule: ShortcutRule = decode(&body(&state, request).await?)?;
         state.shortcuts.upsert(rule.clone())?;

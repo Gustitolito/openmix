@@ -42,7 +42,7 @@ pub enum ApiError {
     Unsupported(String),
     #[error("authentication required or invalid credentials")]
     Unauthorized,
-    #[error("path '{0}' is outside the configured preset/output sandbox")]
+    #[error("path '{0}' is forbidden for preset/output access")]
     ForbiddenPath(String),
     #[error("request body exceeds maximum allowed size")]
     PayloadTooLarge,
