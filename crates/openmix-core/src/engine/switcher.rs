@@ -149,7 +149,10 @@ impl StudioEngine {
                         tx.dirty();
                     }
                 }
-                if self.state.mix(MixId::Main).fade_to_black.active != active {
+                let ftb = &self.state.mix(MixId::Main).fade_to_black;
+                // A zero duration while a fade is still running snaps to the
+                // (possibly unchanged) target now instead of on the next tick.
+                if ftb.active != active || (ftb.duration_ms == 0 && ftb.transitioning) {
                     self.set_ftb_target(active, tx);
                 }
             }
@@ -440,6 +443,13 @@ impl StudioEngine {
         if position <= 0.0 {
             self.cancel_active_transition(mix, tx);
         } else if position >= 1.0 {
+            // Evaluate the stinger cut point at the terminal position first so a
+            // direct drag from below the cut point still fires it.
+            if let Some(transition) = self.mix_mut(mix).active_transition.as_mut() {
+                transition.direction = TransitionDirection::Forward;
+                transition.progress = 1.0;
+            }
+            self.evaluate_stinger(mix, tx);
             self.finish_active_transition(mix, true, tx);
         } else {
             let bus = self.mix_mut(mix);

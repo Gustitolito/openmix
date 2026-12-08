@@ -737,3 +737,66 @@ fn audio_helpers_match_reference_points() {
     assert_eq!(AudioBusRouting::empty().to_wire_string(), "");
     assert!(AudioBusRouting::from_wire_str("M,X").is_err());
 }
+
+#[test]
+fn step_progress_snaps_only_onto_the_target_endpoint() {
+    use super::step_progress;
+    let tiny = 1.0 / 30_000_000.0; // 1 µs of a 30 s timeline
+    assert!(step_progress(0.0, tiny, true) > 0.0);
+    assert!(step_progress(1.0, tiny, false) < 1.0);
+    assert!((step_progress(1.0 - 1e-7, tiny, true) - 1.0).abs() < f64::EPSILON);
+    assert!(step_progress(1e-7, tiny, false).abs() < f64::EPSILON);
+    assert!((step_progress(0.9, 0.5, true) - 1.0).abs() < f64::EPSILON);
+    assert!(step_progress(0.1, 0.5, false).abs() < f64::EPSILON);
+}
+
+#[test]
+fn construction_rejects_invalid_production_settings() {
+    use crate::ids::FrameRate;
+    let invalid = [
+        ProductionSettings {
+            frame_rate: FrameRate { num: 60, den: 0 },
+            ..ProductionSettings::default()
+        },
+        ProductionSettings {
+            frame_rate: FrameRate { num: 0, den: 1 },
+            ..ProductionSettings::default()
+        },
+        ProductionSettings {
+            width: 0,
+            ..ProductionSettings::default()
+        },
+        ProductionSettings {
+            height: 0,
+            ..ProductionSettings::default()
+        },
+        ProductionSettings {
+            sample_rate_hz: 0,
+            ..ProductionSettings::default()
+        },
+    ];
+    for settings in invalid {
+        let expected = settings.validate().expect_err("settings are invalid");
+        assert_eq!(
+            StudioEngine::try_new(settings.clone()).map(|_| ()),
+            Err(expected.clone())
+        );
+        assert_eq!(
+            StudioEngine::try_with_config(settings.clone(), EngineConfig::default()).map(|_| ()),
+            Err(expected)
+        );
+        assert!(
+            std::panic::catch_unwind(|| StudioEngine::new(settings)).is_err(),
+            "the infallible constructor refuses invalid settings"
+        );
+    }
+
+    let settings = ProductionSettings {
+        width: 1280,
+        height: 720,
+        ..ProductionSettings::default()
+    };
+    let engine = StudioEngine::try_new(settings.clone()).expect("valid settings");
+    assert_eq!(engine.state().production, settings);
+    assert_eq!(engine.export_preset("p", "").production, settings);
+}

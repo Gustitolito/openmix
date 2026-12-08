@@ -31,8 +31,14 @@ pub enum CoreCommand {
     SetProductionSettings(ProductionSettings),
 
     // --- Input Rack Management ---
+    /// Adds an input to the rack.
+    ///
+    /// **Replay determinism (AC-CORE-10):** `id: None` draws a random UUID v4,
+    /// so a command log is only replayable bit-for-bit when every `AddInput`
+    /// carries an explicit `id` (record the resolved id, e.g. from the emitted
+    /// `StudioEventKind::InputAdded`, before persisting the log).
     AddInput {
-        /// `None` => generate UUID v4.
+        /// `None` => generate UUID v4 (non-deterministic; see above).
         id: Option<InputId>,
         title: String,
         short_title: Option<String>,
@@ -43,8 +49,14 @@ pub enum CoreCommand {
         /// Default `true`.
         auto_assign_bus: bool,
     },
+    /// Appends a copy of `source` to the rack.
+    ///
+    /// **Replay determinism (AC-CORE-10):** as with `AddInput`, `new_id: None`
+    /// draws a random UUID v4; deterministic replay requires an explicit
+    /// `new_id` (or a resolved command log with `new_id` populated).
     DuplicateInput {
         source: InputId,
+        /// `None` => generate UUID v4 (non-deterministic; see above).
         new_id: Option<InputId>,
         title: Option<String>,
     },

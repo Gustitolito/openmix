@@ -48,11 +48,12 @@ impl StudioEngine {
         Ok(Dispatch::Handled)
     }
 
-    /// Atomically swaps in a validated clean state, preserving the revision
-    /// counter and engine clock (the commit bumps the revision).
+    /// Atomically swaps in a validated clean state. The revision counter stays
+    /// monotonic (the commit bumps it), while `clock_us` is ephemeral and resets
+    /// to `0` (spec §5.2).
     fn replace_state(&mut self, mut candidate: StudioSnapshot, tx: &mut Tx) {
         candidate.revision = self.state.revision;
-        candidate.clock_us = self.state.clock_us;
+        candidate.clock_us = 0;
         candidate.preset_dirty = false;
         self.state = candidate;
         self.timers = Timers::default();

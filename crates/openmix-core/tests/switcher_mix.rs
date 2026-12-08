@@ -5,7 +5,7 @@ mod common;
 
 use common::{
     add, add_cmd, add_color, add_video, apply, assert_close, assert_rejected, engine, has_event,
-    id, tick_ms,
+    id, tick_ms, tick_us,
 };
 use openmix_core::{
     AudioBusId, AudioControlDelta, CommandOutcome, CoreCommand, CoreError, InputCategory, InputId,
@@ -706,5 +706,79 @@ fn tally_follows_visible_program_layers_when_enabled() {
     assert_eq!(
         engine.state().tally_for_input(preview_child),
         TallyState::Off
+    );
+}
+
+#[test]
+fn fade_to_black_zero_duration_mid_fade_snaps_immediately() {
+    for target in [true, false] {
+        let mut engine = engine();
+        apply(&mut engine, CoreCommand::ToggleFadeToBlack);
+        if !target {
+            tick_ms(&mut engine, 500);
+            apply(&mut engine, CoreCommand::ToggleFadeToBlack);
+        }
+        tick_ms(&mut engine, 200);
+        assert!(ftb(&engine).2, "fade in progress");
+
+        let outcome = apply(
+            &mut engine,
+            CoreCommand::SetFadeToBlack {
+                active: target,
+                duration_ms: Some(0),
+            },
+        );
+        let progress = if target { 1.0 } else { 0.0 };
+        assert_eq!(ftb(&engine), (target, progress, false));
+        assert!(has_event(
+            &outcome,
+            &StudioEventKind::FadeToBlackChanged {
+                active: target,
+                progress,
+                transitioning: false
+            }
+        ));
+        assert_eq!(ftb_gains(&outcome), vec![1.0 - progress]);
+        assert!(
+            tick_ms(&mut engine, 100).audio_deltas.is_empty(),
+            "nothing left for the next tick"
+        );
+    }
+}
+
+#[test]
+fn fade_to_black_microsecond_ticks_advance_in_both_directions() {
+    let mut engine = engine();
+    apply(
+        &mut engine,
+        CoreCommand::SetFadeToBlack {
+            active: true,
+            duration_ms: Some(30_000),
+        },
+    );
+    let mut previous = ftb(&engine).1;
+    for _ in 0..100 {
+        tick_us(&mut engine, 1);
+        let (_, progress, transitioning) = ftb(&engine);
+        assert!(transitioning);
+        assert!(
+            progress > previous,
+            "1 µs forward tick must not snap to 0.0"
+        );
+        previous = progress;
+    }
+
+    tick_ms(&mut engine, 30_000);
+    assert_eq!(ftb(&engine), (true, 1.0, false));
+    apply(&mut engine, CoreCommand::ToggleFadeToBlack);
+    for _ in 0..100 {
+        let outcome = tick_us(&mut engine, 1);
+        assert_eq!(ftb_gains(&outcome).len(), 1);
+    }
+    let (active, progress, transitioning) = ftb(&engine);
+    assert!(!active && transitioning);
+    assert!(
+        progress < 1.0,
+        "1 µs reverse ticks must not stick at 1.0 (got {progress})"
     );
 }

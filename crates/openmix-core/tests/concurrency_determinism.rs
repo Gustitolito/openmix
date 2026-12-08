@@ -11,10 +11,10 @@ use std::time::Duration;
 use common::{add_cmd, assert_contiguous, assert_no_dangling, color_source, id, video_source};
 use openmix_core::{
     AudioBusId, AudioMeterFrame, CommandOutcome, CoreCommand, CoreError, DynamicSlot,
-    HeadphonesState, InputId, InputSourceConfig, InputState, LayerConfig, LayerSlot,
+    HeadphonesState, InputCategory, InputId, InputSourceConfig, InputState, LayerConfig, LayerSlot,
     LoudnessReading, MixId, OverlayChannel, PresetFormat, SlotNumber, SoloMode, StereoMeterReading,
-    StingerConfig, StingerSlot, StreamStatus, StudioEngine, StudioPreset, StudioSnapshot,
-    StudioStore, TransitionKind, serialize_preset,
+    StingerConfig, StingerSlot, StreamStatus, StudioEngine, StudioEventKind, StudioPreset,
+    StudioSnapshot, StudioStore, TransitionKind, serialize_preset,
 };
 
 const WRITER_STEPS: u32 = 5_000;
@@ -491,21 +491,49 @@ fn sim() -> StudioEngine {
     common::sim_engine()
 }
 
+/// Asserts that two replicas agree on the full `StudioSnapshot` and on the
+/// emitted `StudioEvent` sequence (plus audio deltas / errors) after `step`.
+fn assert_lockstep(
+    step: usize,
+    (left, left_outcome): (&StudioEngine, &Result<CommandOutcome, CoreError>),
+    (right, right_outcome): (&StudioEngine, &Result<CommandOutcome, CoreError>),
+) {
+    let events = |outcome: &Result<CommandOutcome, CoreError>| {
+        outcome
+            .as_ref()
+            .map_or_default(|outcome| outcome.events.clone())
+    };
+    assert_eq!(
+        events(left_outcome),
+        events(right_outcome),
+        "event sequences diverged at step {step}"
+    );
+    assert_eq!(
+        left_outcome, right_outcome,
+        "outcomes diverged at step {step}"
+    );
+    assert_eq!(
+        left.state(),
+        right.state(),
+        "snapshots diverged at step {step}"
+    );
+}
+
 #[test]
 fn identical_scripts_produce_identical_outcomes_and_state() {
     let script = script();
     let (mut first, mut second, mut via_tick) = (sim(), sim(), sim());
     let mut events = 0;
     let mut failures = 0;
-    for cmd in script {
+    for (step, cmd) in script.into_iter().enumerate() {
         let a: Result<CommandOutcome, CoreError> = first.apply(cmd.clone());
         let b = second.apply(cmd.clone());
         let c = match cmd {
             CoreCommand::Tick { dt_us } => Ok(via_tick.tick(Duration::from_micros(dt_us))),
             other => via_tick.apply(other),
         };
-        assert_eq!(a, b, "engines diverged");
-        assert_eq!(a, c, "tick(Duration) diverged from CoreCommand::Tick");
+        assert_lockstep(step, (&first, &a), (&second, &b));
+        assert_lockstep(step, (&first, &a), (&via_tick, &c));
         match a {
             Ok(outcome) => events += outcome.events.len(),
             Err(_) => failures += 1,
@@ -529,4 +557,90 @@ fn identical_scripts_produce_identical_outcomes_and_state() {
         assert_eq!(export(&first), export(&second));
     }
     assert_eq!(first.snapshot(), second.snapshot());
+}
+
+/// Fills `AddInput.id` / `DuplicateInput.new_id` from the `InputAdded` event the
+/// live engine emitted, turning a non-deterministic log into a replayable one.
+fn resolve(cmd: CoreCommand, outcome: &CommandOutcome) -> CoreCommand {
+    let added = outcome.events.iter().find_map(|event| match event.kind {
+        StudioEventKind::InputAdded { id, .. } => Some(id),
+        _ => None,
+    });
+    match cmd {
+        CoreCommand::AddInput {
+            id: None,
+            title,
+            short_title,
+            category,
+            source,
+            insert_at,
+            auto_assign_bus,
+        } => CoreCommand::AddInput {
+            id: added,
+            title,
+            short_title,
+            category,
+            source,
+            insert_at,
+            auto_assign_bus,
+        },
+        CoreCommand::DuplicateInput {
+            source,
+            new_id: None,
+            title,
+        } => CoreCommand::DuplicateInput {
+            source,
+            new_id: added,
+            title,
+        },
+        other => other,
+    }
+}
+
+#[test]
+fn resolved_command_logs_replay_generated_ids_deterministically() {
+    let unresolved = |title: &str, source| CoreCommand::AddInput {
+        id: None,
+        title: title.to_owned(),
+        short_title: None,
+        category: InputCategory::None,
+        source,
+        insert_at: None,
+        auto_assign_bus: true,
+    };
+    let mut live = sim();
+    let mut log = Vec::new();
+    let mut recorded = Vec::new();
+    for step in 0..4 {
+        let cmd = match step {
+            0 => unresolved("Cam", video_source("cam.mp4")),
+            1 => unresolved("Color", color_source()),
+            2 => CoreCommand::Tick { dt_us: 16_667 },
+            _ => CoreCommand::DuplicateInput {
+                source: live.state().inputs[0].id,
+                new_id: None,
+                title: None,
+            },
+        };
+        let outcome = live.apply(cmd.clone()).expect("live command");
+        log.push(resolve(cmd, &outcome));
+        recorded.push((outcome, live.snapshot()));
+    }
+    assert!(log.iter().all(|cmd| !matches!(
+        cmd,
+        CoreCommand::AddInput { id: None, .. } | CoreCommand::DuplicateInput { new_id: None, .. }
+    )));
+
+    let (mut first, mut second) = (sim(), sim());
+    for (step, (cmd, (outcome, snapshot))) in log.into_iter().zip(&recorded).enumerate() {
+        let a = first.apply(cmd.clone());
+        let b = second.apply(cmd);
+        assert_lockstep(step, (&first, &a), (&second, &b));
+        assert_eq!(a.as_ref().ok(), Some(outcome), "replay diverged at {step}");
+        assert_eq!(
+            first.state(),
+            snapshot,
+            "replay snapshot diverged at {step}"
+        );
+    }
 }

@@ -1,5 +1,0 @@
-# The spec-mandated control-plane records (`PlaybackState`, `InputAudioState`,
-# `AudioDspConfig`, `AudioBusState`, ...) intentionally model independent
-# operator switches as plain `bool` fields so they map 1:1 onto presets and
-# wire DTOs.
-max-struct-bools = 8

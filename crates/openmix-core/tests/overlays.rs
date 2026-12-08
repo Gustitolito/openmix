@@ -5,6 +5,7 @@ mod common;
 
 use common::{
     add_color, apply, assert_close, assert_noop, assert_rejected, engine, has_event, tick_ms,
+    tick_us,
 };
 use openmix_core::{
     CoreCommand, CoreError, InputId, OverlayChannel, OverlayChannelState, OverlayLayout,
@@ -452,4 +453,36 @@ fn unlisted_state_trigger_pairs_are_deterministic_noops() {
     assert_noop(&mut engine, last);
     apply(&mut engine, overlay_in(CH1, y));
     assert_noop(&mut engine, overlay_in(CH1, y));
+}
+
+#[test]
+fn microsecond_ticks_advance_long_overlay_transitions_in_both_directions() {
+    let (mut engine, [x, ..]) = studio();
+    apply(&mut engine, configure(CH1, 30_000, None));
+    apply(&mut engine, overlay_in(CH1, x));
+    let mut previous = overlay(&engine, CH1).progress;
+    for _ in 0..100 {
+        tick_us(&mut engine, 1);
+        let progress = overlay(&engine, CH1).progress;
+        assert!(
+            progress > previous,
+            "1 µs forward tick must not snap to 0.0"
+        );
+        previous = progress;
+    }
+    assert_eq!(state_of(&engine, CH1).0, OverlayState::TransitionIn);
+
+    tick_ms(&mut engine, 30_000);
+    assert_eq!(state_of(&engine, CH1), (OverlayState::OnAir, Some(x)));
+    apply(&mut engine, CoreCommand::OverlayOut { channel: CH1 });
+    for _ in 0..100 {
+        tick_us(&mut engine, 1);
+    }
+    let current = overlay(&engine, CH1);
+    assert_eq!(current.state, OverlayState::TransitionOut);
+    assert!(
+        current.progress < 1.0,
+        "1 µs reverse ticks must not stick at 1.0 (got {})",
+        current.progress
+    );
 }

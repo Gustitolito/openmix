@@ -67,23 +67,30 @@ fn synced_progress(shadow: f64, published: f32) -> f64 {
 const PROGRESS_SNAP_EPSILON: f64 = 1e-6;
 
 /// Advances normalized progress by `delta` toward `1.0` (`forward`) or `0.0`,
-/// clamping to `0.0..=1.0` and snapping values within [`PROGRESS_SNAP_EPSILON`]
-/// of an endpoint onto it. Without the snap, summing per-tick deltas whose
-/// microseconds add up to exactly the duration (e.g. 5 × 100 ms over 500 ms), or
-/// resuming from an `f32` T-Bar position such as `0.7`, can land a rounding error
-/// short of the endpoint, publish `1.0`, and still miss the completion tick.
+/// clamping to `0.0..=1.0` and snapping onto the *target* endpoint once within
+/// [`PROGRESS_SNAP_EPSILON`] of it. Without the snap, summing per-tick deltas
+/// whose microseconds add up to exactly the duration (e.g. 5 × 100 ms over
+/// 500 ms), or resuming from an `f32` T-Bar position such as `0.7`, can land a
+/// rounding error short of the endpoint, publish `1.0`, and still miss the
+/// completion tick.
+///
+/// The starting endpoint is never snapped: a step smaller than the epsilon (e.g.
+/// 1 µs ticks over a 30 s timeline) must still move progress away from it.
 fn step_progress(progress: f64, delta: f64, forward: bool) -> f64 {
-    let next = if forward {
-        progress + delta
+    if forward {
+        let next = progress + delta;
+        if next >= 1.0 - PROGRESS_SNAP_EPSILON {
+            1.0
+        } else {
+            next.max(0.0)
+        }
     } else {
-        progress - delta
-    };
-    if next >= 1.0 - PROGRESS_SNAP_EPSILON {
-        1.0
-    } else if next <= PROGRESS_SNAP_EPSILON {
-        0.0
-    } else {
-        next
+        let next = progress - delta;
+        if next <= PROGRESS_SNAP_EPSILON {
+            0.0
+        } else {
+            next.min(1.0)
+        }
     }
 }
 
@@ -124,21 +131,47 @@ pub struct StudioEngine {
 impl StudioEngine {
     /// Creates a clean studio with the given production settings.
     ///
-    /// Settings are used verbatim; use `CoreCommand::SetProductionSettings` for
-    /// validated changes.
+    /// # Panics
+    ///
+    /// Panics if `settings` fails [`ProductionSettings::validate`]; use
+    /// [`Self::try_new`] to handle untrusted settings.
     #[must_use]
     pub fn new(settings: ProductionSettings) -> Self {
         Self::with_config(settings, EngineConfig::default())
     }
 
     /// Creates a clean studio with explicit runtime options.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `settings` fails [`ProductionSettings::validate`]; use
+    /// [`Self::try_with_config`] to handle untrusted settings.
     #[must_use]
     pub fn with_config(settings: ProductionSettings, config: EngineConfig) -> Self {
-        Self {
+        match Self::try_with_config(settings, config) {
+            Ok(engine) => engine,
+            Err(error) => panic!("invalid ProductionSettings: {error}"),
+        }
+    }
+
+    /// Fallible [`Self::new`]: rejects invalid production settings with the same
+    /// `CoreError` that `CoreCommand::SetProductionSettings` would return.
+    pub fn try_new(settings: ProductionSettings) -> Result<Self, CoreError> {
+        Self::try_with_config(settings, EngineConfig::default())
+    }
+
+    /// Fallible [`Self::with_config`]: invalid settings never enter the
+    /// authoritative snapshot (and therefore can never be exported as a preset).
+    pub fn try_with_config(
+        settings: ProductionSettings,
+        config: EngineConfig,
+    ) -> Result<Self, CoreError> {
+        settings.validate()?;
+        Ok(Self {
             config,
             state: StudioSnapshot::new(settings),
             timers: Timers::default(),
-        }
+        })
     }
 
     /// Applies one command. On error nothing changes, the revision does not

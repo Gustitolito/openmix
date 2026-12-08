@@ -906,3 +906,73 @@ fn quick_play_starts_paused_or_completed_media_and_transitions() {
         &CoreError::InputNotFound(id(99)),
     );
 }
+
+#[test]
+fn microsecond_ticks_advance_long_transitions_in_both_directions() {
+    let mut engine = engine();
+    two_inputs(&mut engine);
+    apply(&mut engine, start(TransitionKind::Fade, Some(30_000)));
+    let mut previous = active(&engine).progress;
+    for _ in 0..100 {
+        tick_us(&mut engine, 1);
+        let progress = active(&engine).progress;
+        assert!(
+            progress > previous,
+            "1 µs forward tick must not snap to 0.0"
+        );
+        previous = progress;
+    }
+
+    // Park just below the end, then auto-reverse with 1 µs ticks.
+    let start_position = 1.0 - f32::EPSILON / 2.0;
+    apply(&mut engine, tbar(start_position));
+    apply(&mut engine, CoreCommand::ReverseTransition { mix: MAIN });
+    for _ in 0..100 {
+        tick_us(&mut engine, 1);
+    }
+    let transition = active(&engine);
+    assert_eq!(transition.direction, TransitionDirection::Reverse);
+    assert!(
+        transition.progress < start_position,
+        "1 µs reverse ticks must not stick at 1.0 (got {})",
+        transition.progress
+    );
+}
+
+#[test]
+fn tbar_drag_from_below_cut_point_to_end_fires_stinger_cut() {
+    let mut engine = engine();
+    two_inputs(&mut engine);
+    let graphic = add_color(&mut engine, 10, "Stinger");
+    apply(
+        &mut engine,
+        stinger(StingerSlot::Stinger1, graphic, 1000, 0.5),
+    );
+    apply(
+        &mut engine,
+        CoreCommand::SetTBarEffect {
+            kind: TransitionKind::Stinger1,
+        },
+    );
+    assert_eq!(cut_point_events(&apply(&mut engine, tbar(0.2))), 0);
+    let outcome = apply(&mut engine, tbar(1.0));
+    assert!(is_idle(&engine));
+    assert_eq!(cut_point_events(&outcome), 1);
+    let position = |wanted: fn(&StudioEventKind) -> bool| {
+        outcome
+            .events
+            .iter()
+            .position(|event| wanted(&event.kind))
+            .expect("event emitted")
+    };
+    assert!(
+        position(|kind| matches!(kind, StudioEventKind::StingerCutPointReached { .. }))
+            < position(|kind| matches!(kind, StudioEventKind::TransitionCompleted { .. })),
+        "the cut point fires before the swap completes"
+    );
+
+    // Already past the cut point: completing does not fire it a second time.
+    apply(&mut engine, tbar(0.7));
+    assert!(active(&engine).stinger_cut_executed);
+    assert_eq!(cut_point_events(&apply(&mut engine, tbar(1.0))), 0);
+}

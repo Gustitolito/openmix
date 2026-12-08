@@ -1019,7 +1019,11 @@ fn load_preset_resets_every_ephemeral_field() {
     let [a, b, c] = busy_studio(&mut engine);
     assert!(engine.state().mix(MixId::Main).tbar.inverted);
     let preset = engine.export_preset("Snapshot", "");
-    let (revision, clock_us) = (engine.revision(), engine.state().clock_us);
+    let revision = engine.revision();
+    assert!(
+        engine.state().clock_us > 0,
+        "the busy studio advanced the clock"
+    );
 
     let outcome = apply(
         &mut engine,
@@ -1038,10 +1042,12 @@ fn load_preset_resets_every_ephemeral_field() {
         [AudioControlDelta::FullSync(_)]
     ));
     let state = engine.state();
+    // §5.2: `clock_us` resets on load while `revision` stays monotonic.
     assert_eq!(
         (state.revision, state.clock_us, state.preset_dirty),
-        (revision + 1, clock_us, false)
+        (revision + 1, 0, false)
     );
+    assert!(outcome.events.iter().all(|event| event.timestamp_us == 0));
     for mix in &state.mixes {
         assert!(mix.active_transition.is_none());
         assert_eq!(mix.tbar, TBarState::default());
@@ -1374,7 +1380,8 @@ fn reset_studio_restores_clean_defaults() {
         },
     );
     tick_ms(&mut engine, 40);
-    let clock_us = engine.state().clock_us;
+    let revision = engine.revision();
+    assert!(engine.state().clock_us > 0);
     let outcome = apply(&mut engine, CoreCommand::ResetStudio);
     assert!(has_event(&outcome, &StudioEventKind::StudioReset));
     assert!(has_event(
@@ -1387,8 +1394,8 @@ fn reset_studio_restores_clean_defaults() {
     ));
 
     let mut expected = StudioSnapshot::new(ProductionSettings::default());
-    expected.revision = engine.revision();
-    expected.clock_us = clock_us;
+    expected.revision = revision + 1;
+    // `clock_us` is ephemeral and resets to 0 (the `new` default).
     assert_eq!(engine.snapshot(), expected);
     assert_eq!(
         engine.state().transitions,
