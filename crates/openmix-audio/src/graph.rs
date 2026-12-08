@@ -1,0 +1,943 @@
+use openmix_core::{AudioBusRouting, HeadphonesState, InputId, SoloMode, db_to_linear};
+use rtrb::{Consumer, Producer};
+
+use crate::dsp::Rack;
+use crate::meter::{Levels, Loudness, MeterTiming, MeterWriter};
+use crate::pcm::{AudioClock, BusSink, Ingest, RawFrame};
+use crate::signal::{Delay, Gain, Stereo, Timing, mix, pan, scale, stereo_mode, sum};
+use crate::{
+    AudioChannelParams, AudioDspRackParams, AudioEngineConfig, AudioMeterSnapshot, InputMeterSlot,
+    MAX_INPUT_SLOTS, MAX_MATRIX_DESTS, MAX_SINKS_PER_BUS, MAX_SOURCE_CHANNELS, MatrixMode,
+    SendMode, SlotIndex,
+};
+
+pub(crate) type Fold = [[f32; 2]; MAX_SOURCE_CHANNELS];
+pub(crate) const STEREO_FOLD: Fold = {
+    let mut fold = [[0.0; 2]; MAX_SOURCE_CHANNELS];
+    fold[0][0] = 1.0;
+    fold[1][1] = 1.0;
+    fold
+};
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StripParams {
+    pub(crate) fader: f32,
+    pub(crate) mute: bool,
+    pub(crate) enabled: bool,
+    pub(crate) solo: bool,
+    pub(crate) pfl: Option<bool>,
+    pub(crate) channel: AudioChannelParams,
+    pub(crate) dsp: AudioDspRackParams,
+}
+
+impl Default for StripParams {
+    fn default() -> Self {
+        Self {
+            fader: 100.0,
+            mute: false,
+            enabled: true,
+            solo: false,
+            pfl: None,
+            channel: AudioChannelParams::default(),
+            dsp: AudioDspRackParams::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InputParams {
+    pub(crate) strip: StripParams,
+    pub(crate) routes: AudioBusRouting,
+    pub(crate) video: f32,
+    pub(crate) afv: bool,
+    pub(crate) timed: bool,
+}
+
+impl Default for InputParams {
+    fn default() -> Self {
+        Self {
+            strip: StripParams::default(),
+            routes: AudioBusRouting::MASTER,
+            video: 1.0,
+            afv: false,
+            timed: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Target {
+    Input(SlotIndex),
+    Bus(usize),
+    Headphones,
+}
+
+// Inline parameter patches keep heap ownership out of the RT update path.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug)]
+pub(crate) enum Command {
+    Attach(SlotIndex, Box<InputStrip>),
+    Bind(SlotIndex, Box<Ingest>),
+    Detach(SlotIndex),
+    AddSink(usize, usize, BusSink),
+    RemoveSink(usize, usize),
+    Set(RtAudioCommand),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum RtAudioCommand {
+    Input(SlotIndex, InputParams, Option<Fold>),
+    Bus(usize, StripParams, bool),
+    Headphones(StripParams, HeadphonesState),
+    MatrixMode(SlotIndex, MatrixMode),
+    MatrixCell(SlotIndex, usize, usize, f32),
+    Send(SlotIndex, usize, f32, SendMode),
+    SoloAllOff,
+    Ftb(f32),
+    ClearClip(Option<Target>),
+    ResetLoudness,
+}
+
+#[derive(Debug)]
+pub(crate) enum Reclaimed {
+    Strip(Box<InputStrip>),
+    Ingest(Box<Ingest>),
+    Sink(BusSink),
+}
+
+impl Reclaimed {
+    pub(crate) fn release(self) {
+        match self {
+            Self::Strip(x) => drop(x),
+            Self::Ingest(x) => drop(x),
+            Self::Sink(x) => drop(x),
+        }
+    }
+}
+
+fn flag(value: bool) -> f32 {
+    f32::from(u8::from(value))
+}
+
+#[derive(Debug)]
+struct LevelsAndGain {
+    p: StripParams,
+    fader: Gain,
+    mute: Gain,
+    enabled: Gain,
+    trim: Gain,
+    pad: Gain,
+    polarity: [Gain; 2],
+    pan: [Gain; 2],
+    mode: [Gain; 5],
+    mode_transition: usize,
+    solo: Gain,
+    pfl: Gain,
+    headphones: Gain,
+}
+
+impl LevelsAndGain {
+    fn new(p: StripParams, t: Timing) -> Self {
+        let unity = Gain::new(1.0);
+        let mut value = Self {
+            p,
+            fader: unity,
+            mute: unity,
+            enabled: unity,
+            trim: unity,
+            pad: unity,
+            polarity: [unity; 2],
+            pan: [unity; 2],
+            mode: [Gain::new(0.0); 5],
+            mode_transition: 0,
+            solo: unity,
+            pfl: unity,
+            headphones: unity,
+        };
+        value.set(p, t, true);
+        value
+    }
+    fn set(&mut self, p: StripParams, t: Timing, initial: bool) {
+        let channel = p.channel;
+        let balance = pan(channel.balance, channel.pan_law);
+        for (gain, target) in [
+            (&mut self.fader, (p.fader / 100.0).powi(4)),
+            (&mut self.trim, db_to_linear(channel.gain_db)),
+        ] {
+            if initial {
+                *gain = Gain::new(target);
+            } else {
+                gain.target = target;
+            }
+        }
+        let switches = [
+            (&mut self.mute, flag(!p.mute)),
+            (&mut self.enabled, flag(p.enabled)),
+            (&mut self.pad, if channel.pad_20db { 0.1 } else { 1.0 }),
+            (&mut self.headphones, flag(!channel.mute_headphones)),
+            (&mut self.solo, flag(p.solo)),
+        ];
+        for (gain, target) in switches {
+            if initial {
+                *gain = Gain::new(target);
+            } else {
+                gain.ramp(target, t.switch, true);
+            }
+        }
+        for (i, (invert, sub)) in [
+            (channel.invert_l, channel.left_sub_fader),
+            (channel.invert_r, channel.right_sub_fader),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let polarity = if invert { -1.0 } else { 1.0 };
+            let pan = balance[i] * sub;
+            if initial {
+                self.polarity[i] = Gain::new(polarity);
+                self.pan[i] = Gain::new(pan);
+            } else {
+                self.polarity[i].ramp(polarity, t.switch, false);
+                self.pan[i].target = pan;
+            }
+        }
+        if !initial && channel.channel_mode != self.p.channel.channel_mode {
+            self.mode_transition = t.switch;
+        }
+        for (i, gain) in self.mode.iter_mut().enumerate() {
+            let target = flag(i == channel.channel_mode as usize);
+            if initial {
+                *gain = Gain::new(target);
+            } else {
+                gain.ramp(target, t.switch, false);
+            }
+        }
+        self.p = p;
+    }
+    fn pre(&mut self, x: Stereo, t: Timing) -> Stereo {
+        use crate::StereoChannelMode::{LeftOnly, MonoSum, RightOnly, Stereo, SwapLR};
+        let trim = self.trim.follow(t.alpha) * self.pad.step() * self.enabled.step();
+        let x = std::array::from_fn(|i| x[i] * trim * self.polarity[i].step());
+        if self.mode_transition == 0 {
+            return stereo_mode(x, self.p.channel.channel_mode);
+        }
+        self.mode_transition -= 1;
+        let mut y = [0.0; 2];
+        for (gain, mode) in self
+            .mode
+            .iter_mut()
+            .zip([Stereo, MonoSum, LeftOnly, RightOnly, SwapLR])
+        {
+            let w = gain.step();
+            if w != 0.0 {
+                sum(&mut y, stereo_mode(x, mode), w);
+            }
+        }
+        y
+    }
+    fn post(&mut self, x: Stereo, alpha: f32, gain: f32) -> Stereo {
+        let gain = self.fader.follow(alpha) * gain;
+        std::array::from_fn(|i| x[i] * gain * self.pan[i].follow(alpha))
+    }
+    fn solo_tap(&mut self, pre: Stereo, post: Stereo, mode: SoloMode, t: Timing) -> Stereo {
+        self.pfl.ramp(
+            flag(self.p.pfl.unwrap_or(mode == SoloMode::Pfl)),
+            t.switch,
+            true,
+        );
+        scale(
+            mix(post, pre, self.pfl.step()),
+            self.solo.step() * self.headphones.step(),
+        )
+    }
+}
+
+#[derive(Debug)]
+struct Route {
+    on: Gain,
+    gain: Gain,
+    pre: Gain,
+}
+
+#[derive(Debug)]
+struct Matrix {
+    cells: [[Gain; MAX_MATRIX_DESTS]; MAX_SOURCE_CHANNELS],
+    masks: [u32; MAX_SOURCE_CHANNELS],
+    rows: u16,
+    direct: Gain,
+}
+
+impl Matrix {
+    fn new() -> Self {
+        let mut matrix = Self {
+            cells: [[Gain::new(0.0); MAX_MATRIX_DESTS]; MAX_SOURCE_CHANNELS],
+            masks: [0; MAX_SOURCE_CHANNELS],
+            rows: 0,
+            direct: Gain::new(0.0),
+        };
+        matrix.cell(0, 0, 1.0, 0);
+        matrix.cell(1, 1, 1.0, 0);
+        matrix
+    }
+    fn cell(&mut self, src: usize, dst: usize, value: f32, length: usize) {
+        self.cells[src][dst].ramp(value, length, false);
+        self.rows |= 1 << src;
+        self.masks[src] |= 1 << dst;
+    }
+    fn tick(&mut self, x: &RawFrame, out: &mut [Stereo; 9], gain: f32) {
+        let mut rows = self.rows;
+        while rows != 0 {
+            let src = rows.trailing_zeros() as usize;
+            rows &= rows - 1;
+            let mut dests = self.masks[src];
+            while dests != 0 {
+                let dst = dests.trailing_zeros() as usize;
+                dests &= dests - 1;
+                let cell = &mut self.cells[src][dst];
+                let weight = cell.step();
+                out[dst / 2][dst % 2] += x[src] * weight * gain;
+                if weight == 0.0 && cell.target == 0.0 {
+                    self.masks[src] &= !(1 << dst);
+                }
+            }
+            if self.masks[src] == 0 {
+                self.rows &= !(1 << src);
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct InputStrip {
+    id: InputId,
+    pub(crate) ingest: Option<Box<Ingest>>,
+    controls: LevelsAndGain,
+    params: InputParams,
+    routes: [Route; 8],
+    afv: Gain,
+    fold_from: Fold,
+    fold: Fold,
+    fold_blend: Gain,
+    fold_mask: u16,
+    matrix: Matrix,
+    delay: Delay,
+    dsp: Rack,
+    pre: Levels,
+    post: Levels,
+    detach: Gain,
+    retiring: bool,
+}
+
+impl InputStrip {
+    pub(crate) fn new(id: InputId, p: InputParams, fold: Fold, config: AudioEngineConfig) -> Self {
+        let t = config.into();
+        let mut delay = Delay::new(config);
+        delay.set(
+            p.strip.channel.delay_ms * config.sample_rate as f32 / 1000.0,
+            true,
+        );
+        Self {
+            id,
+            ingest: None,
+            controls: LevelsAndGain::new(p.strip, t),
+            params: p,
+            routes: std::array::from_fn(|i| Route {
+                on: Gain::new(flag(p.routes.bits() & (1 << i) != 0)),
+                gain: Gain::new(1.0),
+                pre: Gain::new(0.0),
+            }),
+            afv: Gain::new(if p.afv { p.video } else { 1.0 }),
+            fold_from: fold,
+            fold,
+            fold_blend: Gain::new(1.0),
+            fold_mask: Self::fold_mask(fold),
+            matrix: Matrix::new(),
+            delay,
+            dsp: Rack::new(p.strip.dsp, t),
+            pre: Levels::default(),
+            post: Levels::default(),
+            detach: Gain::new(1.0),
+            retiring: false,
+        }
+    }
+    fn fold_mask(fold: Fold) -> u16 {
+        fold.iter().enumerate().fold(0, |mask, (i, s)| {
+            if *s == [0.0; 2] {
+                mask
+            } else {
+                mask | (1 << i)
+            }
+        })
+    }
+    fn set_fold(&mut self, fold: Fold, t: Timing) {
+        let w = self.fold_blend.value;
+        for (from, target) in self.fold_from.iter_mut().zip(self.fold) {
+            *from = mix(*from, target, w);
+        }
+        self.fold_mask = Self::fold_mask(self.fold_from) | Self::fold_mask(fold);
+        self.fold = fold;
+        self.fold_blend = Gain::new(0.0);
+        self.fold_blend.ramp(1.0, t.switch, false);
+    }
+    fn update(&mut self, p: InputParams, t: Timing) {
+        self.controls.set(p.strip, t, false);
+        if self.params.strip.dsp != p.strip.dsp {
+            self.dsp.set(p.strip.dsp, t, false);
+        }
+        if self.params.strip.channel.delay_ms != p.strip.channel.delay_ms {
+            self.delay.set(
+                p.strip.channel.delay_ms * t.rate as f32 / 1000.0,
+                self.ingest.is_none(),
+            );
+        }
+        for (i, route) in self.routes.iter_mut().enumerate() {
+            route
+                .on
+                .ramp(flag(p.routes.bits() & (1 << i) != 0), t.switch, false);
+        }
+        let afv = if p.afv { p.video } else { 1.0 };
+        if p.timed && p.afv {
+            self.afv.target = afv;
+        } else if self.params.timed {
+            // Discard the old timed target before starting the cut ramp.
+            self.afv = Gain::new(self.afv.value);
+            self.afv.ramp(afv, t.afv, true);
+        } else {
+            self.afv.ramp(afv, t.afv, true);
+        }
+        self.params = p;
+    }
+    fn begin(&mut self) -> (u64, u64) {
+        self.pre.begin();
+        self.post.begin();
+        if let Some(ingest) = &mut self.ingest {
+            let before = ingest.overruns;
+            ingest.begin();
+            (ingest.underruns, ingest.overruns - before)
+        } else {
+            (0, 0)
+        }
+    }
+    fn tick(
+        &mut self,
+        out: &mut [Stereo; 9],
+        solo: &mut Stereo,
+        mode: SoloMode,
+        t: Timing,
+        m: MeterTiming,
+    ) {
+        let x = self
+            .ingest
+            .as_mut()
+            .map_or([0.0; MAX_SOURCE_CHANNELS], |ingest| ingest.tick());
+        let detach = self.detach.step();
+        let matrix = self.matrix.direct.step();
+        let mute = self.controls.mute.step();
+        let afv = if self.params.timed && self.params.afv {
+            self.afv.follow(t.alpha)
+        } else {
+            self.afv.step()
+        };
+        if matrix != 0.0 || self.matrix.direct.target != 0.0 {
+            self.matrix.tick(
+                &x,
+                out,
+                matrix * mute * afv * detach * self.controls.enabled.value,
+            );
+        }
+        let mut raw = [0.0; 2];
+        let wet = self.fold_blend.step();
+        let mut rows = self.fold_mask;
+        while rows != 0 {
+            let src = rows.trailing_zeros() as usize;
+            rows &= rows - 1;
+            sum(
+                &mut raw,
+                mix(self.fold_from[src], self.fold[src], wet),
+                x[src],
+            );
+        }
+        let pre = self.controls.pre(raw, t);
+        self.pre.tick(pre, 0.0, m, false);
+        let (y, comp) = self.dsp.tick(pre);
+        let (y, lim) = self.dsp.limiter.tick(y);
+        let pre = self.delay.tick(y);
+        let post = self.controls.post(pre, t.alpha, mute * afv);
+        self.post.tick(post, comp + lim, m, false);
+        let strip = detach * (1.0 - matrix);
+        let tap = self.controls.solo_tap(pre, post, mode, t);
+        sum(solo, tap, strip);
+        for (route, bus) in self.routes.iter_mut().zip(out) {
+            let on = route.on.step();
+            let gain = route.gain.follow(t.alpha);
+            let pre_wet = route.pre.step();
+            if on != 0.0 {
+                sum(bus, mix(post, scale(pre, mute), pre_wet), on * gain * strip);
+            }
+        }
+    }
+    fn snapshot(&self) -> InputMeterSlot {
+        InputMeterSlot {
+            active: true,
+            input_id: Some(self.id),
+            pre_fader: self.pre.read(),
+            post_fader: self.post.read(),
+            effective_afv_gain: self.afv.value,
+        }
+    }
+    fn clear_clip(&mut self) {
+        self.pre.clear_clip();
+        self.post.clear_clip();
+    }
+}
+
+#[derive(Debug)]
+struct Bus {
+    controls: LevelsAndGain,
+    dsp: Rack,
+    route: Gain,
+    meter: Levels,
+    sinks: [Option<BusSink>; MAX_SINKS_PER_BUS],
+}
+
+impl Bus {
+    fn new(master: bool, t: Timing) -> Self {
+        let mut p = StripParams::default();
+        p.dsp.limiter.enabled = master;
+        Self {
+            controls: LevelsAndGain::new(p, t),
+            dsp: Rack::new(p.dsp, t),
+            route: Gain::new(flag(!master)),
+            meter: Levels::default(),
+            sinks: std::array::from_fn(|_| None),
+        }
+    }
+    fn update(&mut self, p: StripParams, route: bool, t: Timing) {
+        if p.dsp != self.controls.p.dsp {
+            self.dsp.set(p.dsp, t, false);
+        }
+        self.controls.set(p, t, false);
+        self.route.ramp(flag(route), t.switch, false);
+    }
+    fn tick(
+        &mut self,
+        x: Stereo,
+        master: bool,
+        ftb: f32,
+        t: Timing,
+        m: MeterTiming,
+    ) -> (Stereo, Stereo) {
+        let x = self.controls.pre(x, t);
+        let (pre, comp) = self.dsp.tick(x);
+        let mute = self.controls.mute.step();
+        let post = self.controls.post(pre, t.alpha, mute * ftb);
+        let (post, lim) = self.dsp.limiter.tick(post);
+        self.meter.tick(post, comp + lim, m, master);
+        for sink in self.sinks.iter_mut().flatten() {
+            sink.push(post);
+        }
+        (post, pre)
+    }
+}
+
+#[derive(Debug)]
+pub struct AudioGraph {
+    config: AudioEngineConfig,
+    timing: Timing,
+    meter_timing: MeterTiming,
+    commands: Consumer<Command>,
+    reclaim: Producer<Reclaimed>,
+    held_reclaim: Option<Reclaimed>,
+    slots: [Option<Box<InputStrip>>; MAX_INPUT_SLOTS],
+    retiring: [Option<Box<InputStrip>>; MAX_INPUT_SLOTS],
+    buses: [Bus; 8],
+    headphones: LevelsAndGain,
+    monitor: [Gain; 8],
+    solo_mode: SoloMode,
+    solo_mix: Gain,
+    hp_meter: Levels,
+    hp_sinks: [Option<BusSink>; MAX_SINKS_PER_BUS],
+    loudness: Loudness,
+    ftb: Gain,
+    clock: AudioClock,
+    publisher: MeterWriter,
+    snapshot: AudioMeterSnapshot,
+    host_latency: usize,
+}
+
+impl AudioGraph {
+    pub(crate) fn new(
+        config: AudioEngineConfig,
+        commands: Consumer<Command>,
+        reclaim: Producer<Reclaimed>,
+        clock: AudioClock,
+        publisher: MeterWriter,
+        snapshot: &AudioMeterSnapshot,
+    ) -> Self {
+        let timing = config.into();
+        Self {
+            config,
+            timing,
+            meter_timing: MeterTiming::new(config.sample_rate),
+            commands,
+            reclaim,
+            held_reclaim: None,
+            slots: std::array::from_fn(|_| None),
+            retiring: std::array::from_fn(|_| None),
+            buses: std::array::from_fn(|i| Bus::new(i == 0, timing)),
+            headphones: LevelsAndGain::new(StripParams::default(), timing),
+            monitor: std::array::from_fn(|i| Gain::new(flag(i == 0))),
+            solo_mode: SoloMode::Pfl,
+            solo_mix: Gain::new(0.0),
+            hp_meter: Levels::default(),
+            hp_sinks: std::array::from_fn(|_| None),
+            loudness: Loudness::new(config.sample_rate),
+            ftb: Gain::new(1.0),
+            clock,
+            publisher,
+            snapshot: *snapshot,
+            host_latency: 0,
+        }
+    }
+    #[must_use]
+    pub const fn block_size(&self) -> usize {
+        self.config.block_size
+    }
+    #[must_use]
+    pub const fn sample_rate(&self) -> u32 {
+        self.config.sample_rate
+    }
+    fn recycle(&mut self, value: Reclaimed) {
+        if let Err(rtrb::PushError::Full(value)) = self.reclaim.push(value) {
+            self.held_reclaim = Some(value);
+        }
+    }
+    fn drain(&mut self) {
+        if let Some(value) = self.held_reclaim.take() {
+            self.recycle(value);
+        }
+        for _ in 0..128 {
+            if self.held_reclaim.is_some() {
+                break;
+            }
+            if matches!(self.commands.peek(), Ok(Command::Detach(_)))
+                && self.retiring.iter().all(Option::is_some)
+            {
+                break;
+            }
+            let Ok(command) = self.commands.pop() else {
+                break;
+            };
+            match command {
+                Command::Attach(slot, strip) => {
+                    if let Some(old) = self.slots[usize::from(slot.0)].replace(strip) {
+                        self.recycle(Reclaimed::Strip(old));
+                    }
+                }
+                Command::Bind(slot, ingest) => {
+                    let retired = if let Some(strip) = &mut self.slots[usize::from(slot.0)] {
+                        strip.ingest.replace(ingest)
+                    } else {
+                        Some(ingest)
+                    };
+                    if let Some(old) = retired {
+                        old.close();
+                        self.recycle(Reclaimed::Ingest(old));
+                    }
+                }
+                Command::Detach(slot) => {
+                    if let Some(mut strip) = self.slots[usize::from(slot.0)].take() {
+                        if let Some(ingest) = &strip.ingest {
+                            ingest.close();
+                        }
+                        strip.detach.ramp(0.0, self.timing.switch, true);
+                        strip.retiring = true;
+                        if let Some(place) = self.retiring.iter_mut().find(|x| x.is_none()) {
+                            *place = Some(strip);
+                        } else {
+                            self.recycle(Reclaimed::Strip(strip));
+                        }
+                    }
+                }
+                Command::AddSink(bus, index, sink) => {
+                    if let Some(old) = self.sinks(bus)[index].replace(sink) {
+                        self.recycle(Reclaimed::Sink(old));
+                    }
+                }
+                Command::RemoveSink(bus, index) => {
+                    if let Some(old) = self.sinks(bus)[index].take() {
+                        self.recycle(Reclaimed::Sink(old));
+                    }
+                }
+                Command::Set(command) => self.update(&command),
+            }
+        }
+        let solo = self
+            .slots
+            .iter()
+            .flatten()
+            .chain(self.retiring.iter().flatten())
+            .any(|s| s.params.strip.solo && !s.retiring)
+            || self.buses[1..].iter().any(|bus| bus.controls.p.solo);
+        self.solo_mix.ramp(flag(solo), self.timing.switch, true);
+    }
+    fn sinks(&mut self, bus: usize) -> &mut [Option<BusSink>; MAX_SINKS_PER_BUS] {
+        if bus == self.buses.len() {
+            &mut self.hp_sinks
+        } else {
+            &mut self.buses[bus].sinks
+        }
+    }
+    fn update(&mut self, command: &RtAudioCommand) {
+        let t = self.timing;
+        let slots = &mut self.slots;
+
+        match *command {
+            RtAudioCommand::Input(index, p, fold) => {
+                if let Some(s) = slots[usize::from(index.0)].as_deref_mut() {
+                    s.update(p, t);
+                    if let Some(fold) = fold {
+                        s.set_fold(fold, t);
+                    }
+                }
+            }
+            RtAudioCommand::Bus(index, p, route) => self.buses[index].update(p, route, t),
+            RtAudioCommand::Headphones(p, hp) => {
+                self.headphones.set(p, t, false);
+                self.solo_mode = hp.solo_mode;
+                for (i, g) in self.monitor.iter_mut().enumerate() {
+                    g.ramp(flag(i == hp.monitor_bus.index()), t.switch, true);
+                }
+            }
+            RtAudioCommand::MatrixMode(index, mode) => {
+                if let Some(s) = slots[usize::from(index.0)].as_deref_mut() {
+                    s.matrix.direct.ramp(
+                        flag(mode == MatrixMode::DirectBusMatrix),
+                        t.switch,
+                        false,
+                    );
+                }
+            }
+            RtAudioCommand::MatrixCell(index, src, dst, value) => {
+                if let Some(s) = slots[usize::from(index.0)].as_deref_mut() {
+                    s.matrix.cell(src, dst, value, t.switch);
+                }
+            }
+            RtAudioCommand::Send(index, bus, gain, mode) => {
+                if let Some(s) = slots[usize::from(index.0)].as_deref_mut() {
+                    s.routes[bus].gain.target = gain;
+                    s.routes[bus]
+                        .pre
+                        .ramp(flag(mode == SendMode::PreFader), t.switch, false);
+                }
+            }
+            RtAudioCommand::SoloAllOff => {
+                for s in self.slots.iter_mut().flatten() {
+                    let mut p = s.params;
+                    p.strip.solo = false;
+                    s.update(p, t);
+                }
+                for bus in &mut self.buses[1..] {
+                    let mut p = bus.controls.p;
+                    p.solo = false;
+                    bus.update(p, bus.route.target != 0.0, t);
+                }
+            }
+            RtAudioCommand::Ftb(gain) => self.ftb.target = gain,
+            RtAudioCommand::ClearClip(target) => self.clear_clip(target),
+            RtAudioCommand::ResetLoudness => self.loudness.reset(),
+        }
+    }
+    fn clear_clip(&mut self, target: Option<Target>) {
+        match target {
+            Some(Target::Input(index)) => {
+                if let Some(s) = &mut self.slots[usize::from(index.0)] {
+                    s.clear_clip();
+                }
+            }
+            Some(Target::Bus(i)) => self.buses[i].meter.clear_clip(),
+            Some(Target::Headphones) => self.hp_meter.clear_clip(),
+            None => {
+                for s in self.slots.iter_mut().flatten() {
+                    s.clear_clip();
+                }
+                for b in &mut self.buses {
+                    b.meter.clear_clip();
+                }
+                self.hp_meter.clear_clip();
+            }
+        }
+    }
+    fn tick(&mut self, active: &[usize], retiring: &[usize]) -> (Stereo, Stereo) {
+        let t = self.timing;
+        let m = self.meter_timing;
+        let mut mix_bus = [[0.0; 2]; 9];
+        let mut solo = [0.0; 2];
+        for &index in active {
+            if let Some(strip) = &mut self.slots[index] {
+                strip.tick(&mut mix_bus, &mut solo, self.solo_mode, t, m);
+            }
+        }
+        for &index in retiring {
+            if let Some(strip) = &mut self.retiring[index] {
+                strip.tick(&mut mix_bus, &mut solo, self.solo_mode, t, m);
+            }
+        }
+        let mut master = mix_bus[0];
+        for (i, bus) in self.buses.iter_mut().enumerate().skip(1) {
+            let (post, pre) = bus.tick(mix_bus[i], false, 1.0, t, m);
+            mix_bus[i] = post;
+            sum(&mut master, post, bus.route.step());
+            sum(
+                &mut solo,
+                bus.controls.solo_tap(pre, post, self.solo_mode, t),
+                1.0,
+            );
+        }
+        let (master, _) = self.buses[0].tick(master, true, self.ftb.follow(t.alpha), t, m);
+        mix_bus[0] = master;
+        self.loudness.tick(master);
+        let mut normal = [0.0; 2];
+        for (gain, pcm) in self.monitor.iter_mut().zip(mix_bus) {
+            sum(&mut normal, pcm, gain.step());
+        }
+        let mut hp = mix(normal, solo, self.solo_mix.step());
+        sum(&mut hp, mix_bus[8], 1.0);
+        let hp = self.headphones.pre(hp, t);
+        let mute = self.headphones.mute.step();
+        let hp = self.headphones.post(hp, t.alpha, mute);
+        self.hp_meter.tick(hp, 0.0, m, false);
+        for sink in self.hp_sinks.iter_mut().flatten() {
+            sink.push(hp);
+        }
+        (master, hp)
+    }
+    /// Renders exactly one configured block. Invalid lengths are silenced.
+    pub fn process_block(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.render(left, right, None);
+    }
+    /// Renders Master and Headphones from the same graph tick.
+    pub fn process_block_with_headphones(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        hp_l: &mut [f32],
+        hp_r: &mut [f32],
+    ) {
+        self.render(left, right, Some((hp_l, hp_r)));
+    }
+    pub(crate) fn render(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        mut hp: Option<(&mut [f32], &mut [f32])>,
+    ) {
+        let n = self.block_size();
+        if left.len() != n
+            || right.len() != n
+            || hp
+                .as_ref()
+                .is_some_and(|(l, r)| l.len() != n || r.len() != n)
+        {
+            left.fill(0.0);
+            right.fill(0.0);
+            if let Some((l, r)) = hp {
+                l.fill(0.0);
+                r.fill(0.0);
+            }
+            return;
+        }
+        let _denormals = crate::signal::DenormalGuard::new();
+        self.drain();
+        let mut underruns = 0;
+        let mut overruns = 0;
+        let mut active = [0; MAX_INPUT_SLOTS];
+        let mut retiring = [0; MAX_INPUT_SLOTS];
+        let mut counts = [0; 2];
+        for (group, (slots, indices)) in [
+            (&mut self.slots, &mut active),
+            (&mut self.retiring, &mut retiring),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (index, slot) in slots.iter_mut().enumerate() {
+                if let Some(strip) = slot {
+                    indices[counts[group]] = index;
+                    counts[group] += 1;
+                    let (u, o) = strip.begin();
+                    underruns += u;
+                    overruns += o;
+                }
+            }
+        }
+        for b in &mut self.buses {
+            b.meter.begin();
+        }
+        self.hp_meter.begin();
+        for (i, (l, r)) in left.iter_mut().zip(right).enumerate() {
+            let (master, headphones) = self.tick(&active[..counts[0]], &retiring[..counts[1]]);
+            [*l, *r] = master;
+            if let Some((hl, hr)) = &mut hp {
+                [hl[i], hr[i]] = headphones;
+            }
+        }
+        let total = self
+            .slots
+            .iter()
+            .flatten()
+            .chain(self.retiring.iter().flatten())
+            .filter_map(|s| s.ingest.as_ref())
+            .map(|i| i.underruns)
+            .sum::<u64>();
+        self.snapshot.telemetry.input_underruns += total - underruns;
+        self.snapshot.telemetry.input_overruns += overruns;
+        for i in 0..self.retiring.len() {
+            if self.held_reclaim.is_some() {
+                break;
+            }
+            if self.retiring[i]
+                .as_ref()
+                .is_some_and(|s| s.detach.value == 0.0)
+                && let Some(strip) = self.retiring[i].take()
+            {
+                self.recycle(Reclaimed::Strip(strip));
+            }
+        }
+        self.clock
+            .advance(n, self.host_latency + self.buses[0].dsp.limiter.latency());
+        self.snapshot.sequence += 1;
+        self.snapshot.telemetry.callbacks_processed += 1;
+        self.snapshot.telemetry.samples_processed = self.clock.samples_processed();
+        self.snapshot.buses = std::array::from_fn(|i| self.buses[i].meter.read());
+        self.snapshot.headphones = self.hp_meter.read();
+        self.snapshot.inputs = std::array::from_fn(|i| {
+            self.slots[i]
+                .as_ref()
+                .map_or_else(InputMeterSlot::default, |s| s.snapshot())
+        });
+        self.snapshot.master_loudness = self.loudness.finish();
+        self.publisher.publish(&self.snapshot);
+    }
+    #[cfg(any(feature = "cpal-backend", all(windows, feature = "wasapi-backend")))]
+    pub(crate) fn set_host_latency(&mut self, frames: usize) {
+        self.host_latency = frames;
+    }
+
+    #[cfg(any(feature = "cpal-backend", all(windows, feature = "wasapi-backend")))]
+    pub(crate) fn output_xrun(&mut self) {
+        self.snapshot.telemetry.output_xruns += 1;
+    }
+
+    pub(crate) fn record_process_time(&mut self, micros: u32) {
+        let telemetry = &mut self.snapshot.telemetry;
+        telemetry.last_process_us = micros;
+        telemetry.max_process_us = telemetry.max_process_us.max(micros);
+        telemetry.cpu_load_pct = micros as f32 * self.config.sample_rate as f32
+            / (self.config.block_size as f32 * 10_000.0);
+    }
+
+    pub(crate) fn last_snapshot(&self) -> AudioMeterSnapshot {
+        self.snapshot
+    }
+}
