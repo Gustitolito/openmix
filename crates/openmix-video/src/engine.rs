@@ -1,0 +1,1546 @@
+use std::{
+    collections::{BTreeMap, HashMap, VecDeque},
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use arc_swap::{ArcSwap, ArcSwapOption};
+use crossbeam_channel::{Receiver, Sender, bounded};
+use openmix_core::{
+    AudioBusId, CoreCommand, FrameRate, InputId, InputRecord, InputSourceConfig, InputState,
+    OutputRoutingSource, PlaybackState, ProductionSettings, SourceHealth, StreamProtocol,
+    StreamStatus, StudioSnapshot,
+};
+
+use crate::{
+    AudioBridgeFactory, AudioBusTap, CaptureDeviceBackend, ClockMode, ClockTick,
+    CompositorFrameSink, CompositorOutputFrame, CompositorOutputTap, CoreCommandSender, DiskAction,
+    DiskSpace, EncoderGroupKey, ExternalMediaPlugin, ExternalOutputBackend,
+    ExternalOutputBackendKind, FfmpegCliBackend, FfmpegPaths, FrameBufferPool, HwAccelProbe,
+    HwDecoderKind, ImageSequenceSource, IsoRecorderManager, MasterClock, MediaFileSource,
+    NullMemorySink, OutputSinkConfig, PlatformCaptureBackend, PlaylistSource, RecordingSink,
+    ReferenceClock, ResilientCapture, ScreenCaptureBackend, SeekMode, SourceControl,
+    SourceTelemetry, StillImageSource, StreamSinkManager, StreamStats, SyntheticSource,
+    SystemDiskSpace, TitleSource, VideoCommand, VideoError, VideoEvent, VideoFrame, VideoSink,
+    VideoSource,
+    ffmpeg::PlaylistOpen,
+    recording::{GRACEFUL_DRAIN_TIMEOUT, SHUTDOWN_DRAIN_TIMEOUT},
+    streaming::channel_index,
+};
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct VideoTelemetrySnapshot {
+    pub master_fps_actual: f32,
+    pub master_missed_ticks: u64,
+    pub pool_allocated_bytes: usize,
+    pub pool_in_use_buffers: usize,
+    pub sources: BTreeMap<InputId, SourceTelemetry>,
+    pub streams: [StreamStats; 3],
+    pub recording_bytes_written: u64,
+    pub iso_active_writers: usize,
+    pub dropped_encoder_total: u64,
+}
+
+#[derive(Debug, Default)]
+pub struct VideoEngineBuilder {
+    capture: Option<Arc<dyn CaptureDeviceBackend>>,
+    screen: Option<Arc<dyn ScreenCaptureBackend>>,
+    external_backend: Option<Arc<dyn ExternalOutputBackend>>,
+    plugins: Vec<Arc<dyn ExternalMediaPlugin>>,
+    audio: Option<Arc<dyn AudioBridgeFactory>>,
+    reference: Option<Arc<dyn ReferenceClock>>,
+    compositor: Option<Arc<dyn CompositorFrameSink>>,
+    output: Option<Arc<dyn CompositorOutputTap>>,
+    core: Option<Arc<dyn CoreCommandSender>>,
+    clock_mode: ClockMode,
+    ffmpeg: FfmpegPaths,
+    decoder: HwDecoderKind,
+    disk: Option<Arc<dyn DiskSpace>>,
+}
+
+impl VideoEngineBuilder {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn with_capture_backend(mut self, backend: Arc<dyn CaptureDeviceBackend>) -> Self {
+        self.capture = Some(backend);
+        self
+    }
+
+    #[must_use]
+    pub fn with_screen_backend(mut self, backend: Arc<dyn ScreenCaptureBackend>) -> Self {
+        self.screen = Some(backend);
+        self
+    }
+
+    #[must_use]
+    pub fn with_plugin(mut self, plugin: Arc<dyn ExternalMediaPlugin>) -> Self {
+        self.plugins.push(plugin);
+        self
+    }
+
+    #[must_use]
+    pub fn with_external_output_backend(mut self, backend: Arc<dyn ExternalOutputBackend>) -> Self {
+        self.external_backend = Some(backend);
+        self
+    }
+
+    #[must_use]
+    pub fn with_audio_bridge(mut self, bridge: Arc<dyn AudioBridgeFactory>) -> Self {
+        self.audio = Some(bridge);
+        self
+    }
+
+    #[must_use]
+    pub fn with_reference_clock(mut self, clock: Arc<dyn ReferenceClock>) -> Self {
+        self.reference = Some(clock);
+        self
+    }
+
+    #[must_use]
+    pub fn with_compositor_sink(mut self, sink: Arc<dyn CompositorFrameSink>) -> Self {
+        self.compositor = Some(sink);
+        self
+    }
+
+    #[must_use]
+    pub fn with_compositor_output_tap(mut self, tap: Arc<dyn CompositorOutputTap>) -> Self {
+        self.output = Some(tap);
+        self
+    }
+
+    #[must_use]
+    pub fn with_core_sender(mut self, sender: Arc<dyn CoreCommandSender>) -> Self {
+        self.core = Some(sender);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_clock_mode(mut self, mode: ClockMode) -> Self {
+        self.clock_mode = mode;
+        self
+    }
+
+    #[must_use]
+    pub fn with_ffmpeg_paths(mut self, paths: FfmpegPaths) -> Self {
+        self.ffmpeg = paths;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_decoder(mut self, decoder: HwDecoderKind) -> Self {
+        self.decoder = decoder;
+        self
+    }
+
+    #[must_use]
+    pub fn with_disk_space(mut self, disk: Arc<dyn DiskSpace>) -> Self {
+        self.disk = Some(disk);
+        self
+    }
+
+    pub fn build(
+        self,
+        initial_snapshot: Arc<StudioSnapshot>,
+        output_config: OutputSinkConfig,
+    ) -> Result<VideoEngine, VideoError> {
+        let clock = MasterClock::try_new(initial_snapshot.production.frame_rate, self.clock_mode)?;
+        let (tx, rx) = bounded(128);
+        let (events_tx, events) = bounded(256);
+        let (wake_tx, wake_rx) = bounded(1);
+        let shared = Arc::new(EngineShared {
+            snapshot: ArcSwap::from(initial_snapshot.clone()),
+            telemetry: ArcSwap::from_pointee(VideoTelemetrySnapshot::default()),
+            wake: wake_tx,
+            stop: Arc::new(AtomicBool::new(false)),
+        });
+        let init = shared.clone();
+        let run = thread::Builder::new()
+            .name("openmix-vid-coord".into())
+            .spawn(move || {
+                Coordinator::new(
+                    self,
+                    &initial_snapshot,
+                    output_config,
+                    events_tx,
+                    init.stop.clone(),
+                )
+                .run(clock, &rx, &wake_rx, &init);
+            })
+            .map_err(|_| VideoError::EngineDisconnected)?;
+        Ok(VideoEngine {
+            shared,
+            tx,
+            events,
+            run: Some(run),
+        })
+    }
+}
+
+#[derive(Debug)]
+struct EngineShared {
+    snapshot: ArcSwap<StudioSnapshot>,
+    telemetry: ArcSwap<VideoTelemetrySnapshot>,
+    wake: Sender<()>,
+    stop: Arc<AtomicBool>,
+}
+
+#[derive(Debug)]
+enum EngineMessage {
+    Video(Box<VideoCommand>),
+    Step(Sender<()>),
+    Source(InputId, SourceControl),
+}
+
+pub struct VideoEngine {
+    shared: Arc<EngineShared>,
+    tx: Sender<EngineMessage>,
+    events: Receiver<VideoEvent>,
+    run: Option<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for VideoEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VideoEngine")
+            .field(
+                "running",
+                &self
+                    .run
+                    .as_ref()
+                    .is_some_and(|thread| !thread.is_finished()),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl VideoEngine {
+    #[must_use]
+    pub fn builder() -> VideoEngineBuilder {
+        VideoEngineBuilder::new()
+    }
+
+    pub fn dispatch(&self, command: VideoCommand) -> Result<(), VideoError> {
+        match &command {
+            VideoCommand::UpdateStreamProfile { channel, .. }
+            | VideoCommand::ForceKeyframe {
+                channel: Some(channel),
+            } => {
+                channel_index(*channel)?;
+            }
+            _ => {}
+        }
+        self.send(EngineMessage::Video(Box::new(command)))
+    }
+
+    fn send(&self, message: EngineMessage) -> Result<(), VideoError> {
+        self.tx
+            .try_send(message)
+            .map_err(|_| VideoError::EngineDisconnected)?;
+        let _ = self.shared.wake.try_send(());
+        Ok(())
+    }
+
+    pub fn dispatch_source(&self, id: InputId, command: SourceControl) -> Result<(), VideoError> {
+        self.send(EngineMessage::Source(id, command))
+    }
+
+    pub fn notify_snapshot(&self, snapshot: Arc<StudioSnapshot>) -> Result<(), VideoError> {
+        if self.shared.stop.load(Ordering::Relaxed) {
+            return Err(VideoError::EngineDisconnected);
+        }
+        self.shared.snapshot.store(snapshot);
+        let _ = self.shared.wake.try_send(());
+        Ok(())
+    }
+
+    pub fn step(&self) -> Result<(), VideoError> {
+        let (done, wait) = bounded(1);
+        self.send(EngineMessage::Step(done))?;
+        wait.recv_timeout(Duration::from_secs(1))
+            .map_err(|_| VideoError::EngineDisconnected)
+    }
+
+    #[must_use]
+    pub fn telemetry(&self) -> Arc<VideoTelemetrySnapshot> {
+        self.shared.telemetry.load_full()
+    }
+
+    #[must_use]
+    pub fn poll_events(&self) -> Vec<VideoEvent> {
+        self.events.try_iter().collect()
+    }
+
+    pub fn shutdown(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+        let _ = self.shared.wake.try_send(());
+        if let Some(run) = self.run.take() {
+            let _ = run.join();
+        }
+    }
+}
+
+impl Drop for VideoEngine {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[derive(Clone)]
+struct SourceContext {
+    capture: Arc<dyn CaptureDeviceBackend>,
+    screen: Arc<dyn ScreenCaptureBackend>,
+    plugins: Vec<Arc<dyn ExternalMediaPlugin>>,
+    audio: Option<Arc<dyn AudioBridgeFactory>>,
+    reference: Option<Arc<dyn ReferenceClock>>,
+    backend: FfmpegCliBackend,
+    production: ProductionSettings,
+    pool: Arc<FrameBufferPool>,
+    decoder: HwDecoderKind,
+    events: Sender<VideoEvent>,
+}
+
+impl SourceContext {
+    #[allow(clippy::too_many_lines)]
+    fn open(
+        &self,
+        record: &InputRecord,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Box<dyn VideoSource>, VideoError> {
+        let id = record.id;
+        let pool = &self.pool;
+        let production = &self.production;
+        let backend = &self.backend;
+        let media = |source: MediaFileSource| {
+            source
+                .with_audio_bridge(self.audio.clone())
+                .with_reference_clock(self.reference.clone())
+                .with_decoder(self.decoder, Some(self.events.clone()))
+        };
+        Ok(match &record.source {
+            InputSourceConfig::Blank => {
+                Box::new(SyntheticSource::blank(id, production.clone(), pool.clone()))
+            }
+            InputSourceConfig::Color { rgba } => Box::new(SyntheticSource::color(
+                id,
+                production.clone(),
+                pool.clone(),
+                *rgba,
+            )),
+            InputSourceConfig::TestPattern { pattern, animated } => {
+                let source = SyntheticSource::pattern(
+                    id,
+                    production.clone(),
+                    pool.clone(),
+                    *pattern,
+                    *animated,
+                );
+                let audio = if *animated {
+                    self.audio
+                        .as_ref()
+                        .and_then(|b| b.attach_input_ingest(id, 48_000, 2))
+                } else {
+                    None
+                };
+                Box::new(if let Some(audio) = audio {
+                    source.with_audio(audio)
+                } else {
+                    source
+                })
+            }
+            InputSourceConfig::VideoFile { path } | InputSourceConfig::AudioFile { path } => {
+                Box::new(media(MediaFileSource::open_cancellable(
+                    id,
+                    path,
+                    backend.clone(),
+                    pool.clone(),
+                    &cancel,
+                )?))
+            }
+            InputSourceConfig::Image { path } => {
+                Box::new(StillImageSource::open(id, Path::new(path), pool)?)
+            }
+            InputSourceConfig::ImageSequence { directory, fps } => Box::new(
+                ImageSequenceSource::open(id, Path::new(directory), *fps, pool.clone())?,
+            ),
+            InputSourceConfig::Playlist { items, shuffle } => {
+                Box::new(PlaylistSource::open_with(PlaylistOpen {
+                    id,
+                    items: items.clone(),
+                    shuffle: *shuffle,
+                    backend: backend.clone(),
+                    pool: pool.clone(),
+                    audio: self.audio.clone(),
+                    reference: self.reference.clone(),
+                    cancel,
+                    decoder: self.decoder,
+                    events: Some(self.events.clone()),
+                })?)
+            }
+            InputSourceConfig::Title { template_path } => Box::new(TitleSource::open(
+                id,
+                template_path,
+                production.clone(),
+                pool.clone(),
+                record.dynamic_fields.clone(),
+            )?),
+            InputSourceConfig::CaptureDevice { .. } => {
+                let capture = self.capture.clone();
+                let config = record.source.clone();
+                let pool = pool.clone();
+                let audio = self.audio.clone();
+                Box::new(ResilientCapture::new(id, move || {
+                    capture.open_device(
+                        id,
+                        &config,
+                        pool.clone(),
+                        audio
+                            .as_ref()
+                            .and_then(|b| b.attach_input_ingest(id, 48_000, 2)),
+                    )
+                }))
+            }
+            InputSourceConfig::ScreenCapture {
+                target,
+                capture_cursor,
+            } => {
+                let backend = self.screen.clone();
+                let pool = pool.clone();
+                let target = target.clone();
+                let cursor = *capture_cursor;
+                Box::new(ResilientCapture::new(id, move || {
+                    backend.open_screen_source(id, &target, cursor, pool.clone())
+                }))
+            }
+            InputSourceConfig::NetworkStream {
+                protocol,
+                url,
+                latency_ms,
+            } => {
+                if matches!(protocol, StreamProtocol::Ndi | StreamProtocol::WebRtc) {
+                    self.plugins
+                        .iter()
+                        .find(|plugin| plugin.protocol() == *protocol)
+                        .ok_or(VideoError::PluginUnavailable(*protocol))?
+                        .open_source(
+                            id,
+                            url,
+                            *latency_ms,
+                            pool.clone(),
+                            self.audio
+                                .as_ref()
+                                .and_then(|b| b.attach_input_ingest(id, 48_000, 2)),
+                        )?
+                } else {
+                    Box::new(media(MediaFileSource::network(
+                        id,
+                        *protocol,
+                        url,
+                        *latency_ms,
+                        backend.clone(),
+                        production,
+                        pool.clone(),
+                    )?))
+                }
+            }
+            _ => {
+                return Err(VideoError::UnsupportedSourceOperation {
+                    id,
+                    op: "source creation",
+                });
+            }
+        })
+    }
+}
+
+#[derive(Debug)]
+struct SourceWorker {
+    cancel: Arc<AtomicBool>,
+    tick: Sender<ClockTick>,
+    controls: Sender<SourceControl>,
+    frame: Arc<ArcSwapOption<VideoFrame>>,
+    status: Arc<ArcSwap<WorkerStatus>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+#[derive(Debug, Default)]
+struct WorkerStatus {
+    stats: SourceTelemetry,
+    has_audio: Option<bool>,
+}
+
+impl SourceWorker {
+    fn start(record: Arc<InputRecord>, context: SourceContext) -> Self {
+        let (tick, ticks) = bounded(1);
+        let (controls, commands) = bounded(32);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let frame = Arc::new(ArcSwapOption::empty());
+        let status = Arc::new(ArcSwap::from_pointee(WorkerStatus {
+            stats: SourceTelemetry {
+                health: SourceHealth::Connecting,
+                ..SourceTelemetry::default()
+            },
+            has_audio: None,
+        }));
+        let working = cancel.clone();
+        let output = frame.clone();
+        let publish = status.clone();
+        let thread = thread::spawn(move || {
+            let mut source = match context.open(&record, working.clone()) {
+                Ok(source) => source,
+                Err(error) => {
+                    let reason = if matches!(error, VideoError::PluginUnavailable(_)) {
+                        error.to_string()
+                    } else {
+                        "source could not be opened".into()
+                    };
+                    publish.store(Arc::new(WorkerStatus {
+                        stats: SourceTelemetry {
+                            health: SourceHealth::Error(reason),
+                            ..SourceTelemetry::default()
+                        },
+                        has_audio: None,
+                    }));
+                    return;
+                }
+            };
+            for command in transport_changes(None, &record.playback) {
+                let _ = source.control(command);
+            }
+            if matches!(record.source, InputSourceConfig::Color { .. }) {
+                let _ = source.control(SourceControl::UpdateDynamicFields(
+                    record.dynamic_fields.clone(),
+                ));
+            }
+            let mut last = None;
+            while !working.load(Ordering::Relaxed) {
+                crossbeam_channel::select_biased! {
+                    recv(commands) -> command => {
+                        let Ok(command) = command else { break; };
+                        let _ = source.control(command);
+                    }
+                    recv(ticks) -> tick => {
+                        let Ok(mut tick): Result<ClockTick, _> = tick else { break; };
+                        if let Some(previous) = last.replace(tick.pts) {
+                            let elapsed = tick.pts.to_micros().saturating_sub(previous.to_micros());
+                            tick.dt_us = u64::try_from(elapsed).unwrap_or(tick.dt_us);
+                        }
+                        if let Some(frame) = source.poll_frame(tick) { output.store(Some(frame)); }
+                    }
+                    default(Duration::from_millis(8)) => continue,
+                }
+                let mut telemetry = source.telemetry();
+                if matches!(
+                    record.source,
+                    InputSourceConfig::NetworkStream {
+                        protocol: StreamProtocol::Ndi | StreamProtocol::WebRtc,
+                        ..
+                    }
+                ) && matches!(telemetry.health, SourceHealth::Error(_))
+                {
+                    telemetry.health =
+                        SourceHealth::Error("external network plugin reported an error".into());
+                }
+                publish.store(Arc::new(WorkerStatus {
+                    stats: telemetry,
+                    has_audio: Some(source.capabilities().has_audio),
+                }));
+            }
+            source.shutdown();
+        });
+        Self {
+            cancel,
+            tick,
+            controls,
+            frame,
+            status,
+            thread: Some(thread),
+        }
+    }
+
+    fn stop(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for SourceWorker {
+    fn drop(&mut self) {
+        self.stop();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn transport_changes(
+    previous: Option<&PlaybackState>,
+    current: &PlaybackState,
+) -> Vec<SourceControl> {
+    let mut updates = Vec::new();
+    if previous
+        .is_none_or(|p| (p.mark_in_ms, p.mark_out_ms) != (current.mark_in_ms, current.mark_out_ms))
+    {
+        updates.push(SourceControl::SetMarkPoints {
+            mark_in_ms: current.mark_in_ms,
+            mark_out_ms: current.mark_out_ms,
+        });
+    }
+    if previous.is_none_or(|p| p.loop_enabled != current.loop_enabled) {
+        updates.push(SourceControl::SetLoop(current.loop_enabled));
+    }
+    if previous.is_none_or(|p| p.playback_rate.to_bits() != current.playback_rate.to_bits()) {
+        updates.push(SourceControl::SetPlaybackRate(current.playback_rate));
+    }
+    if let Some(index) = current.active_playlist_index
+        && previous.is_none_or(|p| p.active_playlist_index != Some(index))
+    {
+        updates.push(SourceControl::SelectPlaylistIndex(index));
+    }
+    if previous.is_none_or(|p| p.position_ms != current.position_ms) {
+        updates.push(SourceControl::Seek {
+            position_ms: current.position_ms,
+            mode: SeekMode::Exact,
+        });
+    }
+    if previous.is_none_or(|p| p.state != current.state) {
+        match current.state {
+            InputState::Paused => updates.push(SourceControl::Pause),
+            InputState::Running => updates.push(SourceControl::Play),
+            InputState::Completed => {}
+        }
+    }
+    updates
+}
+
+const PLAYBACK_REPORT_HISTORY: usize = 16;
+
+struct SourceEntry {
+    worker: SourceWorker,
+    desired: Arc<InputRecord>,
+    pending: VecDeque<SourceControl>,
+    reported: Option<SourceTelemetry>,
+    playback_reports: VecDeque<(InputState, u64)>,
+    reported_audio: Option<bool>,
+}
+
+#[derive(Debug)]
+struct BusReader {
+    tap: Option<Box<dyn AudioBusTap>>,
+    scratch: Vec<f32>,
+    phase: u128,
+    offset: u64,
+    input: Option<(InputId, Arc<crate::iso_audio::InputAudioRelay>)>,
+}
+
+impl BusReader {
+    fn new(bus: AudioBusId, audio: Option<&Arc<dyn AudioBridgeFactory>>) -> Self {
+        Self {
+            tap: audio.and_then(|b| b.attach_bus_tap(bus)),
+            scratch: Vec::new(),
+            phase: 0,
+            offset: 0,
+            input: None,
+        }
+    }
+
+    fn read(&mut self, rate: FrameRate) -> (&[f32], u64) {
+        self.phase += 48_000 * u128::from(rate.den);
+        let count = usize::try_from(self.phase / u128::from(rate.num.max(1)))
+            .unwrap_or(48_000)
+            .min(48_000);
+        self.phase %= u128::from(rate.num.max(1));
+        self.scratch.resize(count * 2, 0.0);
+        self.scratch.fill(0.0);
+        if let Some(tap) = &mut self.tap {
+            if tap.sample_rate() == 48_000 {
+                let _ = tap.pop_stereo_interleaved(&mut self.scratch);
+            } else {
+                let needed = (count * tap.sample_rate() as usize).div_ceil(48_000);
+                let mut samples = vec![0.0; needed * 2];
+                let _ = tap.pop_stereo_interleaved(&mut samples);
+                for (index, pair) in self.scratch.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                    let i = (index * tap.sample_rate() as usize / 48_000) * 2;
+                    if let Some(samples) = samples.get(i..i + 2) {
+                        pair.copy_from_slice(samples);
+                    }
+                }
+            }
+        }
+        if let Some((id, relay)) = &self.input {
+            relay.read(*id, &mut self.scratch);
+        }
+        let start = self.offset;
+        self.offset += count as u64;
+        (&self.scratch, start)
+    }
+}
+
+struct ActiveRecording {
+    sink: RecordingSink,
+    route: OutputRoutingSource,
+    audio: Vec<BusReader>,
+}
+
+struct ActiveExternal {
+    route: OutputRoutingSource,
+    audio: BusReader,
+    sink: Box<dyn VideoSink>,
+}
+
+struct Coordinator {
+    context: SourceContext,
+    stop: Arc<AtomicBool>,
+    mode: ClockMode,
+    core: Option<Arc<dyn CoreCommandSender>>,
+    compositor: Option<Arc<dyn CompositorFrameSink>>,
+    output: Option<Arc<dyn CompositorOutputTap>>,
+    disk: Arc<dyn DiskSpace>,
+    sources: BTreeMap<InputId, SourceEntry>,
+    retired_sources: Vec<SourceWorker>,
+    active_snapshot: Option<Arc<StudioSnapshot>>,
+    config: OutputSinkConfig,
+    streams: StreamSinkManager,
+    stream_audio: HashMap<EncoderGroupKey, BusReader>,
+    recording: [Option<ActiveRecording>; 2],
+    iso: IsoRecorderManager,
+    iso_audio: BTreeMap<InputId, Vec<BusReader>>,
+    audio_relay: Arc<crate::iso_audio::InputAudioRelay>,
+    iso_config: Option<crate::IsoRecorderConfig>,
+    external: Option<ActiveExternal>,
+    external_backend: Option<Arc<dyn ExternalOutputBackend>>,
+    record_requested: bool,
+    external_requested: bool,
+    iso_requested: bool,
+    device_job: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
+    telemetry: VideoTelemetrySnapshot,
+    next_report: Instant,
+    last_tick: Option<Instant>,
+}
+
+impl Coordinator {
+    fn new(
+        builder: VideoEngineBuilder,
+        snapshot: &StudioSnapshot,
+        config: OutputSinkConfig,
+        events: Sender<VideoEvent>,
+        stop: Arc<AtomicBool>,
+    ) -> Self {
+        let backend = FfmpegCliBackend::new(builder.ffmpeg);
+        let platform = Arc::new(PlatformCaptureBackend::new(
+            backend.clone(),
+            snapshot.production.clone(),
+        ));
+        let streams = StreamSinkManager::new(
+            backend.clone(),
+            snapshot.production.clone(),
+            builder.core.clone(),
+            Some(events.clone()),
+        );
+        let audio_relay = Arc::new(crate::iso_audio::InputAudioRelay::default());
+        let context = SourceContext {
+            capture: builder.capture.unwrap_or_else(|| platform.clone()),
+            screen: builder.screen.unwrap_or(platform),
+            plugins: builder.plugins,
+            audio: Some(Arc::new(crate::iso_audio::IsoAudioBridge {
+                upstream: builder.audio,
+                relay: audio_relay.clone(),
+            })),
+            reference: builder.reference,
+            production: snapshot.production.clone(),
+            backend,
+            pool: Arc::new(FrameBufferPool::default()),
+            decoder: builder.decoder,
+            events,
+        };
+        Self {
+            context,
+            mode: builder.clock_mode,
+            core: builder.core,
+            compositor: builder.compositor,
+            output: builder.output,
+            disk: builder.disk.unwrap_or_else(|| Arc::new(SystemDiskSpace)),
+            sources: BTreeMap::new(),
+            retired_sources: Vec::new(),
+            active_snapshot: None,
+            config,
+            streams,
+            stream_audio: HashMap::new(),
+            recording: [None, None],
+            iso: IsoRecorderManager::with_shutdown_signal(stop.clone()),
+            stop,
+            iso_audio: BTreeMap::new(),
+            audio_relay,
+            iso_config: None,
+            external: None,
+            external_backend: builder.external_backend,
+            record_requested: false,
+            external_requested: false,
+            iso_requested: false,
+            device_job: None,
+            telemetry: VideoTelemetrySnapshot::default(),
+            next_report: Instant::now(),
+            last_tick: None,
+        }
+    }
+
+    fn run(
+        mut self,
+        mut clock: MasterClock,
+        commands: &Receiver<EngineMessage>,
+        wake: &Receiver<()>,
+        shared: &EngineShared,
+    ) {
+        self.refresh_devices();
+        while !shared.stop.load(Ordering::Relaxed) {
+            let snapshot = shared.snapshot.load_full();
+            if self
+                .active_snapshot
+                .as_ref()
+                .is_none_or(|previous| !Arc::ptr_eq(previous, &snapshot))
+            {
+                if self.context.production != snapshot.production
+                    && crate::clock::validate_rate(snapshot.production.frame_rate).is_ok()
+                {
+                    self.reconfigure(&snapshot.production);
+                    clock = MasterClock::new(snapshot.production.frame_rate, self.mode);
+                }
+                self.sync_sources(&snapshot);
+                self.active_snapshot = Some(snapshot.clone());
+            }
+            for command in commands.try_iter().take(128) {
+                match command {
+                    EngineMessage::Video(command) => self.command(*command),
+                    EngineMessage::Step(done) => {
+                        if self.mode == ClockMode::ManualStep {
+                            self.sync_outputs(&snapshot);
+                            self.tick(clock.advance_tick(), &snapshot);
+                            self.publish(shared);
+                        }
+                        let _ = done.try_send(());
+                    }
+                    EngineMessage::Source(id, control) => {
+                        if let Some(source) = self.sources.get_mut(&id) {
+                            enqueue(source, control);
+                        }
+                    }
+                }
+            }
+            self.sync_outputs(&snapshot);
+            self.flush_commands();
+            let wait = if self.mode == ClockMode::RealTime {
+                let mut wait = clock.time_until_next();
+                if wait.is_zero() {
+                    self.tick(clock.step_realtime(), &snapshot);
+                    wait = clock.time_until_next();
+                }
+                wait.min(Duration::from_millis(8))
+            } else {
+                Duration::from_millis(8)
+            };
+            if Instant::now() >= self.next_report {
+                self.publish(shared);
+                self.next_report = Instant::now() + Duration::from_millis(100);
+            }
+            let _ = wake.recv_timeout(wait);
+        }
+        self.shutdown();
+    }
+
+    fn command(&mut self, command: VideoCommand) {
+        match command {
+            VideoCommand::RefreshDevices => self.refresh_devices(),
+            VideoCommand::UpdateOutputConfig { config } => self.config = config,
+            VideoCommand::UpdateStreamProfile {
+                channel,
+                mut profile,
+            } => {
+                if let Ok(index) = channel_index(channel) {
+                    profile.channel = channel;
+                    self.config.streams[index] = profile;
+                }
+            }
+            VideoCommand::UpdateRecordingConfig { config } => self.config.recording = config,
+            VideoCommand::UpdateIsoRecorderConfig { config } => self.config.iso_recorder = config,
+            VideoCommand::UpdateExternalOutputConfig { config } => self.config.external = config,
+            VideoCommand::ForceKeyframe { channel } => {
+                let _ = self.streams.force_keyframe(channel);
+            }
+        }
+    }
+
+    fn refresh_devices(&mut self) {
+        if let Some((_, job)) = &self.device_job
+            && !job.is_finished()
+        {
+            return;
+        }
+        if let Some((_, job)) = self.device_job.take() {
+            let _ = job.join();
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let context = self.context.clone();
+        let stop = cancel.clone();
+        self.device_job = Some((
+            cancel,
+            thread::spawn(move || {
+                let capture_devices = context.capture.enumerate_devices().unwrap_or_default();
+                let discovered_network = context
+                    .plugins
+                    .iter()
+                    .flat_map(|plugin| plugin.discover_sources())
+                    .collect::<Vec<_>>();
+                let hw_capabilities = HwAccelProbe::new(context.backend).probe_cancellable(&stop);
+                let _ = context.events.try_send(VideoEvent::DevicesEnumerated {
+                    capture_devices,
+                    discovered_network,
+                    hw_capabilities,
+                });
+            }),
+        ));
+    }
+
+    fn reconfigure(&mut self, production: &ProductionSettings) {
+        for entry in self.sources.values() {
+            entry.worker.stop();
+        }
+        for (id, entry) in std::mem::take(&mut self.sources) {
+            if let Some(sink) = &self.compositor {
+                sink.clear_input(id);
+            }
+            self.retired_sources.push(entry.worker);
+        }
+        self.stop_outputs(GRACEFUL_DRAIN_TIMEOUT);
+        self.context.production = production.clone();
+        self.streams = StreamSinkManager::new(
+            self.context.backend.clone(),
+            production.clone(),
+            self.core.clone(),
+            Some(self.context.events.clone()),
+        );
+    }
+
+    fn sync_sources(&mut self, snapshot: &StudioSnapshot) {
+        let mut previous = std::mem::take(&mut self.sources);
+        for record in &snapshot.inputs {
+            if matches!(
+                record.source,
+                InputSourceConfig::AudioDevice { .. }
+                    | InputSourceConfig::Virtual { .. }
+                    | InputSourceConfig::Mix { .. }
+            ) {
+                continue;
+            }
+            let entry = previous.remove(&record.id);
+            let entry = if let Some(mut entry) = entry {
+                if record.source == entry.desired.source {
+                    sync_source(&mut entry, record);
+                    entry
+                } else {
+                    entry.worker.stop();
+                    self.retired_sources.push(entry.worker);
+                    self.new_source(record)
+                }
+            } else {
+                self.new_source(record)
+            };
+            self.sources.insert(record.id, entry);
+        }
+        for (id, entry) in previous {
+            entry.worker.stop();
+            self.audio_relay.clear(id);
+            self.retired_sources.push(entry.worker);
+            if let Some(sink) = &self.compositor {
+                sink.clear_input(id);
+            }
+        }
+    }
+
+    fn new_source(&self, record: &Arc<InputRecord>) -> SourceEntry {
+        SourceEntry {
+            worker: SourceWorker::start(record.clone(), self.context.clone()),
+            desired: record.clone(),
+            pending: VecDeque::with_capacity(16),
+            reported: None,
+            playback_reports: VecDeque::with_capacity(PLAYBACK_REPORT_HISTORY),
+            reported_audio: None,
+        }
+    }
+
+    fn flush_commands(&mut self) {
+        self.retired_sources.retain(|worker| {
+            worker
+                .thread
+                .as_ref()
+                .is_some_and(|thread| !thread.is_finished())
+        });
+        for entry in self.sources.values_mut() {
+            while let Some(command) = entry.pending.pop_front() {
+                match entry.worker.controls.try_send(command) {
+                    Ok(()) => {}
+                    Err(crossbeam_channel::TrySendError::Full(command)) => {
+                        entry.pending.push_front(command);
+                        break;
+                    }
+                    Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
+                        entry.pending.clear();
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn sync_outputs(&mut self, snapshot: &StudioSnapshot) {
+        self.sync_streams(snapshot);
+        self.sync_recording(snapshot);
+        self.sync_iso(snapshot);
+        self.sync_external(snapshot);
+    }
+
+    fn sync_streams(&mut self, snapshot: &StudioSnapshot) {
+        for state in &snapshot.outputs.streaming.channels {
+            let channel = state.channel;
+            let Ok(index) = channel_index(channel) else {
+                continue;
+            };
+            let active = self.streams.is_active(channel);
+            if state.status.is_active() && !active {
+                let mut profile = self.config.streams[index].clone();
+                profile.channel = channel;
+                if !profile.enabled || self.streams.start(profile).is_err() {
+                    self.report(CoreCommand::ReportStreamStatus {
+                        channel,
+                        status: StreamStatus::Error(
+                            "stream profile configuration is unavailable (<REDACTED>)".into(),
+                        ),
+                    });
+                }
+            } else if active
+                && matches!(state.status, StreamStatus::Stopped | StreamStatus::Error(_))
+            {
+                let _ = self.streams.stop(channel);
+            }
+        }
+        self.stream_audio
+            .retain(|key, _| self.streams.group_keys().any(|active| active == key));
+        for key in self.streams.group_keys() {
+            self.stream_audio
+                .entry(key.clone())
+                .or_insert_with(|| BusReader::new(key.audio_bus, self.context.audio.as_ref()));
+        }
+    }
+
+    fn sync_recording(&mut self, snapshot: &StudioSnapshot) {
+        let state = &snapshot.outputs.recording;
+        if state.active && !self.record_requested {
+            let config = [
+                Some(self.config.recording.clone()),
+                self.config
+                    .dual_recording
+                    .clone()
+                    .filter(|_| state.dual_record),
+            ];
+            for (index, config) in config.into_iter().enumerate() {
+                let Some(config) = config else {
+                    continue;
+                };
+                let route = config.video_source;
+                let audio = std::iter::once(config.primary_audio_bus)
+                    .chain(config.additional_audio_buses.iter().copied())
+                    .map(|bus| BusReader::new(bus, self.context.audio.as_ref()))
+                    .collect();
+                match RecordingSink::open_with(
+                    config,
+                    &snapshot.production,
+                    self.context.backend.clone(),
+                    self.disk.clone(),
+                    Some(self.context.events.clone()),
+                    index == 1,
+                    None,
+                ) {
+                    Ok(mut sink) => {
+                        sink.set_shutdown_signal(self.stop.clone());
+                        self.recording[index] = Some(ActiveRecording { sink, route, audio });
+                    }
+                    Err(_) if index == 0 => {
+                        self.report(CoreCommand::SetRecording { active: false });
+                    }
+                    Err(_) => {}
+                }
+            }
+        } else if !state.active && self.record_requested {
+            self.stop_recording(GRACEFUL_DRAIN_TIMEOUT);
+        }
+        self.record_requested = state.active;
+        for recording in self.recording.iter_mut().flatten() {
+            recording.sink.set_paused(state.paused);
+        }
+    }
+
+    fn sync_iso(&mut self, snapshot: &StudioSnapshot) {
+        let state = &snapshot.outputs.iso_recorder;
+        if state.active {
+            self.iso.retain_inputs(&state.selected_inputs);
+            self.iso_audio
+                .retain(|id, _| state.selected_inputs.contains(id));
+            let config = self
+                .iso_config
+                .get_or_insert_with(|| self.config.iso_recorder.clone());
+            let mut opened = Vec::new();
+            for id in &state.selected_inputs {
+                if self.iso.path(*id).is_some() {
+                    continue;
+                }
+                let Some(record) = snapshot.inputs.iter().find(|record| record.id == *id) else {
+                    continue;
+                };
+                if self
+                    .iso
+                    .add_with(
+                        *id,
+                        record.slot.get(),
+                        &record.title,
+                        config,
+                        &snapshot.production,
+                        self.context.backend.clone(),
+                        self.disk.clone(),
+                        Some(self.context.events.clone()),
+                    )
+                    .is_ok()
+                {
+                    let mut audio = Vec::new();
+                    if config.include_input_audio {
+                        let mut reader = BusReader::new(AudioBusId::Master, None);
+                        reader.input = Some((*id, self.audio_relay.clone()));
+                        audio.push(reader);
+                    }
+                    if config.include_master_audio_track {
+                        audio.push(BusReader::new(
+                            AudioBusId::Master,
+                            self.context.audio.as_ref(),
+                        ));
+                    }
+                    self.iso_audio.insert(*id, audio);
+                    opened.push(*id);
+                }
+            }
+            if !opened.is_empty() {
+                let _ = self
+                    .context
+                    .events
+                    .try_send(VideoEvent::IsoRecordingStarted {
+                        active_inputs: opened,
+                        directory: config.directory.clone(),
+                    });
+            }
+        } else if self.iso_requested {
+            self.stop_iso(GRACEFUL_DRAIN_TIMEOUT);
+        }
+        self.iso_requested = state.active;
+    }
+
+    fn sync_external(&mut self, snapshot: &StudioSnapshot) {
+        let active = snapshot.outputs.external.active;
+        if active && !self.external_requested {
+            let config = &self.config.external;
+            let sink: Option<Box<dyn VideoSink>> = match config.backend {
+                ExternalOutputBackendKind::NullMemorySink => Some(Box::new(NullMemorySink::new(3))),
+                ExternalOutputBackendKind::NetworkPlugin(protocol) => self
+                    .context
+                    .plugins
+                    .iter()
+                    .find(|plugin| plugin.protocol() == protocol)
+                    .and_then(|plugin| plugin.open_sink(config).ok()),
+                ExternalOutputBackendKind::HardwareSdiPlugin => self
+                    .context
+                    .plugins
+                    .iter()
+                    .find_map(|p| p.open_sink(config).ok()),
+                ExternalOutputBackendKind::VirtualCamera => self
+                    .external_backend
+                    .as_ref()
+                    .and_then(|backend| backend.open_output(config).ok()),
+            };
+            if let Some(sink) = sink {
+                self.external = Some(ActiveExternal {
+                    route: config.video_source,
+                    audio: BusReader::new(config.audio_bus, self.context.audio.as_ref()),
+                    sink,
+                });
+            }
+        } else if !active && let Some(mut external) = self.external.take() {
+            let _ = external.sink.finalize_and_stop();
+        }
+        self.external_requested = active;
+    }
+
+    fn tick(&mut self, tick: ClockTick, snapshot: &StudioSnapshot) {
+        self.report(CoreCommand::Tick { dt_us: tick.dt_us });
+        self.telemetry.master_missed_ticks += tick.missed_ticks;
+        let now = Instant::now();
+        if let Some(last) = self.last_tick.replace(now) {
+            self.telemetry.master_fps_actual =
+                1.0 / now.duration_since(last).as_secs_f32().max(f32::EPSILON);
+        }
+        for (id, source) in &self.sources {
+            let _ = source.worker.tick.try_send(tick);
+            if let Some(frame) = source.worker.frame.load_full() {
+                if let Some(compositor) = &self.compositor {
+                    compositor.submit_input_frame(*id, frame.clone());
+                }
+                if snapshot.outputs.iso_recorder.selected_inputs.contains(id)
+                    && self.iso.path(*id).is_some()
+                {
+                    let _ = self.iso.push_frame(*id, frame);
+                    if let Some(audio) = self.iso_audio.get_mut(id) {
+                        for (track, reader) in audio.iter_mut().enumerate() {
+                            let (samples, start) = reader.read(snapshot.production.frame_rate);
+                            let _ = self.iso.push_audio(*id, track, samples, start);
+                        }
+                    }
+                }
+            }
+        }
+        self.route_frames();
+        let disk_full = self
+            .recording
+            .iter_mut()
+            .flatten()
+            .any(|record| matches!(record.sink.check_if_due(), Ok(DiskAction::Stop(_))));
+        if disk_full {
+            self.stop_recording(GRACEFUL_DRAIN_TIMEOUT);
+            self.report(CoreCommand::SetRecording { active: false });
+        }
+        if self.iso.check_disks() {
+            self.stop_iso(GRACEFUL_DRAIN_TIMEOUT);
+            self.report(CoreCommand::SetIsoRecorder { active: false });
+        }
+    }
+
+    fn route_frames(&mut self) {
+        let mut frames = HashMap::<OutputRoutingSource, Option<CompositorOutputFrame>>::new();
+        let output = self.output.as_ref();
+        let sources = &self.sources;
+        let mut frame = |route| {
+            frames
+                .entry(route)
+                .or_insert_with(|| {
+                    output
+                        .and_then(|tap| tap.try_recv_output(route))
+                        .or_else(|| match route {
+                            OutputRoutingSource::Input(id) => sources
+                                .get(&id)?
+                                .worker
+                                .frame
+                                .load_full()
+                                .map(CompositorOutputFrame::Pooled),
+                            _ => None,
+                        })
+                })
+                .clone()
+        };
+        let rate = self.context.production.frame_rate;
+        for (key, audio) in &mut self.stream_audio {
+            if let Some(frame) = frame(key.video_source) {
+                let (samples, _) = audio.read(rate);
+                let _ = self.streams.push(key, frame, samples);
+            }
+        }
+        for recording in self.recording.iter_mut().flatten() {
+            if let Some(frame) = frame(recording.route)
+                && recording.sink.push_video_frame(frame).is_ok()
+            {
+                for (track, reader) in recording.audio.iter_mut().enumerate() {
+                    let (samples, start) = reader.read(rate);
+                    let _ = recording.sink.push_track(track, samples, 48_000, start);
+                }
+            }
+        }
+        if let Some(external) = &mut self.external
+            && let Some(frame) = frame(external.route)
+        {
+            let _ = external.sink.push_video_frame(frame);
+            let (samples, start) = external.audio.read(rate);
+            let _ = external.sink.push_audio_interleaved(samples, 48_000, start);
+        }
+    }
+
+    fn publish(&mut self, shared: &EngineShared) {
+        self.telemetry.sources.clear();
+        let core = self.core.as_ref();
+        for (id, entry) in &mut self.sources {
+            let status = entry.worker.status.load_full();
+            let telemetry = &status.stats;
+            report_source(core, *id, entry, &status);
+            self.telemetry.sources.insert(*id, telemetry.clone());
+        }
+        self.telemetry.pool_allocated_bytes = self.context.pool.allocated_bytes();
+        self.telemetry.pool_in_use_buffers = self.context.pool.in_use_buffers();
+        self.telemetry.streams = self.streams.stats();
+        self.telemetry.recording_bytes_written = self
+            .recording
+            .iter()
+            .flatten()
+            .map(|r| r.sink.bytes_written())
+            .sum();
+        self.telemetry.iso_active_writers = self.iso.len();
+        self.telemetry.dropped_encoder_total = self
+            .telemetry
+            .streams
+            .iter()
+            .map(|stats| stats.frames_dropped_encode + stats.frames_dropped_network)
+            .sum();
+        shared.telemetry.store(Arc::new(self.telemetry.clone()));
+    }
+
+    fn report(&self, command: CoreCommand) {
+        if let Some(core) = &self.core {
+            let _ = core.try_send_core(command);
+        }
+    }
+
+    fn stop_recording(&mut self, timeout: Duration) {
+        for recording in self.recording.iter_mut().flatten() {
+            recording.sink.begin_stop();
+        }
+        for mut recording in std::mem::take(&mut self.recording).into_iter().flatten() {
+            let _ = recording.sink.finish_with_timeout(timeout);
+        }
+    }
+
+    fn stop_iso(&mut self, timeout: Duration) {
+        let files_finalized = self.iso.stop_with_timeout(timeout);
+        self.iso_audio.clear();
+        self.iso_config = None;
+        let _ = self
+            .context
+            .events
+            .try_send(VideoEvent::IsoRecordingStopped { files_finalized });
+    }
+
+    fn stop_outputs(&mut self, timeout: Duration) {
+        for record in self.recording.iter_mut().flatten() {
+            record.sink.begin_stop();
+        }
+        self.iso.begin_stop();
+        self.streams.begin_stop();
+        self.stop_recording(timeout);
+        self.stop_iso(timeout);
+        self.record_requested = false;
+        self.iso_requested = false;
+        self.external_requested = false;
+        self.stream_audio.clear();
+        if let Some(mut external) = self.external.take() {
+            let _ = external.sink.finalize_and_stop();
+        }
+    }
+
+    fn shutdown(&mut self) {
+        for entry in self.sources.values() {
+            entry.worker.stop();
+        }
+        if let Some((cancel, _)) = &self.device_job {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.stop_outputs(SHUTDOWN_DRAIN_TIMEOUT);
+        for (id, _) in std::mem::take(&mut self.sources) {
+            if let Some(compositor) = &self.compositor {
+                compositor.clear_input(id);
+            }
+        }
+        self.retired_sources.clear();
+        if let Some((_, job)) = self.device_job.take() {
+            let _ = job.join();
+        }
+    }
+}
+
+fn sync_source(entry: &mut SourceEntry, record: &Arc<InputRecord>) {
+    let previous = &entry.desired;
+    let feedback = entry
+        .playback_reports
+        .iter()
+        .position(|report| *report == (record.playback.state, record.playback.position_ms));
+    let mut controls = transport_changes(Some(&previous.playback), &record.playback);
+    if let Some(index) = feedback {
+        entry.playback_reports.drain(..=index);
+        controls.retain(|control| {
+            !matches!(
+                control,
+                SourceControl::Seek { .. } | SourceControl::Play | SourceControl::Pause
+            )
+        });
+    }
+    if previous.dynamic_fields != record.dynamic_fields {
+        controls.push(SourceControl::UpdateDynamicFields(
+            record.dynamic_fields.clone(),
+        ));
+    }
+    for control in controls {
+        enqueue(entry, control);
+    }
+    entry.desired = record.clone();
+}
+
+fn enqueue(entry: &mut SourceEntry, control: SourceControl) {
+    if entry.pending.len() >= 32 {
+        entry.pending.pop_front();
+    }
+    entry.pending.push_back(control);
+}
+
+fn report_source(
+    core: Option<&Arc<dyn CoreCommandSender>>,
+    id: InputId,
+    entry: &mut SourceEntry,
+    status: &WorkerStatus,
+) {
+    let Some(core) = core else {
+        return;
+    };
+    let telemetry = &status.stats;
+    if let Some(has_audio) = status.has_audio
+        && entry.reported_audio != Some(has_audio)
+        && core
+            .try_send_core(CoreCommand::ReportInputAudioCapability { id, has_audio })
+            .is_ok()
+    {
+        entry.reported_audio = Some(has_audio);
+    }
+    let health = entry
+        .reported
+        .as_ref()
+        .is_none_or(|last| last.health != telemetry.health);
+    let playback = entry.reported.as_ref().is_none_or(|last| {
+        (last.state, last.position_ms, last.duration_ms)
+            != (
+                telemetry.state,
+                telemetry.position_ms,
+                telemetry.duration_ms,
+            )
+    });
+    if health
+        && core
+            .try_send_core(CoreCommand::ReportSourceHealth {
+                id,
+                health: telemetry.health.clone(),
+            })
+            .is_err()
+    {
+        return;
+    }
+    let transport = entry.desired.kind().is_time_based() && status.has_audio.is_some();
+    if transport && playback {
+        if core
+            .try_send_core(CoreCommand::ReportInputPlayback {
+                id,
+                state: telemetry.state,
+                position_ms: telemetry.position_ms,
+                duration_ms: telemetry.duration_ms,
+            })
+            .is_err()
+        {
+            return;
+        }
+        if entry.playback_reports.len() == PLAYBACK_REPORT_HISTORY {
+            entry.playback_reports.pop_front();
+        }
+        entry
+            .playback_reports
+            .push_back((telemetry.state, telemetry.position_ms));
+    }
+    if health || playback {
+        entry.reported = Some(telemetry.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug)]
+    struct Feedback;
+
+    impl CoreCommandSender for Feedback {
+        fn try_send_core(&self, _: CoreCommand) -> Result<(), VideoError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn lagged_playback_reports_do_not_restart_the_source() {
+        let mut core = openmix_core::StudioEngine::new(ProductionSettings::default());
+        let id = InputId::new();
+        core.apply(CoreCommand::AddInput {
+            id: Some(id),
+            title: "Clip".into(),
+            short_title: None,
+            category: openmix_core::InputCategory::default(),
+            source: InputSourceConfig::VideoFile {
+                path: "clip.mp4".into(),
+            },
+            insert_at: None,
+            auto_assign_bus: true,
+        })
+        .unwrap();
+        let snapshot = core.snapshot();
+        let mut record = snapshot.inputs[0].clone();
+        Arc::make_mut(&mut record).playback.position_ms = 500;
+        let mut entry = SourceEntry {
+            worker: SourceWorker {
+                cancel: Arc::default(),
+                tick: bounded(1).0,
+                controls: bounded(1).0,
+                frame: Arc::new(ArcSwapOption::empty()),
+                status: Arc::new(ArcSwap::from_pointee(WorkerStatus::default())),
+                thread: None,
+            },
+            desired: record.clone(),
+            pending: VecDeque::new(),
+            reported: None,
+            playback_reports: VecDeque::new(),
+            reported_audio: None,
+        };
+        let feedback: Arc<dyn CoreCommandSender> = Arc::new(Feedback);
+        for position_ms in [100, 200, 300] {
+            report_source(
+                Some(&feedback),
+                id,
+                &mut entry,
+                &WorkerStatus {
+                    stats: SourceTelemetry {
+                        state: InputState::Running,
+                        position_ms,
+                        ..SourceTelemetry::default()
+                    },
+                    has_audio: Some(true),
+                },
+            );
+        }
+        for position_ms in [100, 200] {
+            let playback = &mut Arc::make_mut(&mut record).playback;
+            playback.state = InputState::Running;
+            playback.position_ms = position_ms;
+            sync_source(&mut entry, &record);
+            assert!(entry.pending.is_empty());
+        }
+        assert_eq!(entry.playback_reports, [(InputState::Running, 300)]);
+        let playback = &mut Arc::make_mut(&mut record).playback;
+        playback.position_ms = 25;
+        sync_source(&mut entry, &record);
+        assert_eq!(
+            entry.pending.pop_front(),
+            Some(SourceControl::Seek {
+                position_ms: 25,
+                mode: SeekMode::Exact,
+            })
+        );
+    }
+}

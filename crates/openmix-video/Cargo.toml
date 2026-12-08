@@ -5,5 +5,21 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[dependencies]
+openmix-core = { path = "../openmix-core" }
+arc-swap = "1"
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tiff"] }
+resvg = "0.45"
+roxmltree = "0.20"
+fs2 = "0.4"
+url = "2"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["now"] }
+
 [lints]
 workspace = true
