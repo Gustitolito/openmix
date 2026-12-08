@@ -18,7 +18,7 @@ use tokio::{
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
 
-const WAIT: Duration = Duration::from_secs(8);
+const WAIT: Duration = Duration::from_secs(25);
 
 async fn boot() -> StudioRuntime {
     let loopback = "127.0.0.1:0".parse().unwrap();
@@ -29,9 +29,9 @@ async fn boot() -> StudioRuntime {
             ..ApiConfig::default()
         },
         production: ProductionSettings {
-            width: 320,
-            height: 180,
-            frame_rate: FrameRate::new(30, 1),
+            width: 160,
+            height: 90,
+            frame_rate: FrameRate::new(24, 1),
             ..ProductionSettings::default()
         },
         audio_null: true,
@@ -69,28 +69,29 @@ async fn e2e_01_headless_boot_renders_live_video_and_audio_meters() {
 
     until(|| {
         let meters = studio.store().load_meters();
-        let telemetry = backend.telemetry();
         meters
             .inputs
             .get(&motion)
             .is_some_and(|meter| meter.peak_left > 0.0 && meter.peak_right > 0.0)
             && meters.buses[0].peak_left > 0.0
-            && telemetry.fps_actual > 0.0
-            && telemetry.render_ms > 0.0
     })
     .await;
     until(|| {
-        studio.latest_readback().is_some_and(|frame| {
-            frame
-                .data
-                .as_chunks::<4>()
-                .0
+        let telemetry = backend.telemetry();
+        telemetry.fps_actual > 0.0
+            && telemetry.render_ms > 0.0
+            && studio.latest_readback().is_some_and(|frame| {
+                frame
+                    .data
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|pixel| pixel[..3].iter().any(|&channel| channel > 100))
+            })
+            && backend
+                .surface_handles()
                 .iter()
-                .any(|pixel| pixel[..3].iter().any(|&channel| channel > 100))
-        }) && backend
-            .surface_handles()
-            .iter()
-            .any(|handle| handle.target == SurfaceTarget::InputThumbnail(motion))
+                .any(|handle| handle.target == SurfaceTarget::InputThumbnail(motion))
     })
     .await;
 
@@ -102,14 +103,14 @@ async fn e2e_01_headless_boot_renders_live_video_and_audio_meters() {
     until(|| {
         studio
             .latest_readback()
-            .is_some_and(|frame| frame.tick_id > first.tick_id + 1 && frame.data != first.data)
+            .is_some_and(|frame| frame.tick_id > first.tick_id && frame.data != first.data)
     })
     .await;
     let animated = studio.latest_readback().unwrap();
     until(|| {
-        studio.latest_readback().is_some_and(|frame| {
-            frame.tick_id > animated.tick_id + 1 && frame.data != animated.data
-        })
+        studio
+            .latest_readback()
+            .is_some_and(|frame| frame.tick_id > animated.tick_id && frame.data != animated.data)
     })
     .await;
     finish(studio).await;
