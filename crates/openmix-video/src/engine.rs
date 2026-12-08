@@ -27,7 +27,10 @@ use crate::{
     ReferenceClock, ResilientCapture, ScreenCaptureBackend, SeekMode, SourceControl,
     SourceTelemetry, StillImageSource, StreamSinkManager, StreamStats, SyntheticSource,
     SystemDiskSpace, TitleSource, VideoCommand, VideoError, VideoEvent, VideoFrame, VideoSink,
-    VideoSource, ffmpeg::PlaylistOpen, streaming::channel_index,
+    VideoSource,
+    ffmpeg::PlaylistOpen,
+    recording::{GRACEFUL_DRAIN_TIMEOUT, SHUTDOWN_DRAIN_TIMEOUT},
+    streaming::channel_index,
 };
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -157,14 +160,20 @@ impl VideoEngineBuilder {
             snapshot: ArcSwap::from(initial_snapshot.clone()),
             telemetry: ArcSwap::from_pointee(VideoTelemetrySnapshot::default()),
             wake: wake_tx,
-            stop: AtomicBool::new(false),
+            stop: Arc::new(AtomicBool::new(false)),
         });
         let init = shared.clone();
         let run = thread::Builder::new()
             .name("openmix-vid-coord".into())
             .spawn(move || {
-                Coordinator::new(self, &initial_snapshot, output_config, events_tx)
-                    .run(clock, &rx, &wake_rx, &init);
+                Coordinator::new(
+                    self,
+                    &initial_snapshot,
+                    output_config,
+                    events_tx,
+                    init.stop.clone(),
+                )
+                .run(clock, &rx, &wake_rx, &init);
             })
             .map_err(|_| VideoError::EngineDisconnected)?;
         Ok(VideoEngine {
@@ -181,7 +190,7 @@ struct EngineShared {
     snapshot: ArcSwap<StudioSnapshot>,
     telemetry: ArcSwap<VideoTelemetrySnapshot>,
     wake: Sender<()>,
-    stop: AtomicBool,
+    stop: Arc<AtomicBool>,
 }
 
 #[derive(Debug)]
@@ -610,11 +619,14 @@ fn transport_changes(
     updates
 }
 
+const PLAYBACK_REPORT_HISTORY: usize = 16;
+
 struct SourceEntry {
     worker: SourceWorker,
     desired: Arc<InputRecord>,
     pending: VecDeque<SourceControl>,
     reported: Option<SourceTelemetry>,
+    playback_reports: VecDeque<(InputState, u64)>,
     reported_audio: Option<bool>,
 }
 
@@ -684,6 +696,7 @@ struct ActiveExternal {
 
 struct Coordinator {
     context: SourceContext,
+    stop: Arc<AtomicBool>,
     mode: ClockMode,
     core: Option<Arc<dyn CoreCommandSender>>,
     compositor: Option<Arc<dyn CompositorFrameSink>>,
@@ -717,6 +730,7 @@ impl Coordinator {
         snapshot: &StudioSnapshot,
         config: OutputSinkConfig,
         events: Sender<VideoEvent>,
+        stop: Arc<AtomicBool>,
     ) -> Self {
         let backend = FfmpegCliBackend::new(builder.ffmpeg);
         let platform = Arc::new(PlatformCaptureBackend::new(
@@ -759,7 +773,8 @@ impl Coordinator {
             streams,
             stream_audio: HashMap::new(),
             recording: [None, None],
-            iso: IsoRecorderManager::default(),
+            iso: IsoRecorderManager::with_shutdown_signal(stop.clone()),
+            stop,
             iso_audio: BTreeMap::new(),
             audio_relay,
             iso_config: None,
@@ -901,7 +916,7 @@ impl Coordinator {
             }
             self.retired_sources.push(entry.worker);
         }
-        self.stop_outputs();
+        self.stop_outputs(GRACEFUL_DRAIN_TIMEOUT);
         self.context.production = production.clone();
         self.streams = StreamSinkManager::new(
             self.context.backend.clone(),
@@ -953,6 +968,7 @@ impl Coordinator {
             desired: record.clone(),
             pending: VecDeque::with_capacity(16),
             reported: None,
+            playback_reports: VecDeque::with_capacity(PLAYBACK_REPORT_HISTORY),
             reported_audio: None,
         }
     }
@@ -1049,7 +1065,8 @@ impl Coordinator {
                     index == 1,
                     None,
                 ) {
-                    Ok(sink) => {
+                    Ok(mut sink) => {
+                        sink.set_shutdown_signal(self.stop.clone());
                         self.recording[index] = Some(ActiveRecording { sink, route, audio });
                     }
                     Err(_) if index == 0 => {
@@ -1059,7 +1076,7 @@ impl Coordinator {
                 }
             }
         } else if !state.active && self.record_requested {
-            self.stop_recording();
+            self.stop_recording(GRACEFUL_DRAIN_TIMEOUT);
         }
         self.record_requested = state.active;
         for recording in self.recording.iter_mut().flatten() {
@@ -1124,7 +1141,7 @@ impl Coordinator {
                     });
             }
         } else if self.iso_requested {
-            self.stop_iso();
+            self.stop_iso(GRACEFUL_DRAIN_TIMEOUT);
         }
         self.iso_requested = state.active;
     }
@@ -1198,11 +1215,11 @@ impl Coordinator {
             .flatten()
             .any(|record| matches!(record.sink.check_if_due(), Ok(DiskAction::Stop(_))));
         if disk_full {
-            self.stop_recording();
+            self.stop_recording(GRACEFUL_DRAIN_TIMEOUT);
             self.report(CoreCommand::SetRecording { active: false });
         }
         if self.iso.check_disks() {
-            self.stop_iso();
+            self.stop_iso(GRACEFUL_DRAIN_TIMEOUT);
             self.report(CoreCommand::SetIsoRecorder { active: false });
         }
     }
@@ -1289,17 +1306,17 @@ impl Coordinator {
         }
     }
 
-    fn stop_recording(&mut self) {
+    fn stop_recording(&mut self, timeout: Duration) {
         for recording in self.recording.iter_mut().flatten() {
             recording.sink.begin_stop();
         }
         for mut recording in std::mem::take(&mut self.recording).into_iter().flatten() {
-            let _ = recording.sink.finalize_and_stop();
+            let _ = recording.sink.finish_with_timeout(timeout);
         }
     }
 
-    fn stop_iso(&mut self) {
-        let files_finalized = self.iso.stop();
+    fn stop_iso(&mut self, timeout: Duration) {
+        let files_finalized = self.iso.stop_with_timeout(timeout);
         self.iso_audio.clear();
         self.iso_config = None;
         let _ = self
@@ -1308,14 +1325,14 @@ impl Coordinator {
             .try_send(VideoEvent::IsoRecordingStopped { files_finalized });
     }
 
-    fn stop_outputs(&mut self) {
+    fn stop_outputs(&mut self, timeout: Duration) {
         for record in self.recording.iter_mut().flatten() {
             record.sink.begin_stop();
         }
         self.iso.begin_stop();
         self.streams.begin_stop();
-        self.stop_recording();
-        self.stop_iso();
+        self.stop_recording(timeout);
+        self.stop_iso(timeout);
         self.record_requested = false;
         self.iso_requested = false;
         self.external_requested = false;
@@ -1332,7 +1349,7 @@ impl Coordinator {
         if let Some((cancel, _)) = &self.device_job {
             cancel.store(true, Ordering::Relaxed);
         }
-        self.stop_outputs();
+        self.stop_outputs(SHUTDOWN_DRAIN_TIMEOUT);
         for (id, _) in std::mem::take(&mut self.sources) {
             if let Some(compositor) = &self.compositor {
                 compositor.clear_input(id);
@@ -1347,11 +1364,13 @@ impl Coordinator {
 
 fn sync_source(entry: &mut SourceEntry, record: &Arc<InputRecord>) {
     let previous = &entry.desired;
-    let is_feedback = entry.reported.as_ref().is_some_and(|p| {
-        p.position_ms == record.playback.position_ms && p.state == record.playback.state
-    });
+    let feedback = entry
+        .playback_reports
+        .iter()
+        .position(|report| *report == (record.playback.state, record.playback.position_ms));
     let mut controls = transport_changes(Some(&previous.playback), &record.playback);
-    if is_feedback {
+    if let Some(index) = feedback {
+        entry.playback_reports.drain(..=index);
         controls.retain(|control| {
             !matches!(
                 control,
@@ -1418,18 +1437,110 @@ fn report_source(
         return;
     }
     let transport = entry.desired.kind().is_time_based() && status.has_audio.is_some();
-    if (!transport
-        || !playback
-        || core
+    if transport && playback {
+        if core
             .try_send_core(CoreCommand::ReportInputPlayback {
                 id,
                 state: telemetry.state,
                 position_ms: telemetry.position_ms,
                 duration_ms: telemetry.duration_ms,
             })
-            .is_ok())
-        && (health || playback)
-    {
+            .is_err()
+        {
+            return;
+        }
+        if entry.playback_reports.len() == PLAYBACK_REPORT_HISTORY {
+            entry.playback_reports.pop_front();
+        }
+        entry
+            .playback_reports
+            .push_back((telemetry.state, telemetry.position_ms));
+    }
+    if health || playback {
         entry.reported = Some(telemetry.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug)]
+    struct Feedback;
+
+    impl CoreCommandSender for Feedback {
+        fn try_send_core(&self, _: CoreCommand) -> Result<(), VideoError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn lagged_playback_reports_do_not_restart_the_source() {
+        let mut core = openmix_core::StudioEngine::new(ProductionSettings::default());
+        let id = InputId::new();
+        core.apply(CoreCommand::AddInput {
+            id: Some(id),
+            title: "Clip".into(),
+            short_title: None,
+            category: openmix_core::InputCategory::default(),
+            source: InputSourceConfig::VideoFile {
+                path: "clip.mp4".into(),
+            },
+            insert_at: None,
+            auto_assign_bus: true,
+        })
+        .unwrap();
+        let snapshot = core.snapshot();
+        let mut record = snapshot.inputs[0].clone();
+        Arc::make_mut(&mut record).playback.position_ms = 500;
+        let mut entry = SourceEntry {
+            worker: SourceWorker {
+                cancel: Arc::default(),
+                tick: bounded(1).0,
+                controls: bounded(1).0,
+                frame: Arc::new(ArcSwapOption::empty()),
+                status: Arc::new(ArcSwap::from_pointee(WorkerStatus::default())),
+                thread: None,
+            },
+            desired: record.clone(),
+            pending: VecDeque::new(),
+            reported: None,
+            playback_reports: VecDeque::new(),
+            reported_audio: None,
+        };
+        let feedback: Arc<dyn CoreCommandSender> = Arc::new(Feedback);
+        for position_ms in [100, 200, 300] {
+            report_source(
+                Some(&feedback),
+                id,
+                &mut entry,
+                &WorkerStatus {
+                    stats: SourceTelemetry {
+                        state: InputState::Running,
+                        position_ms,
+                        ..SourceTelemetry::default()
+                    },
+                    has_audio: Some(true),
+                },
+            );
+        }
+        for position_ms in [100, 200] {
+            let playback = &mut Arc::make_mut(&mut record).playback;
+            playback.state = InputState::Running;
+            playback.position_ms = position_ms;
+            sync_source(&mut entry, &record);
+            assert!(entry.pending.is_empty());
+        }
+        assert_eq!(entry.playback_reports, [(InputState::Running, 300)]);
+        let playback = &mut Arc::make_mut(&mut record).playback;
+        playback.position_ms = 25;
+        sync_source(&mut entry, &record);
+        assert_eq!(
+            entry.pending.pop_front(),
+            Some(SourceControl::Seek {
+                position_ms: 25,
+                mode: SeekMode::Exact,
+            })
+        );
     }
 }

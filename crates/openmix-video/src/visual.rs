@@ -428,12 +428,11 @@ fn bind_svg(
             if let Some(attribute) = node.attributes().find(|attr| attr.name() == name) {
                 edits.push((attribute.range_value(), value));
             } else {
-                let mut insert = node.range().start + 1 + node.tag_name().name().len();
-                if let Some(prefix) = node.lookup_prefix(node.tag_name().namespace().unwrap_or(""))
-                    && template[insert + prefix.len()..].starts_with(':')
-                {
-                    insert += prefix.len() + 1;
-                }
+                let name_start = node.range().start + 1;
+                let name_len = template[name_start..]
+                    .find(|ch: char| ch.is_ascii_whitespace() || matches!(ch, '/' | '>'))
+                    .expect("parsed SVG element has a tag delimiter");
+                let insert = name_start + name_len;
                 edits.push((insert..insert, format!(" {name}=\"{value}\"")));
             }
         }
@@ -466,6 +465,23 @@ fn bind_svg(
     }
     output.push_str(remaining);
     Ok(output)
+}
+
+#[test]
+fn binds_missing_attributes_on_prefixed_svg_elements() {
+    let template = r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:svg="http://www.w3.org/2000/svg"><svg:rect data-openmix-fill="accent"/></svg>"#;
+    let mut fields = InputDynamicFields::default();
+    fields.color.insert("accent".into(), [1, 2, 3, 255]);
+    let bound = bind_svg(template, &fields, None).unwrap();
+    let document = roxmltree::Document::parse(&bound).unwrap();
+    let rect = document.root_element().first_element_child().unwrap();
+    assert_eq!(rect.tag_name().name(), "rect");
+    assert_eq!(
+        rect.tag_name().namespace(),
+        Some("http://www.w3.org/2000/svg")
+    );
+    assert_eq!(rect.attribute("fill"), Some("#010203"));
+    assert_eq!(rect.attribute("fill-opacity"), Some("1"));
 }
 
 impl VideoSource for TitleSource {

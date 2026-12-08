@@ -38,9 +38,14 @@ pub struct HwCapabilities {
     pub available_encoders: Vec<(EncoderPreference, VideoCodec)>,
 }
 
-use std::{sync::atomic::AtomicBool, time::Duration};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use crate::{FfmpegCliBackend, VideoError, VideoEvent};
+
+const VERIFICATION_TIMEOUT: Duration = Duration::from_millis(1500);
 
 #[derive(Debug, Clone)]
 pub struct HwAccelProbe {
@@ -182,8 +187,14 @@ impl HwAccelProbe {
         codec: VideoCodec,
         cancel: &AtomicBool,
     ) -> Option<&'static str> {
-        encoder_names(kind, codec).iter().copied().find(|name| {
-            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Some(&name) = self.backend.verified_encoders.lock().get(&(kind, codec)) {
+            return Some(name);
+        }
+        let name = encoder_names(kind, codec).iter().copied().find(|name| {
+            if cancel.load(Ordering::Relaxed) {
                 return false;
             }
             let mut cmd = self.backend.ffmpeg();
@@ -209,17 +220,21 @@ impl HwAccelProbe {
             if *name == "libsvtav1" {
                 cmd.args(["-preset", "12", "-svtav1-params", "lp=2"]);
             }
-            crate::ffmpeg::capture(
-                cmd.args(["-f", "null", "-"]),
-                Duration::from_millis(350),
-                cancel,
-            )
-            .is_some()
-        })
+            crate::ffmpeg::capture(cmd.args(["-f", "null", "-"]), VERIFICATION_TIMEOUT, cancel)
+                .is_some()
+        })?;
+        self.backend
+            .verified_encoders
+            .lock()
+            .insert((kind, codec), name);
+        Some(name)
     }
 
     fn verify_decoder(&self, kind: HwDecoderKind, cancel: &AtomicBool) -> bool {
         use std::process::Stdio;
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
         let mut encode = self.backend.ffmpeg();
         encode
             .args([
@@ -264,7 +279,7 @@ impl HwAccelProbe {
                 "null",
                 "-",
             ]),
-            Duration::from_millis(350),
+            VERIFICATION_TIMEOUT,
             cancel,
         )
         .is_some();

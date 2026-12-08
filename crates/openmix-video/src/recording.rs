@@ -27,6 +27,8 @@ pub const MIN_START_DISK_BYTES: u64 = 512 * 1024 * 1024;
 pub const WARN_DISK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const STOP_DISK_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_RECORDING_STEM_CHARS: usize = 120;
+pub(crate) const GRACEFUL_DRAIN_TIMEOUT: Duration = Duration::from_secs(4);
+pub(crate) const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_millis(740);
 
 pub trait DiskSpace: Send + Sync + std::fmt::Debug {
     fn available_bytes(&self, path: &Path) -> std::io::Result<u64>;
@@ -241,40 +243,31 @@ impl EncoderWorker {
         self.finish_async();
     }
 
-    pub(crate) fn finish(&mut self) -> Result<(), VideoError> {
+    fn finish_with_timeout(
+        &mut self,
+        timeout: Duration,
+        shutdown: Option<&AtomicBool>,
+    ) -> Result<(), VideoError> {
         self.finish_async();
         let Some(worker) = self.thread.take() else {
             return Ok(());
         };
-        let time_left = Duration::from_millis(740).saturating_sub(
-            self.closed_at
-                .lock()
-                .as_ref()
-                .map_or(Duration::ZERO, Instant::elapsed),
-        );
-        let (finished, wait) = bounded::<()>(1);
-        thread::scope(|scope| {
-            scope.spawn(|| {
-                if matches!(
-                    wait.recv_timeout(time_left),
-                    Err(crossbeam_channel::RecvTimeoutError::Timeout)
-                ) {
-                    self.cancel.store(true, Ordering::Relaxed);
-                    if let Some(child) = &mut *self.process.lock() {
-                        kill_child(child);
-                    }
-                }
-            });
-            let result = worker.join().unwrap_or(Err(VideoError::EngineDisconnected));
-            let _ = finished.try_send(());
-            result
-        })
+        let deadline = self.closed_at.lock().expect("encoder input closed") + timeout;
+        while !worker.is_finished() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || shutdown.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+                self.abort();
+                break;
+            }
+            thread::sleep(remaining.min(Duration::from_millis(4)));
+        }
+        worker.join().unwrap_or(Err(VideoError::EngineDisconnected))
     }
 }
 
 impl Drop for EncoderWorker {
     fn drop(&mut self) {
-        let _ = self.finish();
+        let _ = self.finish_with_timeout(SHUTDOWN_DRAIN_TIMEOUT, None);
     }
 }
 
@@ -417,7 +410,7 @@ impl EncodeJob {
             let expired = self
                 .closed_at
                 .lock()
-                .is_some_and(|time| time.elapsed() >= Duration::from_millis(690));
+                .is_some_and(|time| time.elapsed() >= GRACEFUL_DRAIN_TIMEOUT);
             let stalled = writer.is_finished() && self.closed_at.lock().is_none();
             let init_stall = began.elapsed() >= Duration::from_secs(5)
                 && self.encoded.load(Ordering::Relaxed) == 0;
@@ -693,7 +686,12 @@ fn accept_audio(listener: &TcpListener, cancel: &AtomicBool) -> Option<TcpStream
     listener.set_nonblocking(true).ok()?;
     while !cancel.load(Ordering::Relaxed) {
         match listener.accept() {
-            Ok((socket, _)) => return Some(socket),
+            Ok((socket, _)) => {
+                if socket.set_nonblocking(false).is_err() {
+                    return None;
+                }
+                return Some(socket);
+            }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(4));
             }
@@ -701,6 +699,69 @@ fn accept_audio(listener: &TcpListener, cancel: &AtomicBool) -> Option<TcpStream
         }
     }
     None
+}
+
+#[test]
+fn recording_audio_socket_waits_for_loopback_data() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (ready, accepted) = bounded(1);
+    thread::scope(|scope| {
+        let server = scope.spawn(|| {
+            let mut socket = accept_audio(&listener, &AtomicBool::new(false)).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            ready.send(()).unwrap();
+            let mut pcm = [0; 8];
+            socket.read_exact(&mut pcm).unwrap();
+            pcm
+        });
+        accepted.recv_timeout(Duration::from_secs(2)).unwrap();
+        thread::sleep(Duration::from_millis(40));
+        let data = [0.25_f32, -0.5].map(f32::to_le_bytes);
+        let transfer = client.write_all(data.as_flattened());
+        assert_eq!(server.join().unwrap(), *data.as_flattened());
+        transfer.unwrap();
+    });
+}
+
+#[test]
+fn graceful_recording_drain_outlasts_shutdown_budget() {
+    let drain = |timeout, shutdown, expect_cancel| {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let closed_at = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+        let mut encoder = EncoderWorker {
+            input: None,
+            audio: Vec::new(),
+            thread: Some(thread::spawn(move || {
+                if expect_cancel {
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while !worker_cancel.load(Ordering::Relaxed) && Instant::now() < deadline {
+                        thread::sleep(Duration::from_millis(4));
+                    }
+                } else {
+                    thread::sleep(Duration::from_millis(40));
+                }
+                if worker_cancel.load(Ordering::Relaxed) {
+                    return Err(VideoError::EngineDisconnected);
+                }
+                Ok(())
+            })),
+            cancel,
+            closed_at: Arc::new(Mutex::new(Some(closed_at))),
+            encoded: Arc::default(),
+            dropped: 0,
+            active: Arc::default(),
+            process: Arc::default(),
+        };
+        encoder.finish_with_timeout(timeout, shutdown)
+    };
+    assert!(drain(GRACEFUL_DRAIN_TIMEOUT, None, false).is_ok());
+    assert!(drain(SHUTDOWN_DRAIN_TIMEOUT, None, true).is_err());
+    let shutdown = AtomicBool::new(true);
+    assert!(drain(GRACEFUL_DRAIN_TIMEOUT, Some(&shutdown), true).is_err());
 }
 
 fn encoder_error(reason: &str) -> VideoError {
@@ -715,6 +776,7 @@ pub struct RecordingSink {
     pool_options: EncoderOptions,
     backend: FfmpegCliBackend,
     writer: EncoderWorker,
+    shutdown: Option<Arc<AtomicBool>>,
     path: PathBuf,
     guard: DiskGuard,
     dual: bool,
@@ -767,6 +829,7 @@ impl RecordingSink {
             pool_options,
             backend,
             writer,
+            shutdown: None,
             path,
             guard,
             dual,
@@ -854,9 +917,15 @@ impl RecordingSink {
         self.writer.finish_async();
     }
 
+    pub(crate) fn set_shutdown_signal(&mut self, shutdown: Arc<AtomicBool>) {
+        self.shutdown = Some(shutdown);
+    }
+
     pub fn abort(&mut self) {
         self.writer.abort();
-        let _ = self.writer.finish();
+        let _ = self
+            .writer
+            .finish_with_timeout(SHUTDOWN_DRAIN_TIMEOUT, None);
         self.stopped = true;
     }
 
@@ -875,7 +944,10 @@ impl RecordingSink {
             return Ok(());
         }
         let next = reserve_path(&self.config)?;
-        if let Err(error) = self.writer.finish() {
+        if let Err(error) = self
+            .writer
+            .finish_with_timeout(GRACEFUL_DRAIN_TIMEOUT, self.shutdown.as_deref())
+        {
             let _ = std::fs::remove_file(next);
             return Err(error);
         }
@@ -920,11 +992,20 @@ impl VideoSink for RecordingSink {
     }
 
     fn finalize_and_stop(&mut self) -> Result<(), VideoError> {
+        self.finish_with_timeout(GRACEFUL_DRAIN_TIMEOUT)
+    }
+}
+
+impl RecordingSink {
+    pub(crate) fn finish_with_timeout(&mut self, timeout: Duration) -> Result<(), VideoError> {
         if self.stopped {
             return Ok(());
         }
         self.stopped = true;
-        let result = self.writer.finish();
+        let shutdown = (timeout == GRACEFUL_DRAIN_TIMEOUT)
+            .then_some(self.shutdown.as_deref())
+            .flatten();
+        let result = self.writer.finish_with_timeout(timeout, shutdown);
         let bytes_written = self.bytes_written();
         let duration_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         if bytes_written == 0 {
@@ -1037,9 +1118,17 @@ fn sanitize_stem(raw: &str) -> String {
 #[derive(Debug, Default)]
 pub struct IsoRecorderManager {
     writers: BTreeMap<InputId, RecordingSink>,
+    shutdown: Option<Arc<AtomicBool>>,
 }
 
 impl IsoRecorderManager {
+    pub(crate) fn with_shutdown_signal(shutdown: Arc<AtomicBool>) -> Self {
+        Self {
+            shutdown: Some(shutdown),
+            ..Self::default()
+        }
+    }
+
     pub fn add(
         &mut self,
         id: InputId,
@@ -1090,7 +1179,7 @@ impl IsoRecorderManager {
         };
         let count = usize::from(config.include_master_audio_track)
             + usize::from(config.include_input_audio);
-        let writer = RecordingSink::open_with(
+        let mut writer = RecordingSink::open_with(
             config_record,
             production,
             backend,
@@ -1099,6 +1188,9 @@ impl IsoRecorderManager {
             false,
             Some(count),
         )?;
+        if let Some(shutdown) = &self.shutdown {
+            writer.set_shutdown_signal(shutdown.clone());
+        }
         self.writers.insert(id, writer);
         Ok(())
     }
@@ -1164,12 +1256,14 @@ impl IsoRecorderManager {
     }
 
     pub fn stop(&mut self) -> usize {
-        for sink in self.writers.values_mut() {
-            sink.begin_stop();
-        }
+        self.stop_with_timeout(GRACEFUL_DRAIN_TIMEOUT)
+    }
+
+    pub(crate) fn stop_with_timeout(&mut self, timeout: Duration) -> usize {
+        self.begin_stop();
         std::mem::take(&mut self.writers)
             .into_values()
-            .filter_map(|mut sink| sink.finalize_and_stop().ok())
+            .filter_map(|mut sink| sink.finish_with_timeout(timeout).ok())
             .count()
     }
 

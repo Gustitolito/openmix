@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     ffi::{OsStr, OsString},
     io::{BufRead, BufReader, Read},
     net::{Ipv4Addr, TcpListener},
@@ -18,11 +19,11 @@ use openmix_core::{
 use serde::Deserialize;
 
 use crate::{
-    AlphaMode, AudioBridgeFactory, AudioIngestStream, ClockTick, Colorimetry, FrameBufferPool,
-    FrameInfo, FramePacer, FrameQueue, HwDecoderKind, MediaQueue, PixelFormat, QueuePolicy,
-    Rational, RationalTimestamp, SourceCapabilities, SourceControl, SourceTelemetry,
-    StillImageSource, VideoError, VideoEvent, VideoFrame, VideoSource, frame_rates::FPS_30,
-    source::Transport,
+    AlphaMode, AudioBridgeFactory, AudioIngestStream, ClockTick, Colorimetry, EncoderPreference,
+    FrameBufferPool, FrameInfo, FramePacer, FrameQueue, HwDecoderKind, MediaQueue, PixelFormat,
+    QueuePolicy, Rational, RationalTimestamp, SourceCapabilities, SourceControl, SourceTelemetry,
+    StillImageSource, VideoCodec, VideoError, VideoEvent, VideoFrame, VideoSource,
+    frame_rates::FPS_30, source::Transport,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -31,10 +32,13 @@ pub struct FfmpegPaths {
     pub ffprobe: Option<PathBuf>,
 }
 
+type VerifiedEncoders = HashMap<(EncoderPreference, VideoCodec), &'static str>;
+
 #[derive(Debug, Clone)]
 pub struct FfmpegCliBackend {
     ffmpeg: PathBuf,
     ffprobe: PathBuf,
+    pub(crate) verified_encoders: Arc<parking_lot::Mutex<VerifiedEncoders>>,
 }
 
 impl FfmpegCliBackend {
@@ -43,6 +47,7 @@ impl FfmpegCliBackend {
         Self {
             ffmpeg: find_binary(paths.ffmpeg, "ffmpeg", "OPENMIX_FFMPEG_PATH"),
             ffprobe: find_binary(paths.ffprobe, "ffprobe", "OPENMIX_FFPROBE_PATH"),
+            verified_encoders: Arc::default(),
         }
     }
 
@@ -966,10 +971,16 @@ fn read_audio(
             return;
         }
         match listener.accept() {
-            Ok((socket, _)) => break socket,
+            Ok((socket, _)) => {
+                if socket.set_nonblocking(false).is_err() {
+                    return;
+                }
+                break socket;
+            }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(4));
             }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => return,
         }
     };
@@ -978,6 +989,7 @@ fn read_audio(
         let mut len = 0;
         while len < pcm.len() {
             match socket.read(&mut pcm[len..]) {
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
                 Ok(0) | Err(_) => break,
                 Ok(count) => len += count,
             }
@@ -998,6 +1010,61 @@ fn read_audio(
         if len < pcm.len() {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HwAccelProbe;
+    use std::{io::Write, net::TcpStream};
+
+    #[test]
+    fn backend_clones_reuse_verified_encoders() {
+        let Ok(backend) = FfmpegCliBackend::probe() else {
+            return;
+        };
+        let kind = EncoderPreference::Software;
+        let codec = VideoCodec::H264;
+        let cancel = AtomicBool::new(false);
+        let mut clone = backend.clone();
+        let selected = HwAccelProbe::new(backend)
+            .verify_encoder(kind, codec, &cancel)
+            .expect("FFmpeg software H.264 encoder");
+        clone.ffmpeg =
+            std::env::temp_dir().join(format!("openmix-unavailable-ffmpeg-{}", InputId::new()));
+        let probe = HwAccelProbe::new(clone);
+        assert_eq!(probe.verify_encoder(kind, codec, &cancel), Some(selected));
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(probe.verify_encoder(kind, codec, &cancel), None);
+    }
+
+    #[test]
+    fn pcm_reader_survives_delayed_loopback_writes() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let queue = MediaQueue::new(4, QueuePolicy::FileBackpressure);
+        let cancel = AtomicBool::new(false);
+        let first = [0.25_f32; 240];
+        let second = [-0.5_f32; 125];
+        let first_bytes = first.map(f32::to_le_bytes);
+        let second_bytes = second.map(f32::to_le_bytes);
+        sender.write_all(first_bytes.as_flattened()).unwrap();
+        thread::scope(|scope| {
+            let reader = scope.spawn(|| read_audio(&listener, &queue, &cancel, 1));
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while queue.is_empty() && !reader.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(4));
+            }
+            thread::sleep(Duration::from_millis(40));
+            let transfer = sender.write_all(second_bytes.as_flattened());
+            drop(sender);
+            reader.join().unwrap();
+            transfer.unwrap();
+            assert_eq!(queue.pop().as_deref(), Some(first.as_slice()));
+            assert_eq!(queue.pop().as_deref(), Some(second.as_slice()));
+            assert!(queue.is_empty());
+        });
     }
 }
 

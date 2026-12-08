@@ -308,8 +308,8 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Self {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("test-{}", InputId::new()));
-        std::fs::create_dir(&path).unwrap();
+        let path = std::env::temp_dir().join(format!("openmix-video-test-{}", InputId::new()));
+        std::fs::create_dir_all(&path).unwrap();
         Self(path)
     }
 
@@ -320,11 +320,21 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        for entry in std::fs::read_dir(&self.0).into_iter().flatten().flatten() {
-            let _ = std::fs::remove_file(entry.path());
-        }
-        let _ = std::fs::remove_dir(&self.0);
+        let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn fixture_uses_temp_dir_and_cleans_nested_files() {
+    let path = {
+        let fixture = Fixture::new();
+        let path = fixture.path().to_owned();
+        assert_eq!(path.parent(), Some(std::env::temp_dir().as_path()));
+        std::fs::create_dir(path.join("nested")).unwrap();
+        std::fs::write(path.join("nested").join("asset"), b"test").unwrap();
+        path
+    };
+    assert!(!path.exists());
 }
 
 fn png(value: u8) -> Vec<u8> {

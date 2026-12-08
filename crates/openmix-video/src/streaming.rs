@@ -26,12 +26,12 @@ const REDACTED: &str = "<REDACTED>";
 
 #[must_use]
 pub fn redact_media_url(raw: &str) -> String {
+    let (raw, fragment) = raw
+        .split_once('#')
+        .map_or((raw, false), |(address, _)| (address, true));
     let (address, query) = raw
         .split_once('?')
         .map_or((raw, None), |(address, query)| (address, Some(query)));
-    let (address, fragment) = address
-        .split_once('#')
-        .map_or((address, false), |(address, _)| (address, true));
     let mut output = if let Some((scheme, rest)) = address.split_once("://") {
         let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
         let authority = authority.rsplit_once('@').map_or_else(
@@ -89,10 +89,6 @@ pub fn redact_media_url(raw: &str) -> String {
                 output.push_str(key);
                 output.push('=');
                 output.push_str(REDACTED);
-            } else if let Some((value, _)) = field.split_once('#') {
-                output.push_str(value);
-                output.push('#');
-                output.push_str(REDACTED);
             } else {
                 output.push_str(field);
             }
@@ -103,6 +99,18 @@ pub fn redact_media_url(raw: &str) -> String {
         output.push_str(REDACTED);
     }
     output
+}
+
+#[test]
+fn url_redaction_covers_entire_fragment() {
+    assert_eq!(
+        redact_media_url("srt://host?latency=200&token=query-secret#fragment&raw-secret"),
+        "srt://host?latency=200&token=<REDACTED>#<REDACTED>"
+    );
+    assert_eq!(
+        redact_media_url("srt://host#private?field=fragment&raw-secret"),
+        "srt://host#<REDACTED>"
+    );
 }
 
 pub(crate) fn srt_url(
