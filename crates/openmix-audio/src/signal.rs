@@ -242,12 +242,13 @@ impl DenormalGuard {
 #[allow(unsafe_code)]
 impl Drop for DenormalGuard {
     fn drop(&mut self) {
-        // SAFETY: The saved value was read from this thread and remained valid.
         #[cfg(target_arch = "x86_64")]
+        // SAFETY: The saved MXCSR value came from this thread and its address is aligned.
         unsafe {
             std::arch::asm!("ldmxcsr [{ptr}]", ptr=in(reg) &raw const self.previous, options(nostack, preserves_flags));
         }
         #[cfg(target_arch = "aarch64")]
+        // SAFETY: The saved FPCR value came from this thread and remained valid.
         unsafe {
             std::arch::asm!("msr fpcr, {fp}", fp=in(reg) self.previous, options(nostack, preserves_flags));
         }

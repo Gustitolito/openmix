@@ -8,10 +8,10 @@ mod common;
 
 use common::{BLOCK, MASTER, RATE, Rig, close, headless, input_state, sine};
 use openmix_audio::{
-    AudioBusId, AudioChannelParams, AudioCommand, AudioDspRackParams, MatrixCell, MatrixMode,
-    MatrixPreset, PanLaw, SendMode,
+    AudioBusId, AudioChannelParams, AudioCommand, AudioDspRackParams, AudioTarget, MatrixCell,
+    MatrixMode, MatrixPreset, PanLaw, SendMode,
 };
-use openmix_core::{AudioBusRouting, AudioControlDelta, InputId};
+use openmix_core::{AudioBusRouting, AudioControlDelta, InputId, SoloMode};
 
 #[test]
 fn fader_quartic_and_subfaders() {
@@ -194,6 +194,145 @@ fn solo_pfl_afl_master_invariance() {
 }
 
 #[test]
+fn headphones_exclusion_preserves_master_and_aux_monitoring() {
+    let mut state = input_state();
+    state.buses = AudioBusRouting::MASTER | AudioBusRouting::BUS_A;
+    let mut rig = Rig::with_state(2, state);
+    let other = InputId::new();
+    let mut source = rig.ctl.attach_input_stream(other, RATE, 2).unwrap();
+    rig.cmd(AudioCommand::SetBusMasterRoute {
+        bus: AudioBusId::BusA,
+        routed: false,
+    });
+    let mut render = |rig: &mut Rig| {
+        assert_eq!(source.push_interleaved(&[0.125; BLOCK * 2]), BLOCK);
+        rig.block(&[0.5; BLOCK * 2]);
+    };
+    for _ in 0..4 {
+        render(&mut rig);
+    }
+    assert_eq!(rig.headphones, [rig.left, rig.right]);
+    rig.cmd(AudioCommand::SetChannelParams {
+        target: rig.input(),
+        params: AudioChannelParams {
+            mute_headphones: true,
+            ..AudioChannelParams::default()
+        },
+    });
+    render(&mut rig);
+    assert!((0.60..0.625).contains(&rig.headphones[0][0]));
+    for _ in 0..4 {
+        render(&mut rig);
+    }
+    assert_eq!([rig.left, rig.right], [[0.625; BLOCK]; 2]);
+    assert_eq!(rig.headphones, [[0.125; BLOCK]; 2]);
+
+    for (target, expected) in [(rig.input(), 0.0), (AudioTarget::Input(other), 0.125)] {
+        rig.cmd(AudioCommand::SoloAllOff);
+        rig.cmd(AudioCommand::SetSolo {
+            target,
+            solo: true,
+            pfl_override: Some(true),
+        });
+        for _ in 0..4 {
+            render(&mut rig);
+        }
+        assert_eq!(rig.headphones, [[expected; BLOCK]; 2]);
+    }
+    rig.cmd(AudioCommand::SoloAllOff);
+    rig.cmd(AudioCommand::SetHeadphonesMonitor {
+        monitor_bus: AudioBusId::BusA,
+        solo_mode: SoloMode::Pfl,
+        exclusive_solo: false,
+    });
+    for _ in 0..4 {
+        render(&mut rig);
+    }
+    assert_eq!(rig.headphones, [[0.5; BLOCK]; 2]);
+
+    rig.cmd(AudioCommand::SetBusRouting {
+        input_id: rig.id,
+        bus: AudioBusId::Master,
+        routed: false,
+    });
+    rig.cmd(AudioCommand::SetBusMasterRoute {
+        bus: AudioBusId::BusA,
+        routed: true,
+    });
+    rig.cmd(AudioCommand::SetHeadphonesMonitor {
+        monitor_bus: AudioBusId::Master,
+        solo_mode: SoloMode::Pfl,
+        exclusive_solo: false,
+    });
+    for _ in 0..4 {
+        render(&mut rig);
+    }
+    assert_eq!([rig.left, rig.right], [[0.625; BLOCK]; 2]);
+    assert_eq!(rig.headphones, [[0.125; BLOCK]; 2]);
+}
+
+#[test]
+fn clean_master_monitor_shares_master_gain_and_limiter_lookahead() {
+    let mut rig = Rig::new(2);
+    let other = InputId::new();
+    let mut source = rig.ctl.attach_input_stream(other, RATE, 2).unwrap();
+    rig.cmd(AudioCommand::SetChannelParams {
+        target: rig.input(),
+        params: AudioChannelParams {
+            mute_headphones: true,
+            ..AudioChannelParams::default()
+        },
+    });
+    rig.cmd(AudioCommand::SetFader {
+        target: MASTER,
+        value_0_100: 80.0,
+    });
+    rig.ctl
+        .apply_core_delta(AudioControlDelta::FadeToBlackGain { gain: 0.5 })
+        .unwrap();
+    let excluded =
+        std::array::from_fn::<_, { BLOCK * 2 }, _>(|i| if i % 2 == 0 { 8.0 } else { 0.0 });
+    let audible =
+        std::array::from_fn::<_, { BLOCK * 2 }, _>(|i| sine(i / 2, 1500.0, 0.25, f64::from(RATE)));
+    for _ in 0..20 {
+        assert_eq!(source.push_interleaved(&audible), BLOCK);
+        rig.block(&excluded);
+    }
+    let gain = 0.8_f32.powi(4) * 0.5;
+    for (i, frame) in audible.as_chunks::<2>().0.iter().enumerate() {
+        close(rig.right[i], frame[0] * gain, 3e-6);
+        close(rig.headphones[0][i], rig.right[i], 1e-7);
+    }
+
+    let mut rack = AudioDspRackParams::default();
+    rack.limiter.enabled = true;
+    rig.cmd(AudioCommand::SetDspChain {
+        target: MASTER,
+        rack,
+    });
+    for _ in 0..12 {
+        assert_eq!(source.push_interleaved(&audible), BLOCK);
+        rig.block(&excluded);
+    }
+    let peak = rig.right.iter().fold(0.0_f32, |p, v| p.max(v.abs()));
+    assert!(peak > 0.0 && peak < 0.25 * gain);
+    for i in 0..BLOCK {
+        close(rig.headphones[0][i], rig.right[i], 1e-7);
+        close(rig.headphones[1][i], rig.right[i], 1e-7);
+    }
+
+    rig.cmd(AudioCommand::SetMute {
+        target: MASTER,
+        muted: true,
+    });
+    for _ in 0..8 {
+        assert_eq!(source.push_interleaved(&audible), BLOCK);
+        rig.block(&excluded);
+    }
+    assert_eq!(rig.headphones, [[0.0; BLOCK]; 2]);
+}
+
+#[test]
 fn afv_cut_and_tbar_click_free() {
     let mut state = input_state();
     state.auto_mix = true;
@@ -326,6 +465,21 @@ fn matrix_16ch_and_itu775_downmix() {
     close(snap.buses[4].peak_r, 0.375, 1e-7);
     close(snap.buses[4].peak_l, 0.0, 1e-7);
     close(snap.buses[0].peak_r, 0.0, 1e-7);
+    rig.cmd(AudioCommand::SetChannelParams {
+        target: rig.input(),
+        params: AudioChannelParams {
+            mute_headphones: true,
+            ..AudioChannelParams::default()
+        },
+    });
+    pcm.fill(0.0);
+    pcm[0] = 0.5;
+    for _ in 0..4 {
+        rig.block(&pcm);
+    }
+    close(rig.left[0], 0.5, 1e-7);
+    assert_eq!(rig.headphones, [[0.0; BLOCK]; 2]);
+
     rig.cmd(AudioCommand::SetMatrixMode {
         input_id: rig.id,
         mode: MatrixMode::StandardStrip,

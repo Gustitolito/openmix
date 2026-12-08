@@ -1,5 +1,6 @@
 #![allow(unsafe_code)]
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+#![warn(clippy::undocumented_unsafe_blocks)]
 
 mod common;
 
@@ -7,7 +8,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use common::{BLOCK, MASTER, RATE, active_dsp, headless, input_state};
-use openmix_audio::{AudioBackend, AudioBusId, AudioCommand, AudioTarget};
+use openmix_audio::{AudioBackend, AudioBusId, AudioChannelParams, AudioCommand, AudioTarget};
 use openmix_core::{AudioControlDelta, InputId};
 
 thread_local! {
@@ -27,6 +28,7 @@ unsafe impl GlobalAlloc for Allocator {
                 c.set(Some((a + 1, d)));
             }
         });
+        // SAFETY: The caller supplies a valid layout, which is forwarded unchanged.
         unsafe { System.alloc(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
@@ -35,6 +37,7 @@ unsafe impl GlobalAlloc for Allocator {
                 c.set(Some((a, d + 1)));
             }
         });
+        // SAFETY: The caller supplies the pointer and layout for this system allocation.
         unsafe {
             System.dealloc(ptr, layout);
         }
@@ -74,6 +77,14 @@ fn rt_zero_alloc_process_block() {
         })
         .unwrap();
     }
+    ctl.dispatch(AudioCommand::SetChannelParams {
+        target: AudioTarget::Input(sources[0].input_id()),
+        params: AudioChannelParams {
+            mute_headphones: true,
+            ..AudioChannelParams::default()
+        },
+    })
+    .unwrap();
     let mut left = [0.0; BLOCK];
     let mut right = left;
     let pcm = [0.4; BLOCK * 2];

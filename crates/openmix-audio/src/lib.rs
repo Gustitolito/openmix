@@ -4,6 +4,7 @@
 //! Enable `cpal-backend` for portable hardware output or `wasapi-backend` on
 //! Windows for native rendering, endpoint taps, and desktop loopback capture.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
 // DSP conversions are between validated sample rates, bounded indices and amplitudes.
 #![allow(
     clippy::cast_precision_loss,

@@ -161,6 +161,7 @@ impl Com {
 
 impl Drop for Com {
     fn drop(&mut self) {
+        // SAFETY: This balances successful COM initialization on the same worker thread.
         unsafe {
             CoUninitialize();
         }
@@ -186,6 +187,7 @@ impl Event {
 
 impl Drop for Event {
     fn drop(&mut self) {
+        // SAFETY: This guard owns the valid event handle created by CreateEventW.
         let _ = unsafe { CloseHandle(self.0) };
     }
 }
@@ -205,6 +207,7 @@ impl ProAudio {
 
 impl Drop for ProAudio {
     fn drop(&mut self) {
+        // SAFETY: The handle belongs to this worker's active MMCSS registration.
         let _ = unsafe { AvRevertMmThreadCharacteristics(self.0) };
     }
 }
@@ -223,6 +226,7 @@ impl Started {
 
 impl Drop for Started {
     fn drop(&mut self) {
+        // SAFETY: This guard retains the initialized client after Start succeeds.
         let _ = unsafe { self.0.Stop() };
     }
 }
@@ -486,6 +490,7 @@ fn pump_render(
     while !stop.load(Ordering::Acquire) && !changed.load(Ordering::Acquire) {
         if !event.wait(50)? {
             // Querying padding on timeouts detects invalidation even without callbacks.
+            // SAFETY: The initialized client is still owned by this COM worker.
             let _ = unsafe { client.GetCurrentPadding()? };
             continue;
         }

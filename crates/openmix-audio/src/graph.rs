@@ -236,19 +236,29 @@ impl LevelsAndGain {
         y
     }
     fn post(&mut self, x: Stereo, alpha: f32, gain: f32) -> Stereo {
-        let gain = self.fader.follow(alpha) * gain;
+        let gain = self.fader_gain(alpha, gain);
+        self.post_pan(x, alpha, gain)
+    }
+    fn fader_gain(&mut self, alpha: f32, gain: f32) -> f32 {
+        self.fader.follow(alpha) * gain
+    }
+    fn post_pan(&mut self, x: Stereo, alpha: f32, gain: f32) -> Stereo {
         std::array::from_fn(|i| x[i] * gain * self.pan[i].follow(alpha))
     }
-    fn solo_tap(&mut self, pre: Stereo, post: Stereo, mode: SoloMode, t: Timing) -> Stereo {
+    fn solo_tap(
+        &mut self,
+        pre: Stereo,
+        post: Stereo,
+        monitor: f32,
+        mode: SoloMode,
+        t: Timing,
+    ) -> Stereo {
         self.pfl.ramp(
             flag(self.p.pfl.unwrap_or(mode == SoloMode::Pfl)),
             t.switch,
             true,
         );
-        scale(
-            mix(post, pre, self.pfl.step()),
-            self.solo.step() * self.headphones.step(),
-        )
+        scale(mix(post, pre, self.pfl.step()), self.solo.step() * monitor)
     }
 }
 
@@ -257,6 +267,14 @@ struct Route {
     on: Gain,
     gain: Gain,
     pre: Gain,
+}
+
+#[derive(Default)]
+struct InputMix {
+    buses: [Stereo; 9],
+    clean_buses: [Stereo; 8],
+    solo: Stereo,
+    headphones_excluded: [bool; 8],
 }
 
 #[derive(Debug)]
@@ -284,7 +302,7 @@ impl Matrix {
         self.rows |= 1 << src;
         self.masks[src] |= 1 << dst;
     }
-    fn tick(&mut self, x: &RawFrame, out: &mut [Stereo; 9], gain: f32) {
+    fn tick(&mut self, x: &RawFrame, out: &mut InputMix, gain: f32, monitor: f32) {
         let mut rows = self.rows;
         while rows != 0 {
             let src = rows.trailing_zeros() as usize;
@@ -295,7 +313,13 @@ impl Matrix {
                 dests &= dests - 1;
                 let cell = &mut self.cells[src][dst];
                 let weight = cell.step();
-                out[dst / 2][dst % 2] += x[src] * weight * gain;
+                let sample = x[src] * weight * gain;
+                let (bus, ch) = (dst / 2, dst % 2);
+                out.buses[bus][ch] += sample;
+                if bus < out.clean_buses.len() {
+                    out.clean_buses[bus][ch] += sample * monitor;
+                    out.headphones_excluded[bus] |= monitor != 1.0 && weight != 0.0;
+                }
                 if weight == 0.0 && cell.target == 0.0 {
                     self.masks[src] &= !(1 << dst);
                 }
@@ -418,14 +442,7 @@ impl InputStrip {
             (0, 0)
         }
     }
-    fn tick(
-        &mut self,
-        out: &mut [Stereo; 9],
-        solo: &mut Stereo,
-        mode: SoloMode,
-        t: Timing,
-        m: MeterTiming,
-    ) {
+    fn tick(&mut self, out: &mut InputMix, mode: SoloMode, t: Timing, m: MeterTiming) {
         let x = self
             .ingest
             .as_mut()
@@ -433,6 +450,8 @@ impl InputStrip {
         let detach = self.detach.step();
         let matrix = self.matrix.direct.step();
         let mute = self.controls.mute.step();
+        let monitor = self.controls.headphones.step();
+        out.headphones_excluded[0] |= monitor != 1.0;
         let afv = if self.params.timed && self.params.afv {
             self.afv.follow(t.alpha)
         } else {
@@ -443,6 +462,7 @@ impl InputStrip {
                 &x,
                 out,
                 matrix * mute * afv * detach * self.controls.enabled.value,
+                monitor,
             );
         }
         let mut raw = [0.0; 2];
@@ -465,14 +485,18 @@ impl InputStrip {
         let post = self.controls.post(pre, t.alpha, mute * afv);
         self.post.tick(post, comp + lim, m, false);
         let strip = detach * (1.0 - matrix);
-        let tap = self.controls.solo_tap(pre, post, mode, t);
-        sum(solo, tap, strip);
-        for (route, bus) in self.routes.iter_mut().zip(out) {
+        let tap = self.controls.solo_tap(pre, post, monitor, mode, t);
+        sum(&mut out.solo, tap, strip);
+        for (i, (route, bus)) in self.routes.iter_mut().zip(&mut out.buses).enumerate() {
             let on = route.on.step();
             let gain = route.gain.follow(t.alpha);
             let pre_wet = route.pre.step();
             if on != 0.0 {
-                sum(bus, mix(post, scale(pre, mute), pre_wet), on * gain * strip);
+                let send = mix(post, scale(pre, mute), pre_wet);
+                let gain = on * gain * strip;
+                sum(bus, send, gain);
+                sum(&mut out.clean_buses[i], send, gain * monitor);
+                out.headphones_excluded[i] |= monitor != 1.0;
             }
         }
     }
@@ -504,9 +528,11 @@ impl Bus {
     fn new(master: bool, t: Timing) -> Self {
         let mut p = StripParams::default();
         p.dsp.limiter.enabled = master;
+        let mut dsp = Rack::new(p.dsp, t);
+        dsp.limiter.enable_monitor();
         Self {
             controls: LevelsAndGain::new(p, t),
-            dsp: Rack::new(p.dsp, t),
+            dsp,
             route: Gain::new(flag(!master)),
             meter: Levels::default(),
             sinks: std::array::from_fn(|_| None),
@@ -522,21 +548,24 @@ impl Bus {
     fn tick(
         &mut self,
         x: Stereo,
-        master: bool,
+        clean_monitor: Option<Stereo>,
         ftb: f32,
         t: Timing,
         m: MeterTiming,
-    ) -> (Stereo, Stereo) {
+        master: bool,
+    ) -> (Stereo, Stereo, Option<Stereo>) {
         let x = self.controls.pre(x, t);
         let (pre, comp) = self.dsp.tick(x);
         let mute = self.controls.mute.step();
-        let post = self.controls.post(pre, t.alpha, mute * ftb);
-        let (post, lim) = self.dsp.limiter.tick(post);
+        let gain = self.controls.fader_gain(t.alpha, mute * ftb);
+        let post = self.controls.post_pan(pre, t.alpha, gain);
+        let clean_monitor = clean_monitor.map(|pcm| scale(pcm, gain));
+        let (post, lim, monitor) = self.dsp.limiter.tick_with_monitor(post, clean_monitor);
         self.meter.tick(post, comp + lim, m, master);
         for sink in self.sinks.iter_mut().flatten() {
             sink.push(post);
         }
-        (post, pre)
+        (post, pre, monitor)
     }
 }
 
@@ -771,38 +800,43 @@ impl AudioGraph {
     fn tick(&mut self, active: &[usize], retiring: &[usize]) -> (Stereo, Stereo) {
         let t = self.timing;
         let m = self.meter_timing;
-        let mut mix_bus = [[0.0; 2]; 9];
-        let mut solo = [0.0; 2];
+        let mut inputs = InputMix::default();
         for &index in active {
             if let Some(strip) = &mut self.slots[index] {
-                strip.tick(&mut mix_bus, &mut solo, self.solo_mode, t, m);
+                strip.tick(&mut inputs, self.solo_mode, t, m);
             }
         }
         for &index in retiring {
             if let Some(strip) = &mut self.retiring[index] {
-                strip.tick(&mut mix_bus, &mut solo, self.solo_mode, t, m);
+                strip.tick(&mut inputs, self.solo_mode, t, m);
             }
         }
-        let mut master = mix_bus[0];
+        let mut master = inputs.buses[0];
         for (i, bus) in self.buses.iter_mut().enumerate().skip(1) {
-            let (post, pre) = bus.tick(mix_bus[i], false, 1.0, t, m);
-            mix_bus[i] = post;
-            sum(&mut master, post, bus.route.step());
-            sum(
-                &mut solo,
-                bus.controls.solo_tap(pre, post, self.solo_mode, t),
-                1.0,
-            );
+            let clean = inputs.headphones_excluded[i].then_some(inputs.clean_buses[i]);
+            let (post, pre, monitor) = bus.tick(inputs.buses[i], clean, 1.0, t, m, false);
+            inputs.buses[i] = post;
+            let route = bus.route.step();
+            sum(&mut master, post, route);
+            // The selected auxiliary monitor uses its regular bus output. Only its
+            // contribution to the clean Master monitor is filtered here.
+            sum(&mut inputs.clean_buses[0], monitor.unwrap_or(post), route);
+            inputs.headphones_excluded[0] |= route != 0.0 && monitor.is_some();
+            let monitor = bus.controls.headphones.step();
+            let tap = bus.controls.solo_tap(pre, post, monitor, self.solo_mode, t);
+            sum(&mut inputs.solo, tap, 1.0);
         }
-        let (master, _) = self.buses[0].tick(master, true, self.ftb.follow(t.alpha), t, m);
-        mix_bus[0] = master;
+        let clean = inputs.headphones_excluded[0].then_some(inputs.clean_buses[0]);
+        let (master, _, monitor) =
+            self.buses[0].tick(master, clean, self.ftb.follow(t.alpha), t, m, true);
+        inputs.buses[0] = monitor.unwrap_or(master);
         self.loudness.tick(master);
         let mut normal = [0.0; 2];
-        for (gain, pcm) in self.monitor.iter_mut().zip(mix_bus) {
+        for (gain, pcm) in self.monitor.iter_mut().zip(inputs.buses) {
             sum(&mut normal, pcm, gain.step());
         }
-        let mut hp = mix(normal, solo, self.solo_mix.step());
-        sum(&mut hp, mix_bus[8], 1.0);
+        let mut hp = mix(normal, inputs.solo, self.solo_mix.step());
+        sum(&mut hp, inputs.buses[8], 1.0);
         let hp = self.headphones.pre(hp, t);
         let mute = self.headphones.mute.step();
         let hp = self.headphones.post(hp, t.alpha, mute);

@@ -541,6 +541,7 @@ impl PeakWindow {
 #[derive(Debug)]
 pub(crate) struct Limiter {
     delay: Box<[Stereo]>,
+    monitor_delay: Option<Box<[Option<Stereo>]>>,
     pos: usize,
     index: u64,
     window: PeakWindow,
@@ -562,6 +563,7 @@ impl Limiter {
         let max = frames(10.0, rate);
         Self {
             delay: vec![[0.0; 2]; (max + 1).next_power_of_two()].into_boxed_slice(),
+            monitor_delay: None,
             pos: 0,
             index: 0,
             window: PeakWindow::new(max + 32),
@@ -577,6 +579,9 @@ impl Limiter {
             lookahead: 0,
             true_peak: true,
         }
+    }
+    pub(crate) fn enable_monitor(&mut self) {
+        self.monitor_delay = Some(vec![None; self.delay.len()].into_boxed_slice());
     }
     fn set(&mut self, p: LimiterParams, t: Timing, initial: bool) {
         let lookahead = frames(p.lookahead_ms, t.rate);
@@ -600,10 +605,25 @@ impl Limiter {
         }
     }
     pub(crate) fn tick(&mut self, x: Stereo) -> (Stereo, f32) {
+        let (post, reduction, _) = self.tick_with_monitor(x, None);
+        (post, reduction)
+    }
+    pub(crate) fn tick_with_monitor(
+        &mut self,
+        x: Stereo,
+        monitor: Option<Stereo>,
+    ) -> (Stereo, f32, Option<Stereo>) {
         let mask = self.delay.len() - 1;
         let current = self.pos;
         self.delay[current] = x;
-        let delayed = self.delay[current.wrapping_sub(self.lookahead) & mask];
+        let tap = current.wrapping_sub(self.lookahead) & mask;
+        let delayed = self.delay[tap];
+        // The clean monitor uses the bus limiter's lookahead tap and gain.
+        // A missing frame selects the corresponding regular bus output.
+        let delayed_monitor = self.monitor_delay.as_mut().and_then(|delay| {
+            delay[current] = monitor;
+            delay[tap]
+        });
         self.pos = (current + 1) & mask;
         let wet = self.wet.step();
         if wet == 0.0 {
@@ -614,7 +634,7 @@ impl Limiter {
                 self.detector.reset();
                 self.warmed = 0;
             }
-            return (x, 0.0);
+            return (x, 0.0, monitor);
         }
         let detected = if self.true_peak {
             peak(self.detector.tick(x))
@@ -649,7 +669,18 @@ impl Limiter {
         };
         self.gain = smooth(self.gain, target, coefficient).min(ceiling / safety.max(1e-9));
         let y = scale(delayed, self.gain).map(|s| s.clamp(-ceiling, ceiling));
-        (mix(x, y, wet), 20.0 * self.gain.log10() * wet)
+        let monitored = if wet == 1.0 {
+            delayed_monitor.map(|pcm| scale(pcm, self.gain))
+        } else if monitor.is_some() || delayed_monitor.is_some() {
+            Some(mix(
+                monitor.unwrap_or(x),
+                delayed_monitor.map_or(y, |pcm| scale(pcm, self.gain)),
+                wet,
+            ))
+        } else {
+            None
+        };
+        (mix(x, y, wet), 20.0 * self.gain.log10() * wet, monitored)
     }
 }
 
