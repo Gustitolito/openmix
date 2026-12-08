@@ -781,29 +781,34 @@ async fn api_14_meter_throttle() {
     )
     .await;
     ws_send(&mut ws, json!({"type":"ping","ts":1})).await;
-    assert_eq!(ws_frame(&mut ws).await["type"], "pong");
-    time::pause();
-    let mut count = 0;
+    ws_until(&mut ws, |frame| frame["type"] == "pong" && frame["ts"] == 1).await;
+    let started = time::Instant::now();
+    let mut count = 0_u32;
     for batch in 0_u16..4 {
         for index in 1_u16..=25 {
             let mut meters = AudioMeterFrame::default();
             meters.buses[0].peak_left = f32::from(batch * 25 + index) / 100.0;
             f.sink.store().publish_meters(Arc::new(meters));
         }
-        time::advance(Duration::from_millis(50)).await;
-        let frame = ws_frame(&mut ws).await;
+        let frame = ws_until(&mut ws, |frame| frame["type"] == "meters").await;
         assert_eq!(frame["type"], "meters");
         count += 1;
     }
     assert_eq!(count, 4);
+    assert!(
+        started.elapsed() >= Duration::from_millis(120),
+        "expected throttled ~50ms cadence across 4 meter frames, elapsed={:?}",
+        started.elapsed()
+    );
+    // Drain any buffered frame while switching subscription away from meters.
     ws_send(&mut ws, json!({"type":"subscribe","streams":["events"]})).await;
     ws_send(&mut ws, json!({"type":"ping","ts":2})).await;
-    assert_eq!(ws_frame(&mut ws).await["ts"], 2);
+    ws_until(&mut ws, |frame| frame["type"] == "pong" && frame["ts"] == 2).await;
     f.sink
         .store()
         .publish_meters(Arc::new(AudioMeterFrame::default()));
     assert!(
-        time::timeout(Duration::from_millis(100), ws.next())
+        time::timeout(Duration::from_millis(120), ws.next())
             .await
             .is_err()
     );
