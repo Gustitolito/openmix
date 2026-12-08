@@ -1,0 +1,479 @@
+use std::{
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use openmix_api::{ApiDispatchError, BoxFuture, CommandSink, DispatchResult};
+use openmix_audio::AudioCommand;
+use openmix_core::{
+    AudioMeterFrame, CommandOutcome, CoreCommand, InputId, InputSourceConfig, MixId, StudioEngine,
+    StudioEvent, StudioPreset, StudioSnapshot, StudioStore, TestPatternKind, deserialize_preset,
+    serialize_preset,
+};
+use openmix_ui::{CaptureDeviceOption, UiNotice};
+use openmix_video::{
+    CoreCommandSender, VideoCommand, VideoEngine, VideoError, VideoEvent, VideoTelemetrySnapshot,
+};
+use parking_lot::Mutex;
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    AppConfig, AppError, AppUiBackend, audio::AudioBridge, preset_format, video::VideoBridge,
+};
+
+const MAX_PRESET_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Debug)]
+pub(crate) enum Request {
+    Core(Box<CoreCommand>, Option<oneshot::Sender<DispatchResult>>),
+    Audio(AudioCommand),
+    Video(Box<VideoCommand>),
+    Open(PathBuf),
+    Save(PathBuf, String),
+    DiscardRecovery(PathBuf),
+}
+
+#[derive(Debug)]
+pub(crate) struct Gateway {
+    pub(crate) store: StudioStore,
+    pub(crate) commands: mpsc::Sender<Request>,
+    events: broadcast::Sender<StudioEvent>,
+    preset_name: Mutex<Option<String>>,
+    ticks: watch::Sender<u64>,
+}
+
+impl Gateway {
+    pub(crate) fn new(
+        snapshot: StudioSnapshot,
+        name: Option<String>,
+    ) -> (Arc<Self>, mpsc::Receiver<Request>) {
+        let (commands, receiver) = mpsc::channel(256);
+        let (events, _) = broadcast::channel(256);
+        let (ticks, _) = watch::channel(0);
+        (
+            Arc::new(Self {
+                store: StudioStore::new(snapshot),
+                commands,
+                events,
+                preset_name: Mutex::new(name),
+                ticks,
+            }),
+            receiver,
+        )
+    }
+
+    pub(crate) fn send(&self, request: Request) -> Result<(), ApiDispatchError> {
+        self.commands
+            .try_send(request)
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => ApiDispatchError::QueueFull,
+                mpsc::error::TrySendError::Closed(_) => ApiDispatchError::Closed,
+            })
+    }
+}
+
+impl CommandSink for Gateway {
+    fn dispatch(&self, command: CoreCommand) -> BoxFuture<'_, DispatchResult> {
+        Box::pin(async move {
+            let (reply, result) = oneshot::channel();
+            self.send(Request::Core(Box::new(command), Some(reply)))?;
+            tokio::time::timeout(Duration::from_secs(2), result)
+                .await
+                .map_err(|_| ApiDispatchError::Timeout)?
+                .map_err(|_| ApiDispatchError::Closed)?
+        })
+    }
+
+    fn snapshot(&self) -> Arc<StudioSnapshot> {
+        self.store.load_snapshot()
+    }
+    fn meters(&self) -> Arc<AudioMeterFrame> {
+        self.store.load_meters()
+    }
+    fn subscribe_events(&self) -> broadcast::Receiver<StudioEvent> {
+        self.events.subscribe()
+    }
+    fn preset_name(&self) -> Option<String> {
+        self.preset_name.lock().clone()
+    }
+}
+
+impl CoreCommandSender for Gateway {
+    fn try_send_core(&self, command: CoreCommand) -> Result<(), VideoError> {
+        if let CoreCommand::Tick { dt_us } = command {
+            // Preserve elapsed time even if the control or render worker misses a frame.
+            self.ticks
+                .send_modify(|total| *total = total.saturating_add(dt_us));
+            return Ok(());
+        }
+        self.send(Request::Core(Box::new(command), None))
+            .map_err(|_| VideoError::EngineDisconnected)
+    }
+}
+
+pub(crate) struct Actor {
+    engine: StudioEngine,
+    audio: Arc<AudioBridge>,
+    video: VideoEngine,
+    gateway: Arc<Gateway>,
+    ui: Arc<AppUiBackend>,
+    render: watch::Sender<Option<(u64, Arc<VideoTelemetrySnapshot>)>>,
+}
+
+impl Actor {
+    pub(crate) fn new(
+        engine: StudioEngine,
+        audio: Arc<AudioBridge>,
+        gateway: Arc<Gateway>,
+        bridge: Arc<VideoBridge>,
+        ui: Arc<AppUiBackend>,
+        render: watch::Sender<Option<(u64, Arc<VideoTelemetrySnapshot>)>>,
+        config: &AppConfig,
+    ) -> Result<Self, VideoError> {
+        let video = VideoEngine::builder()
+            .with_audio_bridge(audio.clone())
+            .with_reference_clock(audio.clone())
+            .with_compositor_sink(bridge.clone())
+            .with_compositor_output_tap(bridge)
+            .with_core_sender(gateway.clone())
+            .build(gateway.snapshot(), config.outputs.clone())?;
+        Ok(Self {
+            engine,
+            audio,
+            video,
+            gateway,
+            ui,
+            render,
+        })
+    }
+
+    pub(crate) async fn run(
+        mut self,
+        mut commands: mpsc::Receiver<Request>,
+        stop: CancellationToken,
+    ) {
+        let mut ticks = self.gateway.ticks.subscribe();
+        let mut previous_us = 0;
+        loop {
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => break,
+                result = ticks.changed() => {
+                    if result.is_err() { break; }
+                    let now_us = *ticks.borrow_and_update();
+                    self.tick(now_us - previous_us, now_us);
+                    previous_us = now_us;
+                }
+                request = commands.recv() => {
+                    let Some(request) = request else { break; };
+                    self.request(request).await;
+                }
+            }
+        }
+        commands.close();
+        // Join the coordinator and all source/output workers before the audio bridge is released.
+        self.video.shutdown();
+        drop(self.audio);
+    }
+
+    fn tick(&mut self, dt_us: u64, media_us: u64) {
+        let outcome = self.engine.tick(Duration::from_micros(dt_us));
+        self.publish(&outcome);
+        self.gateway
+            .store
+            .publish_meters(Arc::new(self.audio.meters()));
+        self.render
+            .send_replace(Some((media_us, self.video.telemetry())));
+        self.ui.stats.store(self.video.telemetry());
+        for event in self.video.poll_events() {
+            if let VideoEvent::DevicesEnumerated {
+                capture_devices, ..
+            } = event
+            {
+                let devices = capture_devices
+                    .into_iter()
+                    .map(|device| CaptureDeviceOption {
+                        id: device.device_id,
+                        label: device.display_name,
+                        audio: false,
+                    })
+                    .collect();
+                self.ui.devices.store(Arc::new(devices));
+            } else {
+                tracing::debug!(?event, "Video engine event");
+            }
+        }
+    }
+
+    fn apply(&mut self, command: CoreCommand) -> DispatchResult {
+        let name = match &command {
+            CoreCommand::LoadPreset { preset } => Some(Some(preset.metadata.name.clone())),
+            CoreCommand::ResetStudio => Some(None),
+            _ => None,
+        };
+        let outcome = self.engine.apply(command)?;
+        if let Some(name) = name {
+            *self.gateway.preset_name.lock() = name;
+        }
+        self.publish(&outcome);
+        Ok(outcome)
+    }
+
+    fn publish(&self, outcome: &CommandOutcome) {
+        if let Err(error) = self.audio.apply(&outcome.audio_deltas) {
+            tracing::error!(%error, "Could not apply studio audio controls");
+        }
+        if self.gateway.snapshot().revision != outcome.revision {
+            let snapshot = Arc::new(self.engine.snapshot());
+            self.gateway.store.publish_snapshot(snapshot.clone());
+            let _ = self.video.notify_snapshot(snapshot);
+        }
+        for event in &outcome.events {
+            let _ = self.gateway.events.send(event.clone());
+        }
+        if !outcome.events.is_empty() {
+            self.ui.repaint();
+        }
+    }
+
+    async fn request(&mut self, request: Request) {
+        match request {
+            Request::Core(command, reply) => {
+                if reply.as_ref().is_some_and(oneshot::Sender::is_closed) {
+                    return;
+                }
+                let result = self.apply(*command);
+                if let Some(reply) = reply {
+                    let _ = reply.send(result);
+                } else if let Err(error) = result {
+                    tracing::debug!(%error, "Studio command rejected");
+                }
+            }
+            Request::Audio(command) => {
+                if let Err(error) = self.audio.dispatch(command) {
+                    self.ui.notice(UiNotice::FileIoError(error.to_string()));
+                }
+            }
+            Request::Video(command) => self.dispatch_video(*command),
+            Request::Open(path) => {
+                match tokio::task::spawn_blocking(move || load_preset(&path)).await {
+                    Ok(Ok(preset)) => {
+                        if let Err(error) = self.apply(CoreCommand::LoadPreset {
+                            preset: Box::new(preset),
+                        }) {
+                            self.ui.notice(UiNotice::FileIoError(error.to_string()));
+                        }
+                    }
+                    Ok(Err(error)) => self.ui.notice(UiNotice::FileIoError(error.to_string())),
+                    Err(error) => self.ui.notice(UiNotice::FileIoError(error.to_string())),
+                }
+            }
+            Request::Save(path, name) => {
+                let preset = StudioPreset::from_snapshot(self.engine.state(), &name, "");
+                let destination = path.clone();
+                match tokio::task::spawn_blocking(move || save_preset(&destination, &preset)).await
+                {
+                    Ok(Ok(())) => {
+                        *self.gateway.preset_name.lock() = Some(name);
+                        let _ = self.apply(CoreCommand::MarkPresetSaved);
+                        self.ui.notice(UiNotice::PresetSaved { path });
+                    }
+                    Ok(Err(error)) => self.ui.notice(UiNotice::FileIoError(error.to_string())),
+                    Err(error) => self.ui.notice(UiNotice::FileIoError(error.to_string())),
+                }
+            }
+            Request::DiscardRecovery(path) => {
+                if let Err(error) = tokio::fs::remove_file(path).await
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    self.ui.notice(UiNotice::FileIoError(error.to_string()));
+                }
+            }
+        }
+    }
+
+    fn dispatch_video(&self, command: VideoCommand) {
+        let mut config = (**self.ui.outputs.load()).clone();
+        match &command {
+            VideoCommand::UpdateOutputConfig { config: new } => config = new.clone(),
+            VideoCommand::UpdateStreamProfile { channel, profile } if (1..=3).contains(channel) => {
+                config.streams[usize::from(*channel - 1)] = profile.clone();
+                config.streams[usize::from(*channel - 1)].channel = *channel;
+            }
+            VideoCommand::UpdateRecordingConfig { config: new } => config.recording = new.clone(),
+            VideoCommand::UpdateIsoRecorderConfig { config: new } => {
+                config.iso_recorder = new.clone();
+            }
+            VideoCommand::UpdateExternalOutputConfig { config: new } => {
+                config.external = new.clone();
+            }
+            _ => {}
+        }
+        match self.video.dispatch(command) {
+            Ok(()) => self.ui.outputs.store(Arc::new(config)),
+            Err(error) => self.ui.notice(UiNotice::FileIoError(error.to_string())),
+        }
+    }
+}
+
+pub(crate) fn initial_state(
+    config: &AppConfig,
+    preset: Option<&StudioPreset>,
+) -> Result<(StudioEngine, Arc<AudioBridge>), AppError> {
+    let production = preset.map_or(&config.production, |p| &p.production);
+    production.validate()?;
+    let mut engine = StudioEngine::new(production.clone());
+    let audio = Arc::new(AudioBridge::start(
+        production.sample_rate_hz,
+        config.audio_null,
+    )?);
+    let mut apply = |command| -> Result<(), AppError> {
+        let outcome = engine.apply(command)?;
+        audio.apply(&outcome.audio_deltas)?;
+        Ok(())
+    };
+    if let Some(preset) = preset {
+        apply(CoreCommand::LoadPreset {
+            preset: Box::new(preset.clone()),
+        })?;
+    } else if !config.no_default_inputs {
+        let bars = InputId::new();
+        let motion = InputId::new();
+        for (id, title, pattern, animated) in [
+            (bars, "SMPTE Color Bars", TestPatternKind::SmpteBars, false),
+            (
+                motion,
+                "Moving Test Pattern",
+                TestPatternKind::MovingSweep,
+                true,
+            ),
+        ] {
+            apply(CoreCommand::AddInput {
+                id: Some(id),
+                title: title.into(),
+                short_title: None,
+                category: openmix_core::InputCategory::None,
+                source: InputSourceConfig::TestPattern { pattern, animated },
+                insert_at: None,
+                auto_assign_bus: true,
+            })?;
+        }
+        apply(CoreCommand::CutDirect {
+            mix: MixId::Main,
+            input: bars,
+        })?;
+        apply(CoreCommand::SetPreview {
+            mix: MixId::Main,
+            input: motion,
+        })?;
+        apply(CoreCommand::ReportInputAudioCapability {
+            id: motion,
+            has_audio: true,
+        })?;
+        // Keep the test clapper metering while the moving source is on Preview.
+        apply(CoreCommand::SetInputAutoMix {
+            id: motion,
+            enabled: false,
+        })?;
+        apply(CoreCommand::MarkPresetSaved)?;
+    }
+    Ok((engine, audio))
+}
+
+pub(crate) fn load_preset(path: &Path) -> Result<StudioPreset, AppError> {
+    let format = preset_format(path)?;
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(std::io::Error::other("Preset path must be a regular file").into());
+    }
+    let too_large = || std::io::Error::other("Preset file exceeds the 16 MiB size limit");
+    if meta.len() > MAX_PRESET_BYTES {
+        return Err(too_large().into());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_PRESET_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_PRESET_BYTES {
+        return Err(too_large().into());
+    }
+    Ok(deserialize_preset(std::str::from_utf8(&bytes)?, format)?)
+}
+
+fn save_preset(path: &Path, preset: &StudioPreset) -> Result<(), AppError> {
+    let format = preset_format(path)?;
+    if path.file_name().is_none() || path.is_dir() {
+        return Err(std::io::Error::other("Preset destination must name a file").into());
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !parent.is_dir() {
+        return Err(std::io::Error::other("Preset destination parent must be a directory").into());
+    }
+    let contents = serialize_preset(preset, format)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(contents.as_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_preset_checks_extension_before_accessing_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = load_preset(&dir.path().join("missing.txt")).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Presets require a .json or .toml extension"
+        );
+    }
+
+    #[test]
+    fn load_preset_rejects_directories_and_oversized_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().join("directory.json");
+        std::fs::create_dir(&directory).unwrap();
+        let error = load_preset(&directory).unwrap_err();
+        assert_eq!(error.to_string(), "Preset path must be a regular file");
+
+        let oversized = dir.path().join("oversized.toml");
+        std::fs::File::create(&oversized)
+            .unwrap()
+            .set_len(MAX_PRESET_BYTES + 1)
+            .unwrap();
+        let error = load_preset(&oversized).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Preset file exceeds the 16 MiB size limit"
+        );
+    }
+
+    #[test]
+    fn save_preset_rejects_directory_targets_and_missing_parents() {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().join("directory.json");
+        std::fs::create_dir(&directory).unwrap();
+        let engine = StudioEngine::new(openmix_core::ProductionSettings::default());
+        let preset = StudioPreset::from_snapshot(engine.state(), "Test", "");
+
+        let error = save_preset(&directory, &preset).unwrap_err();
+        assert_eq!(error.to_string(), "Preset destination must name a file");
+        assert!(directory.is_dir());
+
+        let missing_parent = dir.path().join("missing").join("preset.json");
+        let error = save_preset(&missing_parent, &preset).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Preset destination parent must be a directory"
+        );
+    }
+}

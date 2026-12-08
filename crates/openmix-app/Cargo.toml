@@ -4,15 +4,39 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+default-run = "openmix"
 
 [[bin]]
 name = "openmix"
 path = "src/main.rs"
 
 [dependencies]
+arc-swap = "1"
+clap = { version = "4", features = ["derive"] }
+egui = { git = "https://github.com/emilk/egui.git", rev = "919318047be52750242306255afcc20126c56cd9", default-features = false }
 openmix-api = { path = "../openmix-api" }
+openmix-audio = { path = "../openmix-audio" }
+openmix-compositor = { path = "../openmix-compositor" }
 openmix-core = { path = "../openmix-core" }
-openmix-ui = { path = "../openmix-ui" }
+openmix-ui = { path = "../openmix-ui", features = ["desktop"] }
+openmix-video = { path = "../openmix-video" }
+parking_lot = "0.12"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "fs"] }
+tokio-util = "0.7"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+wgpu = "31.0.1"
+
+[target.'cfg(windows)'.dependencies]
+openmix-audio = { path = "../openmix-audio", features = ["wasapi-backend"] }
+
+[dev-dependencies]
+futures-util = "0.3"
+serde_json = "1"
+tokio = { version = "1", features = ["net", "io-util"] }
+tokio-tungstenite = "0.29"
 
 [lints]
 workspace = true

@@ -1,0 +1,345 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, mpsc},
+};
+
+use arc_swap::ArcSwap;
+use openmix_api::{
+    ApiDispatchError, CommandSink,
+    shortcuts::{
+        InputTriggerKind, KeyInputEvent, KeyModifiers, ShortcutAction, ShortcutEngine,
+        TriggerSource,
+    },
+};
+use openmix_audio::AudioCommand;
+use openmix_compositor::SharedTextureHandle;
+use openmix_core::{AudioMeterFrame, CoreCommand, InputTarget, StudioEvent, StudioSnapshot};
+use openmix_ui::{
+    ActivatorEvent, CaptureDeviceOption, FileDialogRequest, FileDialogResult, RuleTrigger,
+    ShortcutEdit, ShortcutHandled, ShortcutRule, TelemetrySnapshot, UiBackend, UiDispatchError,
+    UiKeyEvent, UiNotice, desktop::spawn_file_dialog,
+};
+use openmix_video::{OutputSinkConfig, StreamStats, VideoCommand, VideoTelemetrySnapshot};
+use parking_lot::Mutex;
+use tokio::sync::broadcast;
+use uuid::Uuid;
+
+use crate::{
+    AppConfig,
+    control::{Gateway, Request},
+    video::VideoBridge,
+};
+
+type Dialog = mpsc::Receiver<FileDialogResult>;
+
+/// Desktop controls and read models backed by the same production actor as the API.
+#[derive(Debug)]
+pub struct AppUiBackend {
+    pub(crate) gateway: Arc<Gateway>,
+    pub(crate) video: Arc<VideoBridge>,
+    pub(crate) outputs: ArcSwap<OutputSinkConfig>,
+    pub(crate) stats: ArcSwap<VideoTelemetrySnapshot>,
+    pub(crate) devices: ArcSwap<Vec<CaptureDeviceOption>>,
+    shortcuts: ShortcutEngine,
+    shortcut_ids: Mutex<Vec<Uuid>>,
+    events: Mutex<broadcast::Receiver<StudioEvent>>,
+    notices: Mutex<Vec<UiNotice>>,
+    context: Mutex<Option<egui::Context>>,
+    dialogs: Mutex<Vec<Dialog>>,
+    recovery: Option<PathBuf>,
+}
+
+impl AppUiBackend {
+    pub(crate) fn new(
+        gateway: Arc<Gateway>,
+        video: Arc<VideoBridge>,
+        shortcuts: ShortcutEngine,
+        config: &AppConfig,
+    ) -> Self {
+        let events = Mutex::new(gateway.subscribe_events());
+        let recovery = config
+            .api
+            .preset_sandbox_dir
+            .as_ref()
+            .map(|dir| dir.join(".openmix-recovery.omx.json"));
+        let notices = recovery
+            .as_ref()
+            .filter(|path| path.is_file())
+            .map(|_| UiNotice::RecoveryAvailable {
+                timestamp: "previous session".into(),
+            })
+            .into_iter()
+            .collect();
+        Self {
+            gateway,
+            video,
+            shortcuts,
+            events,
+            recovery,
+            outputs: ArcSwap::from_pointee(config.outputs.clone()),
+            stats: ArcSwap::default(),
+            devices: ArcSwap::default(),
+            notices: Mutex::new(notices),
+            shortcut_ids: Mutex::default(),
+            context: Mutex::default(),
+            dialogs: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn notice(&self, notice: UiNotice) {
+        self.notices.lock().push(notice);
+        self.repaint();
+    }
+
+    pub(crate) fn repaint(&self) {
+        if let Some(ctx) = self.context.lock().clone() {
+            ctx.request_repaint();
+        }
+    }
+
+    fn send(&self, request: Request) -> Result<(), UiDispatchError> {
+        self.gateway.send(request).map_err(|error| match error {
+            ApiDispatchError::QueueFull => UiDispatchError::QueueFull,
+            _ => UiDispatchError::Disconnected,
+        })
+    }
+
+    fn recovery_path(&self) -> Result<PathBuf, UiNotice> {
+        self.recovery
+            .clone()
+            .ok_or_else(|| UiNotice::FileIoError("No recovery path configured".into()))
+    }
+}
+
+impl UiBackend for AppUiBackend {
+    fn snapshot(&self) -> Arc<StudioSnapshot> {
+        self.gateway.snapshot()
+    }
+    fn meters(&self) -> Arc<AudioMeterFrame> {
+        self.gateway.meters()
+    }
+    fn telemetry(&self) -> TelemetrySnapshot {
+        **self.video.telemetry.load()
+    }
+    fn surface_handles(&self) -> Arc<[SharedTextureHandle]> {
+        self.video.surfaces.load().as_ref().clone()
+    }
+
+    fn poll_events(&self) -> Vec<StudioEvent> {
+        let mut receiver = self.events.lock();
+        let mut events = Vec::new();
+        loop {
+            match receiver.try_recv() {
+                Ok(event) => events.push(event),
+                Err(broadcast::error::TryRecvError::Lagged(_)) => (),
+                Err(_) => return events,
+            }
+        }
+    }
+
+    fn poll_notices(&self) -> Vec<UiNotice> {
+        std::mem::take(&mut *self.notices.lock())
+    }
+
+    fn dispatch_core(&self, command: CoreCommand) -> Result<(), UiDispatchError> {
+        self.send(Request::Core(Box::new(command), None))
+    }
+
+    fn dispatch_audio(&self, command: AudioCommand) -> Result<(), UiDispatchError> {
+        self.send(Request::Audio(command))
+    }
+
+    fn dispatch_video(&self, command: VideoCommand) -> Result<(), UiDispatchError> {
+        self.send(Request::Video(Box::new(command)))
+    }
+
+    fn open_preset(&self, path: &Path) -> Result<(), UiNotice> {
+        self.send(Request::Open(path.to_owned()))
+            .map_err(UiNotice::DispatchFailed)
+    }
+
+    fn save_preset(&self, path: &Path, name: &str) -> Result<(), UiNotice> {
+        self.send(Request::Save(path.to_owned(), name.to_owned()))
+            .map_err(UiNotice::DispatchFailed)
+    }
+
+    fn restore_recovery(&self) -> Result<(), UiNotice> {
+        self.open_preset(&self.recovery_path()?)
+    }
+
+    fn discard_recovery(&self) -> Result<(), UiNotice> {
+        self.send(Request::DiscardRecovery(self.recovery_path()?))
+            .map_err(UiNotice::DispatchFailed)
+    }
+
+    fn forward_key_event(&self, event: UiKeyEvent) -> ShortcutHandled {
+        if self.shortcuts.handle_key(KeyInputEvent {
+            modifiers: modifiers(&event),
+            key: event.key,
+            global: false,
+        }) {
+            ShortcutHandled::Consumed
+        } else {
+            ShortcutHandled::Unhandled
+        }
+    }
+
+    fn request_file_dialog(&self, request: FileDialogRequest) {
+        if let Some(ctx) = self.context.lock().clone() {
+            self.dialogs.lock().push(spawn_file_dialog(request, ctx));
+        }
+    }
+
+    fn poll_file_dialog_results(&self) -> Vec<FileDialogResult> {
+        let mut completed = Vec::new();
+        self.dialogs
+            .lock()
+            .retain(|dialog| match dialog.try_recv() {
+                Ok(result) => {
+                    completed.push(result);
+                    false
+                }
+                Err(mpsc::TryRecvError::Empty) => true,
+                Err(mpsc::TryRecvError::Disconnected) => false,
+            });
+        completed
+    }
+
+    fn connect_repaint(&self, ctx: &egui::Context) {
+        *self.context.lock() = Some(ctx.clone());
+    }
+    fn output_config(&self) -> Option<OutputSinkConfig> {
+        Some((**self.outputs.load()).clone())
+    }
+    fn output_stats(&self, channel: u8) -> Option<StreamStats> {
+        self.stats
+            .load()
+            .streams
+            .get(usize::from(channel.checked_sub(1)?))
+            .cloned()
+    }
+    fn capture_devices(&self) -> Vec<CaptureDeviceOption> {
+        (**self.devices.load()).clone()
+    }
+
+    fn shortcut_rules(&self) -> Vec<ShortcutRule> {
+        let ids = self.shortcut_ids.lock();
+        self.shortcuts
+            .rules()
+            .into_iter()
+            .filter_map(|rule| {
+                let id = u64::try_from(ids.iter().position(|id| *id == rule.id)?).ok()?;
+                let input = match rule.action.target {
+                    Some(InputTarget::Id(id)) => Some(id),
+                    _ => None,
+                };
+                let trigger = match rule.trigger {
+                    TriggerSource::Keyboard {
+                        key,
+                        modifiers,
+                        global: false,
+                    } => RuleTrigger::Keyboard(UiKeyEvent {
+                        key,
+                        ctrl: modifiers.ctrl,
+                        alt: modifiers.alt,
+                        shift: modifiers.shift,
+                        meta: modifiers.meta,
+                    }),
+                    TriggerSource::InputEvent { kind, .. } => RuleTrigger::Activator(match kind {
+                        InputTriggerKind::OnTransitionIn => ActivatorEvent::OnTransitionIn,
+                        InputTriggerKind::OnTransitionOut => ActivatorEvent::OnTransitionOut,
+                        InputTriggerKind::OnCompletion => ActivatorEvent::OnCompletion,
+                        InputTriggerKind::OnOverlayIn => ActivatorEvent::OnOverlayIn,
+                        InputTriggerKind::OnOverlayOut => ActivatorEvent::OnOverlayOut,
+                        _ => return None,
+                    }),
+                    _ => return None,
+                };
+                Some(ShortcutRule {
+                    id: Some(id),
+                    enabled: rule.enabled,
+                    trigger,
+                    function: rule.action.function,
+                    input,
+                    value: rule.action.value,
+                    duration_ms: rule.action.duration_ms,
+                    delay_ms: rule.action.delay_ms,
+                    mix: rule.action.mix,
+                })
+            })
+            .collect()
+    }
+
+    fn apply_shortcut_edit(&self, edit: ShortcutEdit) -> Result<(), UiNotice> {
+        let mut ids = self.shortcut_ids.lock();
+        let lookup = |id: u64| {
+            usize::try_from(id)
+                .ok()
+                .and_then(|i| ids.get(i).copied())
+                .ok_or_else(|| UiNotice::FileIoError("Shortcut no longer exists".into()))
+        };
+        let rule = match edit {
+            ShortcutEdit::Remove(id) => {
+                let _ = self.shortcuts.remove(lookup(id)?);
+                return Ok(());
+            }
+            ShortcutEdit::Upsert(rule) => rule,
+        };
+        let id = rule
+            .id
+            .map(lookup)
+            .transpose()?
+            .unwrap_or_else(Uuid::new_v4);
+        let trigger = match rule.trigger {
+            RuleTrigger::Keyboard(event) => TriggerSource::Keyboard {
+                modifiers: modifiers(&event),
+                key: event.key,
+                global: false,
+            },
+            RuleTrigger::Activator(event) => TriggerSource::InputEvent {
+                input: rule
+                    .input
+                    .ok_or_else(|| UiNotice::FileIoError("Select a trigger input".into()))?,
+                kind: match event {
+                    ActivatorEvent::OnTransitionIn => InputTriggerKind::OnTransitionIn,
+                    ActivatorEvent::OnTransitionOut => InputTriggerKind::OnTransitionOut,
+                    ActivatorEvent::OnCompletion => InputTriggerKind::OnCompletion,
+                    ActivatorEvent::OnOverlayIn => InputTriggerKind::OnOverlayIn,
+                    ActivatorEvent::OnOverlayOut => InputTriggerKind::OnOverlayOut,
+                },
+            },
+        };
+        self.shortcuts
+            .upsert(openmix_api::shortcuts::ShortcutRule {
+                id,
+                title: rule.function.clone(),
+                enabled: rule.enabled,
+                trigger,
+                action: ShortcutAction {
+                    function: rule.function,
+                    target: rule.input.map(InputTarget::Id),
+                    value: rule.value,
+                    duration_ms: rule.duration_ms,
+                    delay_ms: rule.delay_ms,
+                    mix: rule.mix,
+                    selected_name: None,
+                    selected_index: None,
+                    channel: None,
+                },
+            })
+            .map_err(|error| UiNotice::FileIoError(error.to_string()))?;
+        if rule.id.is_none() {
+            ids.push(id);
+        }
+        Ok(())
+    }
+}
+
+fn modifiers(event: &UiKeyEvent) -> KeyModifiers {
+    KeyModifiers {
+        ctrl: event.ctrl,
+        alt: event.alt,
+        shift: event.shift,
+        meta: event.meta,
+    }
+}
