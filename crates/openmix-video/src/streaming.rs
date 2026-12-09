@@ -19,7 +19,9 @@ use crate::{
     OutputRouter, PacketQueue, Rational, RationalTimestamp, StreamEgressProtocol,
     StreamOutputProfile, StreamStats, VideoError, VideoEvent,
     ffmpeg::kill_child,
-    recording::{EncodeTarget, EncoderOptions, EncoderWorker, TransportReader},
+    recording::{
+        ENCODER_VIDEO_QUEUE_CAPACITY, EncodeTarget, EncoderOptions, EncoderWorker, TransportReader,
+    },
 };
 
 const REDACTED: &str = "<REDACTED>";
@@ -705,7 +707,7 @@ impl StreamSinkManager {
             self.backend.clone(),
             options,
             EncodeTarget::Transport(Arc::new(publisher)),
-            30,
+            ENCODER_VIDEO_QUEUE_CAPACITY,
         )
     }
 

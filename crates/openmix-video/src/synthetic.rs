@@ -23,8 +23,10 @@ pub struct SyntheticSource {
     generator: Generator,
     animated: bool,
     cached: Option<Arc<VideoFrame>>,
+    sweep_base: Option<Vec<u8>>,
     audio: Option<Box<dyn AudioIngestStream>>,
     audio_scratch: Vec<f32>,
+    last_audio_tick: Option<u64>,
     decoded: u64,
     presented: u64,
     format: PixelFormat,
@@ -49,8 +51,10 @@ impl SyntheticSource {
             generator,
             animated: false,
             cached: None,
+            sweep_base: None,
             audio: None,
             audio_scratch: Vec::new(),
+            last_audio_tick: None,
             decoded: 0,
             presented: 0,
             format: PixelFormat::Rgba8,
@@ -88,6 +92,7 @@ impl SyntheticSource {
     #[must_use]
     pub fn with_audio(mut self, audio: Box<dyn AudioIngestStream>) -> Self {
         self.audio = Some(audio);
+        self.last_audio_tick = None;
         self
     }
 
@@ -95,13 +100,14 @@ impl SyntheticSource {
     pub fn with_format(mut self, format: PixelFormat) -> Self {
         if self.format != format {
             self.cached = None;
+            self.sweep_base = None;
         }
         self.format = format;
         self
     }
 
     #[allow(clippy::too_many_lines)]
-    fn render(&self, tick: ClockTick) -> Result<Arc<VideoFrame>, VideoError> {
+    fn render(&mut self, tick: ClockTick) -> Result<Arc<VideoFrame>, VideoError> {
         let (width, height) = (self.production.width, self.production.height);
         let packed = matches!(self.format, PixelFormat::Rgba8 | PixelFormat::Bgra8);
         let alpha = if matches!(self.generator, Generator::Color([_, _, _, a]) if a < 255) {
@@ -126,7 +132,8 @@ impl SyntheticSource {
         };
         let index = if self.animated { tick.tick_index } else { 0 };
         let flash = self.animated && clapper_tick(index, self.production.frame_rate);
-        let pixel = |x, y| match self.generator {
+        let generator = self.generator;
+        let pixel = |x, y| match generator {
             Generator::Color(rgba) => premultiply(rgba),
             Generator::Pattern(pattern) => {
                 pattern_pixel(pattern, x, y, width, height, index, flash)
@@ -136,12 +143,17 @@ impl SyntheticSource {
             match self.format {
                 PixelFormat::Rgba8 | PixelFormat::Bgra8 => {
                     let stride = planes.plane_layout(0).expect("RGBA plane").stride_bytes;
-                    for (y, row) in planes
-                        .plane_bytes_mut(0)
-                        .expect("RGBA plane")
-                        .chunks_exact_mut(stride)
-                        .enumerate()
-                    {
+                    let plane = planes.plane_bytes_mut(0).expect("RGBA plane");
+                    let bgra = self.format == PixelFormat::Bgra8;
+                    if generator == Generator::Pattern(TestPatternKind::MovingSweep) {
+                        let base = self.sweep_base.get_or_insert_with(|| {
+                            moving_sweep_base(plane.len(), stride, width, bgra)
+                        });
+                        plane.copy_from_slice(base);
+                        draw_moving_sweep(plane, stride, width, index, flash);
+                        return Ok(());
+                    }
+                    for (y, row) in plane.chunks_exact_mut(stride).enumerate() {
                         for (x, dst) in row[..width as usize * 4]
                             .as_chunks_mut::<4>()
                             .0
@@ -149,7 +161,7 @@ impl SyntheticSource {
                             .enumerate()
                         {
                             let mut rgba = pixel(u32_index(x), u32_index(y));
-                            if self.format == PixelFormat::Bgra8 {
+                            if bgra {
                                 rgba.swap(0, 2);
                             }
                             dst.copy_from_slice(&rgba);
@@ -244,22 +256,33 @@ impl VideoSource for SyntheticSource {
     }
 
     fn poll_frame(&mut self, tick: ClockTick) -> Option<Arc<VideoFrame>> {
+        if self.animated
+            && let (Some(audio), Generator::Pattern(pattern)) = (&mut self.audio, self.generator)
+            && self
+                .last_audio_tick
+                .is_none_or(|last| last < tick.tick_index)
+        {
+            const MAX_AUDIO_CATCH_UP_TICKS: u64 = 16;
+            let first = self
+                .last_audio_tick
+                .map_or(tick.tick_index, |last| last + 1)
+                .max(tick.tick_index.saturating_sub(MAX_AUDIO_CATCH_UP_TICKS - 1));
+            for index in first..=tick.tick_index {
+                synthetic_audio(
+                    pattern,
+                    index,
+                    self.production.frame_rate,
+                    &mut self.audio_scratch,
+                );
+                let _ = audio.push_interleaved(&self.audio_scratch);
+            }
+            self.last_audio_tick = Some(tick.tick_index);
+        }
         if (self.animated || self.cached.is_none())
             && let Ok(frame) = self.render(tick)
         {
             self.cached = Some(frame);
             self.decoded += 1;
-        }
-        if self.animated
-            && let (Some(audio), Generator::Pattern(pattern)) = (&mut self.audio, self.generator)
-        {
-            synthetic_audio(
-                pattern,
-                tick.tick_index,
-                self.production.frame_rate,
-                &mut self.audio_scratch,
-            );
-            let _ = audio.push_interleaved(&self.audio_scratch);
         }
         self.presented += u64::from(self.cached.is_some());
         self.cached.clone()
@@ -308,6 +331,70 @@ fn bar(x: u32, width: u32, count: u32) -> usize {
     usize::try_from(u64::from(x) * u64::from(count) / u64::from(width)).unwrap_or(0)
 }
 
+fn sweep_gradient(position: u32, extent: u32) -> u8 {
+    u8::try_from(u64::from(position) * 180 / u64::from(extent)).unwrap_or(180)
+}
+
+fn sweep_position(tick: u64, width: u32, y: u32) -> u32 {
+    let width = u64::from(width);
+    u32::try_from((tick % width * 8 + u64::from(y / 2)) % width).unwrap_or_default()
+}
+
+fn stamp_pixel(tick: u64, x: u32) -> [u8; 4] {
+    if tick & (1 << (31 - x / 8)) == 0 {
+        BLACK
+    } else {
+        WHITE
+    }
+}
+
+fn moving_sweep_base(len: usize, stride: usize, width: u32, bgra: bool) -> Vec<u8> {
+    let mut base = vec![0; len];
+    let mut first_row = vec![0; stride];
+    for (x, pixel) in (0..width).zip(first_row.as_chunks_mut::<4>().0) {
+        let red = sweep_gradient(x, width);
+        *pixel = if bgra {
+            [70, 0, red, 255]
+        } else {
+            [red, 0, 70, 255]
+        };
+    }
+    let height = u32_index(len / stride);
+    for (y, row) in (0..height).zip(base.chunks_exact_mut(stride)) {
+        row.copy_from_slice(&first_row);
+        let green = sweep_gradient(y, height);
+        for channel in row[1..width as usize * 4].iter_mut().step_by(4) {
+            *channel = green;
+        }
+    }
+    base
+}
+
+fn draw_moving_sweep(plane: &mut [u8], stride: usize, width: u32, tick: u64, flash: bool) {
+    let height = u32_index(plane.len() / stride);
+    for (y, row) in (0..height).zip(plane.chunks_exact_mut(stride)) {
+        let pixels = row[..width as usize * 4].as_chunks_mut::<4>().0;
+        let sweep = sweep_position(tick, width, y);
+        let start = sweep.saturating_sub(7) as usize;
+        let end = sweep.saturating_add(8).min(width) as usize;
+        pixels[start..end].fill(WHITE);
+        if flash {
+            if y < 2 || y >= height.saturating_sub(2) {
+                pixels.fill(WHITE);
+            } else {
+                pixels[..width.min(2) as usize].fill(WHITE);
+                pixels[width.saturating_sub(2) as usize..].fill(WHITE);
+            }
+        }
+        // The stamp takes precedence wherever it overlaps the bar or border.
+        if y < 8 {
+            for (bit, group) in pixels[..width.min(256) as usize].chunks_mut(8).enumerate() {
+                group.fill(stamp_pixel(tick, u32_index(bit * 8)));
+            }
+        }
+    }
+}
+
 fn pattern_pixel(
     pattern: TestPatternKind,
     x: u32,
@@ -344,27 +431,15 @@ fn pattern_pixel(
             }
         }
         TestPatternKind::Grid => grid(x, y, w, h),
-        TestPatternKind::MovingSweep if y < 8 && x < 256 => {
-            if tick & (1 << (31 - x / 8)) == 0 {
-                BLACK
-            } else {
-                WHITE
-            }
-        }
+        TestPatternKind::MovingSweep if y < 8 && x < 256 => stamp_pixel(tick, x),
         TestPatternKind::MovingSweep => {
-            let sweep = (tick % u64::from(w) * 8 + u64::from(y / 2)) % u64::from(w);
-            if x.abs_diff(u32::try_from(sweep).unwrap_or_default()) < 8
+            if x.abs_diff(sweep_position(tick, w, y)) < 8
                 || (flash
                     && (x < 2 || y < 2 || x >= w.saturating_sub(2) || y >= h.saturating_sub(2)))
             {
                 WHITE
             } else {
-                [
-                    u8::try_from(u64::from(x) * 180 / u64::from(w)).unwrap_or(180),
-                    u8::try_from(u64::from(y) * 180 / u64::from(h)).unwrap_or(180),
-                    70,
-                    255,
-                ]
+                [sweep_gradient(x, w), sweep_gradient(y, h), 70, 255]
             }
         }
     }
@@ -468,3 +543,100 @@ pub fn frame_stamp(frame: &VideoFrame) -> Option<u32> {
 }
 
 pub(crate) const ZERO_PTS: RationalTimestamp = RationalTimestamp::from_micros(0);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AudioBridgeFactory, iso_audio::IsoAudioBridge};
+
+    fn tick(tick_index: u64) -> ClockTick {
+        ClockTick {
+            tick_index,
+            pts: ZERO_PTS,
+            dt_us: 0,
+            missed_ticks: 0,
+        }
+    }
+
+    #[test]
+    fn packed_moving_sweep_matches_pattern_pixel_and_stamp() {
+        let rate = FrameRate::new(60, 1);
+        let pattern = TestPatternKind::MovingSweep;
+        for (width, height) in [(1920, 1080), (259, 13), (3, 1)] {
+            let production = ProductionSettings {
+                width,
+                height,
+                frame_rate: rate,
+                ..ProductionSettings::default()
+            };
+            let mut source = SyntheticSource::pattern(
+                InputId::new(),
+                production,
+                Arc::new(FrameBufferPool::default()),
+                pattern,
+                true,
+            );
+            for format in [PixelFormat::Rgba8, PixelFormat::Bgra8] {
+                source = source.with_format(format);
+                for (index, flash) in [(0xa589_f125, false), (0xa589_f148, true)] {
+                    assert_eq!(clapper_tick(index, rate), flash);
+                    let frame = source.poll_frame(tick(index)).unwrap();
+                    let planes = frame.cpu_planes().unwrap();
+                    let stride = planes.plane_layout(0).unwrap().stride_bytes;
+                    let rows = planes.plane_bytes(0).unwrap().chunks_exact(stride);
+                    for (y, row) in (0..height).zip(rows) {
+                        let pixels = row.as_chunks::<4>().0;
+                        for (x, actual) in (0..width).zip(pixels) {
+                            let mut expected =
+                                pattern_pixel(pattern, x, y, width, height, index, flash);
+                            if format == PixelFormat::Bgra8 {
+                                expected.swap(0, 2);
+                            }
+                            assert_eq!(
+                                *actual, expected,
+                                "pixel ({x}, {y}), {format:?}, tick {index}"
+                            );
+                        }
+                    }
+                    let stamp =
+                        (width >= 256 && height >= 8).then(|| u32::try_from(index).unwrap());
+                    assert_eq!(frame_stamp(&frame), stamp);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn synthetic_audio_recovers_elapsed_ticks_in_order_with_a_bounded_burst() {
+        let bridge = IsoAudioBridge {
+            upstream: None,
+            relay: Arc::default(),
+        };
+        let id = InputId::new();
+        let rate = FrameRate::new(60, 1);
+        let production = ProductionSettings {
+            width: 8,
+            height: 8,
+            frame_rate: rate,
+            ..ProductionSettings::default()
+        };
+        let pattern = TestPatternKind::MovingSweep;
+        let mut source = SyntheticSource::pattern(id, production, Arc::default(), pattern, true)
+            .with_audio(bridge.attach_input_ingest(id, 48_000, 2).unwrap());
+
+        for (index, expected_ticks) in [(58, 58..=58), (62, 59..=62), (120, 105..=120)] {
+            source.poll_frame(tick(index)).unwrap();
+            source.poll_frame(tick(index)).unwrap();
+            let mut block = Vec::new();
+            let mut expected = Vec::new();
+            for generated in expected_ticks {
+                synthetic_audio(pattern, generated, rate, &mut block);
+                expected.extend_from_slice(&block);
+            }
+            let mut actual = vec![-1.0; expected.len() + 2];
+            bridge.relay.read(id, &mut actual);
+            assert_eq!(&actual[..expected.len()], expected);
+            assert_eq!(&actual[expected.len()..], [-1.0; 2]);
+        }
+    }
+}

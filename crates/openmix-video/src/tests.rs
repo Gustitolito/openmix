@@ -887,7 +887,7 @@ pub(crate) fn record_config(dir: &Fixture, container: RecordingContainer) -> Rec
     }
 }
 
-fn mock_disk() -> Arc<MockDisk> {
+pub(crate) fn mock_disk() -> Arc<dyn DiskSpace> {
     Arc::new(MockDisk(AtomicU64::new(3 * 1024 * 1024 * 1024)))
 }
 
@@ -1178,12 +1178,13 @@ fn vid_17_srt_loopback_or_transport_fallback() {
     .with_audio_bridge(Some(Arc::new(bridge)));
     let mut generator = synthetic(TestPatternKind::MovingSweep, true, FPS_30);
     let mut samples = Vec::new();
-    let mut i = 0;
+    let mut i = 0_u64;
     let start = Instant::now();
     let mut heard_audio = false;
     loop {
         let elapsed = start.elapsed();
-        let deadline = Duration::from_nanos(i * 1_000_000_000 / 30);
+        // Queue a 41-frame startup burst before pacing the remaining frames.
+        let deadline = Duration::from_nanos(i.saturating_sub(40) * 1_000_000_000 / 30);
         if elapsed < deadline {
             thread::sleep(deadline.saturating_sub(elapsed));
         }
@@ -1209,6 +1210,7 @@ fn vid_17_srt_loopback_or_transport_fallback() {
             manager.stats()[0]
         );
     }
+    assert_eq!(manager.stats()[0].frames_dropped_encode, 0);
     network.shutdown();
 }
 

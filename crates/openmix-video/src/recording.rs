@@ -27,6 +27,8 @@ pub const MIN_START_DISK_BYTES: u64 = 512 * 1024 * 1024;
 pub const WARN_DISK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const STOP_DISK_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_RECORDING_STEM_CHARS: usize = 120;
+// Accommodate a 120-step CFR burst with room for encoder startup backlog.
+pub(crate) const ENCODER_VIDEO_QUEUE_CAPACITY: usize = 180;
 pub(crate) const GRACEFUL_DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_millis(740);
 
@@ -854,6 +856,7 @@ pub struct RecordingSink {
     writer: EncoderWorker,
     shutdown: Option<Arc<AtomicBool>>,
     path: PathBuf,
+    file_size: Mutex<(Instant, u64)>,
     guard: DiskGuard,
     dual: bool,
     sample_offsets: Vec<u64>,
@@ -907,6 +910,7 @@ impl RecordingSink {
             writer,
             shutdown: None,
             path,
+            file_size: Mutex::new((now, 0)),
             guard,
             dual,
             started: now,
@@ -929,6 +933,14 @@ impl RecordingSink {
 
     #[must_use]
     pub fn bytes_written(&self) -> u64 {
+        let mut file_size = self.file_size.lock();
+        if file_size.0.elapsed() >= Duration::from_secs(1) {
+            *file_size = (Instant::now(), self.read_file_size());
+        }
+        file_size.1
+    }
+
+    fn read_file_size(&self) -> u64 {
         std::fs::metadata(&self.path).map_or(0, |m| m.len())
     }
 
@@ -1028,6 +1040,7 @@ impl RecordingSink {
             return Err(error);
         }
         let previous_path = std::mem::replace(&mut self.path, next);
+        *self.file_size.get_mut() = (Instant::now(), 0);
         self.writer = open_writer(
             &self.backend,
             &self.pool_options,
@@ -1088,7 +1101,8 @@ impl RecordingSink {
             .then_some(self.shutdown.as_deref())
             .flatten();
         let result = self.writer.finish_with_timeout(timeout, shutdown);
-        let bytes_written = self.bytes_written();
+        let bytes_written = self.read_file_size();
+        *self.file_size.get_mut() = (Instant::now(), bytes_written);
         let duration_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         if bytes_written == 0 {
             let _ = std::fs::remove_file(&self.path);
@@ -1117,7 +1131,7 @@ fn open_writer(
             path: path.to_owned(),
             container,
         },
-        120,
+        ENCODER_VIDEO_QUEUE_CAPACITY,
     )
 }
 
@@ -1204,6 +1218,28 @@ pub struct IsoRecorderManager {
 }
 
 impl IsoRecorderManager {
+    #[cfg(test)]
+    pub(crate) fn hold_encoder_queues(
+        &mut self,
+        id: InputId,
+        capacity: usize,
+    ) -> impl Fn() -> (usize, Vec<(u64, usize)>) + use<> {
+        let writer = &mut self.writers.get_mut(&id).unwrap().writer;
+        let (video_tx, video_rx) = bounded(capacity);
+        let (audio_tx, audio_rx) = bounded::<PcmBlock>(capacity + 1);
+        writer.input = Some(video_tx);
+        writer.audio[0] = Some(audio_tx);
+        move || {
+            (
+                video_rx.try_iter().count(),
+                audio_rx
+                    .try_iter()
+                    .map(|block| (block.start, block.samples.len() / 2))
+                    .collect(),
+            )
+        }
+    }
+
     pub(crate) fn with_shutdown_signal(shutdown: Arc<AtomicBool>) -> Self {
         Self {
             shutdown: Some(shutdown),
@@ -1292,10 +1328,19 @@ impl IsoRecorderManager {
         id: InputId,
         frame: Arc<crate::VideoFrame>,
     ) -> Result<(), VideoError> {
+        self.push_frame_checked(id, frame).map(|_| ())
+    }
+
+    /// Returns whether the frame was accepted by the encoder queue.
+    pub fn push_frame_checked(
+        &mut self,
+        id: InputId,
+        frame: Arc<crate::VideoFrame>,
+    ) -> Result<bool, VideoError> {
         self.writers
             .get_mut(&id)
             .ok_or(VideoError::SourceNotFound(id))?
-            .push_video_frame(CompositorOutputFrame::Pooled(frame))
+            .push_video_frame_checked(CompositorOutputFrame::Pooled(frame))
     }
 
     pub fn push_audio(

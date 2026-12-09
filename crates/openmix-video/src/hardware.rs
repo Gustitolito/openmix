@@ -190,7 +190,27 @@ impl HwAccelProbe {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        if let Some(&name) = self.backend.verified_encoders.lock().get(&(kind, codec)) {
+        // Share one uncached probe per encoder while allowing unrelated codecs
+        // to initialize in parallel.
+        let verification = self
+            .backend
+            .verified_encoders
+            .lock()
+            .entry((kind, codec))
+            .or_default()
+            .clone();
+        let mut verified = loop {
+            if let Some(verified) = verification.try_lock_for(Duration::from_millis(10)) {
+                break verified;
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+        };
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Some(name) = *verified {
             return Some(name);
         }
         let name = encoder_names(kind, codec).iter().copied().find(|name| {
@@ -223,10 +243,7 @@ impl HwAccelProbe {
             crate::ffmpeg::capture(cmd.args(["-f", "null", "-"]), VERIFICATION_TIMEOUT, cancel)
                 .is_some()
         })?;
-        self.backend
-            .verified_encoders
-            .lock()
-            .insert((kind, codec), name);
+        *verified = Some(name);
         Some(name)
     }
 

@@ -650,7 +650,27 @@ impl BusReader {
         }
     }
 
-    fn read(&mut self, rate: FrameRate) -> (&[f32], u64) {
+    fn reserve_frames(&self, rate: FrameRate, steps: u64) -> usize {
+        let numerator = 48_000 * u128::from(rate.den);
+        let denominator = u128::from(rate.num.max(1));
+        let steps = u128::from(steps);
+        // Use the same fractional phase and per-step limit as read().
+        let numerator = numerator.min(48_000 * denominator);
+        let tap_rate = u128::from(self.tap.as_ref().map_or(48_000, |tap| tap.sample_rate()));
+        if tap_rate == 48_000 {
+            let frames = (self.phase + numerator * steps) / denominator;
+            return usize::try_from(frames).unwrap_or(usize::MAX);
+        }
+        // Resampling rounds each input block up to a whole tap frame.
+        let short = numerator / denominator;
+        let long_steps = (self.phase + numerator % denominator * steps) / denominator;
+        let native_frames = |frames: u128| (frames * tap_rate).div_ceil(48_000);
+        let frames =
+            native_frames(short) * (steps - long_steps) + native_frames(short + 1) * long_steps;
+        usize::try_from(frames).unwrap_or(usize::MAX)
+    }
+
+    fn read(&mut self, rate: FrameRate, reserve_frames: usize) -> (&[f32], u64) {
         self.phase += 48_000 * u128::from(rate.den);
         let count = usize::try_from(self.phase / u128::from(rate.num.max(1)))
             .unwrap_or(48_000)
@@ -660,11 +680,12 @@ impl BusReader {
         self.scratch.fill(0.0);
         if let Some(tap) = &mut self.tap {
             if tap.sample_rate() == 48_000 {
-                read_bus_audio(tap.as_mut(), &mut self.scratch);
+                read_bus_audio(tap.as_mut(), &mut self.scratch, reserve_frames);
             } else {
-                let needed = (count * tap.sample_rate() as usize).div_ceil(48_000);
+                let tap_rate = tap.sample_rate() as usize;
+                let needed = (count * tap_rate).div_ceil(48_000);
                 let mut samples = vec![0.0; needed * 2];
-                read_bus_audio(tap.as_mut(), &mut samples);
+                read_bus_audio(tap.as_mut(), &mut samples, reserve_frames);
                 for (index, pair) in self.scratch.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                     let i = (index * tap.sample_rate() as usize / 48_000) * 2;
                     if let Some(samples) = samples.get(i..i + 2) {
@@ -682,13 +703,15 @@ impl BusReader {
     }
 }
 
-fn read_bus_audio(tap: &mut dyn AudioBusTap, samples: &mut [f32]) {
+fn read_bus_audio(tap: &mut dyn AudioBusTap, samples: &mut [f32], reserve_frames: usize) {
     let rate = tap.sample_rate() as usize;
-    let backlog = tap.available_frames().saturating_sub(samples.len() / 2);
-    if backlog > rate / 50 {
-        // Keep 5 ms in reserve for the producer's next callback. Drop whole
+    let backlog = tap
+        .available_frames()
+        .saturating_sub(reserve_frames.max(samples.len() / 2));
+    if backlog > rate / 100 {
+        // Keep 6 ms beyond the burst for the producer's next callback. Drop whole
         // stereo frames so the output sample count and CFR timestamps stay fixed.
-        let mut stale = backlog - rate / 200;
+        let mut stale = backlog - rate * 6 / 1000;
         let mut discarded = [0.0; 512];
         while stale > 0 {
             let frames = stale.min(discarded.len() / 2);
@@ -1227,24 +1250,16 @@ impl Coordinator {
         }
         for (id, source) in &self.sources {
             let _ = source.worker.tick.try_send(tick);
-            if let Some(frame) = source.worker.frame.load_full() {
-                if let Some(compositor) = &self.compositor {
-                    compositor.submit_input_frame(*id, frame.clone());
-                }
-                if snapshot.outputs.iso_recorder.selected_inputs.contains(id)
-                    && self.iso.path(*id).is_some()
-                {
-                    let _ = self.iso.push_frame(*id, frame);
-                    if let Some(audio) = self.iso_audio.get_mut(id) {
-                        for (track, reader) in audio.iter_mut().enumerate() {
-                            let (samples, start) = reader.read(snapshot.production.frame_rate);
-                            let _ = self.iso.push_audio(*id, track, samples, start);
-                        }
-                    }
-                }
+            if let Some(compositor) = &self.compositor
+                && let Some(frame) = source.worker.frame.load_full()
+            {
+                compositor.submit_input_frame(*id, frame);
             }
         }
-        self.route_frames(tick.missed_ticks.saturating_add(1).min(8));
+        self.route_frames(
+            tick.missed_ticks.saturating_add(1).min(120),
+            &snapshot.outputs.iso_recorder.selected_inputs,
+        );
         let disk_full = self
             .recording
             .iter_mut()
@@ -1260,13 +1275,18 @@ impl Coordinator {
         }
     }
 
-    fn route_frames(&mut self, steps: u64) {
+    fn route_frames(&mut self, steps: u64, selected_isos: &[InputId]) {
         let mut frames = HashMap::<OutputRoutingSource, Option<CompositorOutputFrame>>::new();
         let output = self.output.as_ref();
         let sources = &self.sources;
         let last_routed = &mut self.last_routed;
         let rate = self.context.production.frame_rate;
-        for _ in 0..steps {
+        let iso_frames: Vec<_> = selected_isos
+            .iter()
+            .filter(|id| self.iso.path(**id).is_some())
+            .filter_map(|&id| Some((id, sources.get(&id)?.worker.frame.load_full()?)))
+            .collect();
+        for remaining in (1..=steps).rev() {
             frames.clear();
             // Pull each route once per CFR step, even when several sinks use it.
             let mut frame = |route| {
@@ -1295,7 +1315,7 @@ impl Coordinator {
             };
             for (key, audio) in &mut self.stream_audio {
                 if let Some(frame) = frame(key.video_source) {
-                    let (samples, _) = audio.read(rate);
+                    let (samples, _) = audio.read(rate, audio.reserve_frames(rate, remaining));
                     let _ = self.streams.push(key, frame, samples);
                 }
             }
@@ -1304,9 +1324,22 @@ impl Coordinator {
                     let enqueued =
                         matches!(recording.sink.push_video_frame_checked(frame), Ok(true));
                     for (track, reader) in recording.audio.iter_mut().enumerate() {
-                        let (samples, start) = reader.read(rate);
+                        let (samples, start) =
+                            reader.read(rate, reader.reserve_frames(rate, remaining));
                         if enqueued {
                             let _ = recording.sink.push_track(track, samples, 48_000, start);
+                        }
+                    }
+                }
+            }
+            for (id, frame) in &iso_frames {
+                let enqueued = matches!(self.iso.push_frame_checked(*id, frame.clone()), Ok(true));
+                if let Some(audio) = self.iso_audio.get_mut(id) {
+                    for (track, reader) in audio.iter_mut().enumerate() {
+                        let (samples, start) =
+                            reader.read(rate, reader.reserve_frames(rate, remaining));
+                        if enqueued {
+                            let _ = self.iso.push_audio(*id, track, samples, start);
                         }
                     }
                 }
@@ -1315,7 +1348,9 @@ impl Coordinator {
                 && let Some(frame) = frame(external.route)
             {
                 let _ = external.sink.push_video_frame(frame);
-                let (samples, start) = external.audio.read(rate);
+                let (samples, start) = external
+                    .audio
+                    .read(rate, external.audio.reserve_frames(rate, remaining));
                 let _ = external.sink.push_audio_interleaved(samples, 48_000, start);
             }
         }
@@ -1567,20 +1602,119 @@ mod tests {
         for tick in 0..6_000 {
             // One extra stereo frame per 2,000 is a +500 ppm overshoot.
             produced.store((tick + 1) * 800 * 2_001 / 2_000, Ordering::Relaxed);
-            let (samples, offset) = reader.read(rate);
+            let (samples, offset) = reader.read(rate, reader.reserve_frames(rate, 1));
             assert_eq!(offset, tick * 800);
             assert_eq!(samples.len(), 1_600);
             assert!(samples.iter().all(|&sample| sample > 0.0));
             let tap = reader.tap.as_ref().unwrap();
-            assert!(tap.available_frames() <= 960);
+            assert!(tap.available_frames() <= 480);
             let read = tap.samples_read();
             if read - previous_read > 800 {
-                assert_eq!(tap.available_frames(), 240);
+                assert_eq!(tap.available_frames(), 288);
                 trims += 1;
             }
             previous_read = read;
         }
         assert!(trims >= 2);
+    }
+
+    #[test]
+    fn bus_reader_keeps_buffered_audio_for_the_entire_burst() {
+        let rate = FrameRate::new(60, 1);
+        for excess in [0, 480, 481] {
+            let mut reader = BusReader::new(AudioBusId::Master, None);
+            reader.tap = Some(Box::new(FastAudioTap {
+                produced: Arc::new(AtomicU64::new(41 * 800 + excess)),
+                read: 0,
+            }));
+            for remaining in (1..=41).rev() {
+                let (samples, offset) = reader.read(rate, reader.reserve_frames(rate, remaining));
+                assert_eq!(offset, (41 - remaining) * 800);
+                assert_eq!(samples.len(), 1_600);
+                assert!(samples.iter().all(|&sample| sample > 0.0));
+            }
+            assert_eq!(
+                reader.tap.unwrap().available_frames(),
+                if excess > 480 {
+                    288
+                } else {
+                    usize::try_from(excess).unwrap()
+                }
+            );
+        }
+    }
+
+    fn advance_missed_ticks(clock: &mut MasterClock, mut tick: ClockTick) -> ClockTick {
+        let mut elapsed = tick.dt_us;
+        for _ in 0..40 {
+            tick = clock.advance_tick();
+            elapsed += tick.dt_us;
+        }
+        tick.missed_ticks = 40;
+        tick.dt_us = elapsed;
+        tick
+    }
+
+    #[test]
+    fn iso_catch_up_keeps_audio_in_lockstep_when_video_queue_fills() {
+        let fixture = crate::tests::Fixture::new();
+        let id = InputId::new();
+        let production = ProductionSettings {
+            width: 64,
+            height: 64,
+            frame_rate: FrameRate::new(60, 1),
+            ..ProductionSettings::default()
+        };
+        let mut core = openmix_core::StudioEngine::new(production.clone());
+        for command in [
+            CoreCommand::AddInput {
+                id: Some(id),
+                title: "ISO".into(),
+                short_title: None,
+                category: openmix_core::InputCategory::default(),
+                source: InputSourceConfig::Blank,
+                insert_at: None,
+                auto_assign_bus: true,
+            },
+            CoreCommand::SetIsoRecorderInputs { inputs: vec![id] },
+            CoreCommand::SetIsoRecorder { active: true },
+        ] {
+            core.apply(command).unwrap();
+        }
+        let snapshot = core.snapshot();
+        let config = OutputSinkConfig {
+            iso_recorder: crate::IsoRecorderConfig {
+                directory: fixture.path().into(),
+                include_input_audio: true,
+                include_master_audio_track: false,
+                ..crate::IsoRecorderConfig::default()
+            },
+            ..OutputSinkConfig::default()
+        };
+        let mut coordinator = Coordinator::new(
+            VideoEngineBuilder::new().with_disk_space(crate::tests::mock_disk()),
+            &snapshot,
+            config,
+            bounded(32).0,
+            Arc::default(),
+        );
+        coordinator.sync_sources(&snapshot);
+        coordinator.sync_outputs(&snapshot);
+        let drain = coordinator.iso.hold_encoder_queues(id, 40);
+        let mut clock = MasterClock::new(production.frame_rate, ClockMode::ManualStep);
+        let mut source = SyntheticSource::blank(id, production, coordinator.context.pool.clone());
+        let tick = clock.advance_tick();
+        let frame = source.poll_frame(tick);
+        coordinator.sources[&id].worker.frame.store(frame);
+
+        coordinator.tick(advance_missed_ticks(&mut clock, tick), &snapshot);
+        let (video, audio) = drain();
+        assert_eq!(video, 40);
+        assert!(audio.into_iter().eq((0..40).map(|step| (step * 800, 800))));
+        assert_eq!(coordinator.iso_audio[&id][0].offset, 41 * 800);
+
+        coordinator.tick(clock.advance_tick(), &snapshot);
+        assert_eq!(drain(), (1, vec![(40 * 800, 800)]));
     }
 
     #[derive(Debug, Default)]
@@ -1670,14 +1804,10 @@ mod tests {
             let mut tick = clock.advance_tick();
             if poll == 20 {
                 tap.push(tick.tick_index, true);
-                let first_dt = tick.dt_us;
-                tick = clock.advance_tick();
-                tap.push(tick.tick_index, false);
-                let second_dt = tick.dt_us;
-                tick = clock.advance_tick();
-                tick.missed_ticks = 2;
-                tick.dt_us += first_dt + second_dt;
-                expected.extend([true, false, false]);
+                tap.push(tick.tick_index + 1, false);
+                tick = advance_missed_ticks(&mut clock, tick);
+                expected.push(true);
+                expected.extend(std::iter::repeat_n(false, 40));
                 bright = false;
             } else {
                 if poll % 7 != 4 {
@@ -1688,9 +1818,9 @@ mod tests {
             }
             coordinator.tick(tick, &snapshot);
         }
-        assert_eq!(expected.len(), 42);
-        assert_eq!(clock.current_tick() - 1, 42);
-        assert_eq!(coordinator.telemetry.master_missed_ticks, 2);
+        assert_eq!(expected.len(), 80);
+        assert_eq!(clock.current_tick() - 1, 80);
+        assert_eq!(coordinator.telemetry.master_missed_ticks, 40);
         core.apply(CoreCommand::SetRecording { active: false })
             .unwrap();
         coordinator.sync_outputs(&core.snapshot());
