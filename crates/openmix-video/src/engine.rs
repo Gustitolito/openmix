@@ -701,6 +701,7 @@ struct Coordinator {
     core: Option<Arc<dyn CoreCommandSender>>,
     compositor: Option<Arc<dyn CompositorFrameSink>>,
     output: Option<Arc<dyn CompositorOutputTap>>,
+    last_routed: HashMap<OutputRoutingSource, CompositorOutputFrame>,
     disk: Arc<dyn DiskSpace>,
     sources: BTreeMap<InputId, SourceEntry>,
     retired_sources: Vec<SourceWorker>,
@@ -765,6 +766,7 @@ impl Coordinator {
             core: builder.core,
             compositor: builder.compositor,
             output: builder.output,
+            last_routed: HashMap::new(),
             disk: builder.disk.unwrap_or_else(|| Arc::new(SystemDiskSpace)),
             sources: BTreeMap::new(),
             retired_sources: Vec::new(),
@@ -917,6 +919,7 @@ impl Coordinator {
             self.retired_sources.push(entry.worker);
         }
         self.stop_outputs(GRACEFUL_DRAIN_TIMEOUT);
+        self.last_routed.clear();
         self.context.production = production.clone();
         self.streams = StreamSinkManager::new(
             self.context.backend.clone(),
@@ -1002,6 +1005,20 @@ impl Coordinator {
         self.sync_recording(snapshot);
         self.sync_iso(snapshot);
         self.sync_external(snapshot);
+        self.last_routed.retain(|route, _| {
+            self.stream_audio
+                .keys()
+                .any(|key| key.video_source == *route)
+                || self
+                    .recording
+                    .iter()
+                    .flatten()
+                    .any(|recording| recording.route == *route)
+                || self
+                    .external
+                    .as_ref()
+                    .is_some_and(|external| external.route == *route)
+        });
     }
 
     fn sync_streams(&mut self, snapshot: &StudioSnapshot) {
@@ -1208,7 +1225,7 @@ impl Coordinator {
                 }
             }
         }
-        self.route_frames();
+        self.route_frames(tick.missed_ticks.saturating_add(1).min(8));
         let disk_full = self
             .recording
             .iter_mut()
@@ -1224,51 +1241,64 @@ impl Coordinator {
         }
     }
 
-    fn route_frames(&mut self) {
+    fn route_frames(&mut self, steps: u64) {
         let mut frames = HashMap::<OutputRoutingSource, Option<CompositorOutputFrame>>::new();
         let output = self.output.as_ref();
         let sources = &self.sources;
-        let mut frame = |route| {
-            frames
-                .entry(route)
-                .or_insert_with(|| {
-                    output
-                        .and_then(|tap| tap.try_recv_output(route))
-                        .or_else(|| match route {
-                            OutputRoutingSource::Input(id) => sources
-                                .get(&id)?
-                                .worker
-                                .frame
-                                .load_full()
-                                .map(CompositorOutputFrame::Pooled),
-                            _ => None,
-                        })
-                })
-                .clone()
-        };
+        let last_routed = &mut self.last_routed;
         let rate = self.context.production.frame_rate;
-        for (key, audio) in &mut self.stream_audio {
-            if let Some(frame) = frame(key.video_source) {
-                let (samples, _) = audio.read(rate);
-                let _ = self.streams.push(key, frame, samples);
-            }
-        }
-        for recording in self.recording.iter_mut().flatten() {
-            if let Some(frame) = frame(recording.route)
-                && recording.sink.push_video_frame(frame).is_ok()
-            {
-                for (track, reader) in recording.audio.iter_mut().enumerate() {
-                    let (samples, start) = reader.read(rate);
-                    let _ = recording.sink.push_track(track, samples, 48_000, start);
+        for _ in 0..steps {
+            frames.clear();
+            // Pull each route once per CFR step, even when several sinks use it.
+            let mut frame = |route| {
+                frames
+                    .entry(route)
+                    .or_insert_with(|| {
+                        let fresh = output.and_then(|tap| tap.try_recv_output(route)).or_else(
+                            || match route {
+                                OutputRoutingSource::Input(id) => sources
+                                    .get(&id)?
+                                    .worker
+                                    .frame
+                                    .load_full()
+                                    .map(CompositorOutputFrame::Pooled),
+                                _ => None,
+                            },
+                        );
+                        if let Some(fresh) = fresh {
+                            last_routed.insert(route, fresh.clone());
+                            Some(fresh)
+                        } else {
+                            last_routed.get(&route).cloned()
+                        }
+                    })
+                    .clone()
+            };
+            for (key, audio) in &mut self.stream_audio {
+                if let Some(frame) = frame(key.video_source) {
+                    let (samples, _) = audio.read(rate);
+                    let _ = self.streams.push(key, frame, samples);
                 }
             }
-        }
-        if let Some(external) = &mut self.external
-            && let Some(frame) = frame(external.route)
-        {
-            let _ = external.sink.push_video_frame(frame);
-            let (samples, start) = external.audio.read(rate);
-            let _ = external.sink.push_audio_interleaved(samples, 48_000, start);
+            for recording in self.recording.iter_mut().flatten() {
+                if let Some(frame) = frame(recording.route) {
+                    let enqueued =
+                        matches!(recording.sink.push_video_frame_checked(frame), Ok(true));
+                    for (track, reader) in recording.audio.iter_mut().enumerate() {
+                        let (samples, start) = reader.read(rate);
+                        if enqueued {
+                            let _ = recording.sink.push_track(track, samples, 48_000, start);
+                        }
+                    }
+                }
+            }
+            if let Some(external) = &mut self.external
+                && let Some(frame) = frame(external.route)
+            {
+                let _ = external.sink.push_video_frame(frame);
+                let (samples, start) = external.audio.read(rate);
+                let _ = external.sink.push_audio_interleaved(samples, 48_000, start);
+            }
         }
     }
 
@@ -1350,6 +1380,7 @@ impl Coordinator {
             cancel.store(true, Ordering::Relaxed);
         }
         self.stop_outputs(SHUTDOWN_DRAIN_TIMEOUT);
+        self.last_routed.clear();
         for (id, _) in std::mem::take(&mut self.sources) {
             if let Some(compositor) = &self.compositor {
                 compositor.clear_input(id);
@@ -1464,6 +1495,155 @@ fn report_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{AudioEncoderCodec, Colorimetry, PixelFormat, RecordingContainer};
+    use parking_lot::Mutex;
+
+    #[derive(Debug, Default)]
+    struct QueuedReadbacks(Mutex<VecDeque<CompositorOutputFrame>>);
+
+    impl QueuedReadbacks {
+        fn push(&self, tick_id: u64, bright: bool) {
+            let y = if bright { 235 } else { 16 };
+            let mut data = vec![128; 64 * 64 * 3 / 2];
+            data[..64 * 64].fill(y);
+            self.0
+                .lock()
+                .push_back(CompositorOutputFrame::TightReadback {
+                    tick_id,
+                    pts_ns: tick_id * 1_000_000_000 / 60,
+                    frame_rate: FrameRate::default(),
+                    width: 64,
+                    height: 64,
+                    format: PixelFormat::Nv12,
+                    colorimetry: Colorimetry::HD_BT709_LIMITED,
+                    data: data.into(),
+                });
+        }
+    }
+
+    impl CompositorOutputTap for QueuedReadbacks {
+        fn try_recv_output(&self, source: OutputRoutingSource) -> Option<CompositorOutputFrame> {
+            assert_eq!(source, OutputRoutingSource::Program);
+            self.0.lock().pop_front()
+        }
+    }
+
+    fn decode_recorded(backend: &FfmpegCliBackend, path: &Path, args: &[&str]) -> Vec<u8> {
+        crate::ffmpeg::capture(
+            backend
+                .ffmpeg()
+                .args(["-v", "error", "-i"])
+                .arg(path)
+                .args(args),
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+        )
+        .expect("decode recorded MKV")
+    }
+
+    #[test]
+    fn recording_preserves_exact_cfr_and_pcm_through_readback_gaps_and_missed_ticks() {
+        let Some(backend) = crate::tests::ffmpeg() else {
+            return;
+        };
+        let fixture = crate::tests::Fixture::new();
+        let mut recording = crate::tests::record_config(&fixture, RecordingContainer::Mkv);
+        recording.audio_codec = AudioEncoderCodec::PcmS16Le;
+        let config = OutputSinkConfig {
+            recording,
+            ..OutputSinkConfig::default()
+        };
+        let mut core = openmix_core::StudioEngine::new(ProductionSettings {
+            width: 64,
+            height: 64,
+            ..ProductionSettings::default()
+        });
+        core.apply(CoreCommand::SetRecording { active: true })
+            .unwrap();
+        let snapshot = core.snapshot();
+        let tap = Arc::new(QueuedReadbacks::default());
+        let mut coordinator = Coordinator::new(
+            VideoEngineBuilder::new().with_compositor_output_tap(tap.clone()),
+            &snapshot,
+            config,
+            bounded(32).0,
+            Arc::default(),
+        );
+        coordinator.context.backend = backend.clone();
+        coordinator.sync_outputs(&snapshot);
+        let path = coordinator.recording[0]
+            .as_ref()
+            .unwrap()
+            .sink
+            .path()
+            .to_owned();
+        let mut clock = MasterClock::new(snapshot.production.frame_rate, ClockMode::ManualStep);
+        coordinator.tick(clock.advance_tick(), &snapshot); // No frame to hold yet.
+        let mut expected = Vec::new();
+        let mut bright = false;
+        for poll in 0..40 {
+            let mut tick = clock.advance_tick();
+            if poll == 20 {
+                tap.push(tick.tick_index, true);
+                let first_dt = tick.dt_us;
+                tick = clock.advance_tick();
+                tap.push(tick.tick_index, false);
+                let second_dt = tick.dt_us;
+                tick = clock.advance_tick();
+                tick.missed_ticks = 2;
+                tick.dt_us += first_dt + second_dt;
+                expected.extend([true, false, false]);
+                bright = false;
+            } else {
+                if poll % 7 != 4 {
+                    bright = !bright;
+                    tap.push(tick.tick_index, bright);
+                }
+                expected.push(bright);
+            }
+            coordinator.tick(tick, &snapshot);
+        }
+        assert_eq!(expected.len(), 42);
+        assert_eq!(clock.current_tick() - 1, 42);
+        assert_eq!(coordinator.telemetry.master_missed_ticks, 2);
+        core.apply(CoreCommand::SetRecording { active: false })
+            .unwrap();
+        coordinator.sync_outputs(&core.snapshot());
+        assert!(coordinator.last_routed.is_empty());
+        tap.push(clock.current_tick() + 1, true);
+        coordinator.tick(clock.advance_tick(), &core.snapshot());
+        assert_eq!(tap.0.lock().len(), 1, "stopped route was still polled");
+
+        let video = decode_recorded(
+            &backend,
+            &path,
+            &[
+                "-map",
+                "0:v:0",
+                "-fps_mode",
+                "passthrough",
+                "-pix_fmt",
+                "gray",
+                "-threads",
+                "1",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ],
+        );
+        assert_eq!(video.len(), expected.len() * 64 * 64);
+        let actual = video
+            .as_chunks::<{ 64 * 64 }>()
+            .0
+            .iter()
+            .map(|frame| frame[32 * 64 + 32] > 128);
+        assert!(
+            actual.eq(expected.iter().copied()),
+            "held frames changed order"
+        );
+        let pcm = decode_recorded(&backend, &path, &["-map", "0:a:0", "-f", "s16le", "pipe:1"]);
+        assert_eq!(pcm.len(), expected.len() * 800 * 2 * size_of::<i16>());
+    }
 
     #[derive(Debug)]
     struct Feedback;

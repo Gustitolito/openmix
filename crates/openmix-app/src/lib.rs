@@ -279,6 +279,7 @@ fn compositor_config(production: &ProductionSettings, input_count: usize) -> Com
         thumbnail_width: production.width.min(320),
         thumbnail_height: production.height.min(180),
         readback_format: Some(ReadbackFormat::Rgba8),
+        readback_reuse_leased_slots: true,
         ..CompositorConfig::default()
     }
 }

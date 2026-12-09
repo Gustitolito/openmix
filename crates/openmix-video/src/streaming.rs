@@ -778,7 +778,9 @@ impl StreamSinkManager {
         let Some(group) = self.groups.get_mut(key) else {
             return Ok(());
         };
-        group.encoder.push(frame)?;
+        if !group.encoder.push(frame)? {
+            return Ok(());
+        }
         let synth;
         let samples = if samples.is_empty() {
             let rate = self.production.frame_rate;
