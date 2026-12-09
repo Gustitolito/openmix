@@ -107,7 +107,7 @@ impl ReadbackRing {
                 .iter()
                 .position(|s| s.state.load(Ordering::Acquire) == IDLE)?;
             let slot = &mut self.slots[index];
-            slot.data = Arc::from(vec![0; slot.data.len()]);
+            slot.data = std::iter::repeat_n(0, slot.data.len()).collect();
             index
         } else {
             return None;

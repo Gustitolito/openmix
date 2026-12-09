@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use arc_swap::{ArcSwap, ArcSwapOption};
@@ -22,27 +22,59 @@ use parking_lot::Mutex;
 use crate::readback::RouteReadback;
 
 const READBACK_QUEUE_CAPACITY: usize = 4;
+const PRIMARY_ROUTE_IDLE_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Default)]
 pub(crate) struct VideoBridge {
     inputs: Mutex<HashMap<InputId, Option<Arc<VideoFrame>>>>,
-    readback: Mutex<HashMap<OutputRoutingSource, VecDeque<ReadbackFrame>>>,
+    readback: Mutex<OutputReadbacks>,
     requested_routes: Mutex<HashMap<OutputRoutingSource, Instant>>,
     pub(crate) latest: ArcSwapOption<ReadbackFrame>,
     pub(crate) telemetry: ArcSwap<TelemetrySnapshot>,
     pub(crate) surfaces: ArcSwap<Arc<[SharedTextureHandle]>>,
 }
 
-impl VideoBridge {
-    fn queue_readback(&self, source: OutputRoutingSource, frame: ReadbackFrame) {
-        let mut queues = self.readback.lock();
-        let queue = queues
+#[derive(Debug, Default)]
+struct OutputReadbacks {
+    queues: HashMap<OutputRoutingSource, VecDeque<ReadbackFrame>>,
+    active_primary_routes: HashMap<OutputRoutingSource, Instant>,
+}
+
+impl OutputReadbacks {
+    fn expire_primary_routes(&mut self, now: Instant) {
+        self.active_primary_routes.retain(|source, last_poll| {
+            let active = now.duration_since(*last_poll) < PRIMARY_ROUTE_IDLE_TIMEOUT;
+            if !active {
+                self.queues.remove(source);
+            }
+            active
+        });
+    }
+
+    fn queue_readback(&mut self, source: OutputRoutingSource, frame: ReadbackFrame) {
+        let queue = self
+            .queues
             .entry(source)
             .or_insert_with(|| VecDeque::with_capacity(READBACK_QUEUE_CAPACITY));
         if queue.len() == READBACK_QUEUE_CAPACITY {
             queue.pop_front();
         }
         queue.push_back(frame);
+    }
+}
+
+impl VideoBridge {
+    fn publish_primary_readback(&self, frame: ReadbackFrame) {
+        self.latest.store(Some(Arc::new(frame.clone())));
+        let mut readbacks = self.readback.lock();
+        readbacks.expire_primary_routes(Instant::now());
+        let main = OutputRoutingSource::Mix(MixId::Main);
+        if frame.source != main && readbacks.active_primary_routes.contains_key(&main) {
+            readbacks.queue_readback(main, frame.clone());
+        }
+        if readbacks.active_primary_routes.contains_key(&frame.source) {
+            readbacks.queue_readback(frame.source, frame);
+        }
     }
 }
 
@@ -58,14 +90,20 @@ impl CompositorFrameSink for VideoBridge {
 
 impl CompositorOutputTap for VideoBridge {
     fn try_recv_output(&self, source: OutputRoutingSource) -> Option<CompositorOutputFrame> {
+        let mut readbacks = self.readback.lock();
         match source {
             OutputRoutingSource::Input(_) => return None, // VideoEngine already has the source frame.
-            OutputRoutingSource::Program | OutputRoutingSource::Mix(MixId::Main) => {}
+            OutputRoutingSource::Program | OutputRoutingSource::Mix(MixId::Main) => {
+                let now = Instant::now();
+                readbacks.expire_primary_routes(now);
+                readbacks.active_primary_routes.insert(source, now);
+            }
             _ => {
                 self.requested_routes.lock().insert(source, Instant::now());
             }
         }
-        let frame = self.readback.lock().get_mut(&source)?.pop_front()?;
+        let frame = readbacks.queues.get_mut(&source)?.pop_front()?;
+        drop(readbacks);
         let (format, colorimetry) = match frame.format {
             ReadbackFormat::Rgba8 => (PixelFormat::Rgba8, Colorimetry::SRGB_FULL),
             ReadbackFormat::Nv12 => (PixelFormat::Nv12, Colorimetry::HD_BT709_LIMITED),
@@ -116,6 +154,7 @@ impl Renderer {
         video: &VideoTelemetrySnapshot,
     ) -> Result<(), openmix_compositor::CompositorError> {
         let start = Instant::now();
+        self.bridge.readback.lock().expire_primary_routes(start);
         let snapshot = store.load_snapshot();
         let production = &snapshot.production;
         let rate = production.frame_rate;
@@ -147,11 +186,11 @@ impl Renderer {
             }
             self.context = context;
             self.routes.clear();
-            self.bridge.readback.lock().clear();
+            self.bridge.readback.lock().queues.clear();
         } else if (config.width, config.height) != (production.width, production.height) {
             self.context.resize(production.width, production.height)?;
             self.routes.clear();
-            self.bridge.readback.lock().clear();
+            self.bridge.readback.lock().queues.clear();
         }
         std::mem::swap(&mut self.received, &mut self.bridge.inputs.lock());
         for (id, frame) in self.received.drain() {
@@ -177,12 +216,7 @@ impl Renderer {
             .render_tick(tick, &snapshot, &store.load_meters())?;
         self.publish_surfaces();
         while let Some(readback) = self.context.try_pop_readback() {
-            self.bridge.latest.store(Some(Arc::new(readback.clone())));
-            let main = OutputRoutingSource::Mix(MixId::Main);
-            if readback.source != main {
-                self.bridge.queue_readback(main, readback.clone());
-            }
-            self.bridge.queue_readback(readback.source, readback);
+            self.bridge.publish_primary_readback(readback);
         }
         self.harvest_routes();
         self.dropped += result.dropped_output_ring_full + result.dropped_readback_ring_full;
@@ -240,7 +274,7 @@ impl Renderer {
         self.routes.retain(|source, copy| {
             let expired = copy.expired(now);
             if expired {
-                self.bridge.readback.lock().remove(source);
+                self.bridge.readback.lock().queues.remove(source);
             }
             !expired
         });
@@ -251,7 +285,7 @@ impl Renderer {
         for (&source, copy) in &mut self.routes {
             copy.harvest(source);
             if let Some(frame) = copy.ready.take() {
-                self.bridge.queue_readback(source, frame);
+                self.bridge.readback.lock().queue_readback(source, frame);
             }
             if let Some(outputs) = &outputs {
                 let view = match source {
@@ -344,38 +378,74 @@ mod tests {
 
     use super::*;
 
+    fn program_readback(tick_id: u64) -> ReadbackFrame {
+        ReadbackFrame {
+            source: OutputRoutingSource::Program,
+            tick_id,
+            pts_ns: 0,
+            frame_rate: openmix_core::FrameRate::default(),
+            width: 1,
+            height: 1,
+            format: ReadbackFormat::Rgba8,
+            matrix: ColorMatrix::SrgbIdentity,
+            range: ColorRange::Full,
+            data: Arc::from([0, 0, 0, 255]),
+        }
+    }
+
     #[test]
-    fn bridge_keeps_the_four_newest_readbacks_in_fifo_order_per_route() {
+    fn unrequested_primary_routes_do_not_buffer_readbacks() {
         let bridge = VideoBridge::default();
+        for tick in 0..5 {
+            bridge.publish_primary_readback(program_readback(tick));
+        }
+        assert_eq!(bridge.latest.load().as_ref().unwrap().tick_id, 4);
+        assert!(bridge.readback.lock().queues.is_empty());
+        assert!(
+            bridge
+                .try_recv_output(OutputRoutingSource::Program)
+                .is_none()
+        );
+        assert!(
+            bridge
+                .try_recv_output(OutputRoutingSource::Mix(MixId::Main))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn requested_primary_routes_keep_four_readbacks_in_fifo_order_and_expire() {
         let program = OutputRoutingSource::Program;
         let main = OutputRoutingSource::Mix(MixId::Main);
-        for (source, tick_id) in [(main, 0)]
-            .into_iter()
-            .chain((1..=5).map(|tick| (program, tick)))
-        {
-            bridge.queue_readback(
-                source,
-                ReadbackFrame {
-                    source,
-                    tick_id,
-                    pts_ns: 0,
-                    frame_rate: openmix_core::FrameRate::default(),
-                    width: 1,
-                    height: 1,
-                    format: ReadbackFormat::Rgba8,
-                    matrix: ColorMatrix::SrgbIdentity,
-                    range: ColorRange::Full,
-                    data: Arc::from([0, 0, 0, 255]),
-                },
-            );
-        }
-        for (source, expected) in [(program, &[2, 3, 4, 5][..]), (main, &[0][..])] {
-            for &expected_tick in expected {
+        for (source, unread) in [(program, main), (main, program)] {
+            let bridge = VideoBridge::default();
+            assert!(bridge.try_recv_output(source).is_none());
+            for tick in 1..=5 {
+                bridge.publish_primary_readback(program_readback(tick));
+            }
+            assert!(!bridge.readback.lock().queues.contains_key(&unread));
+            for expected_tick in 2..=5 {
                 assert!(matches!(
                     bridge.try_recv_output(source),
                     Some(CompositorOutputFrame::TightReadback { tick_id, .. }) if tick_id == expected_tick
                 ));
             }
+            assert!(bridge.try_recv_output(source).is_none());
+
+            let frame = program_readback(6);
+            let data = Arc::downgrade(&frame.data);
+            bridge.publish_primary_readback(frame);
+            bridge.publish_primary_readback(program_readback(7));
+            assert!(data.upgrade().is_some());
+            {
+                let mut readbacks = bridge.readback.lock();
+                let last_poll = readbacks.active_primary_routes[&source];
+                readbacks.expire_primary_routes(last_poll + PRIMARY_ROUTE_IDLE_TIMEOUT);
+                assert!(!readbacks.active_primary_routes.contains_key(&source));
+                assert!(!readbacks.queues.contains_key(&source));
+            }
+            assert!(data.upgrade().is_none());
+            bridge.publish_primary_readback(program_readback(8));
             assert!(bridge.try_recv_output(source).is_none());
         }
     }
@@ -463,7 +533,8 @@ mod tests {
                 "media PTS {pts_ms} ms"
             );
         }
-        // Both alias queues are unread. The staging ring must still deliver new frames.
+        // The latest readback keeps advancing while neither primary route is being polled.
+        assert!(bridge.readback.lock().queues.is_empty());
         assert!(
             bridge
                 .latest
