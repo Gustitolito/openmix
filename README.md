@@ -16,6 +16,10 @@ OpenMix is licensed under Apache-2.0 and developed using a two-room clean-room p
 | `openmix-ui` | Desktop Preview and Program monitors, input rack, mixer, and controls |
 | `openmix-app` | The `openmix` binary and shared desktop/headless production runtime |
 
+## Releases
+
+Prebuilt binaries for Windows (`x86_64-pc-windows-msvc`) and Linux (`x86_64-unknown-linux-gnu`) with `SHA256SUMS.txt` are published on the [GitHub Releases](https://github.com/Gustitolito/openmix/releases) page. See [CHANGELOG.md](CHANGELOG.md) for release notes and verified 1080p60 benchmarks.
+
 ## Quick start
 
 Both modes require a working wgpu adapter. Put `ffmpeg` and `ffprobe` on `PATH` to use FFmpeg-backed ingest and outputs.
