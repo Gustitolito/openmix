@@ -32,7 +32,8 @@ pub struct FfmpegPaths {
     pub ffprobe: Option<PathBuf>,
 }
 
-type VerifiedEncoders = HashMap<(EncoderPreference, VideoCodec), &'static str>;
+type VerifiedEncoders =
+    HashMap<(EncoderPreference, VideoCodec), Arc<parking_lot::Mutex<Option<&'static str>>>>;
 
 #[derive(Debug, Clone)]
 pub struct FfmpegCliBackend {
