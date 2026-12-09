@@ -165,9 +165,13 @@ impl Renderer {
         // Source timestamps can jump on loops and seeks. GPU scheduling uses studio time.
         let pts_ns = deadline_ns(tick, rate);
         let config = self.context.config();
+        let readback_format = config
+            .readback_format
+            .map(|_| crate::readback_format(production));
         self.frames
             .retain(|id, _| snapshot.input_by_id(*id).is_some());
         if config.frame_rate != production.frame_rate
+            || config.readback_format != readback_format
             || snapshot.inputs.len() > config.max_inputs_capacity
         {
             let mut context = CompositorContext::from_shared_device(
@@ -177,6 +181,7 @@ impl Renderer {
                     width: production.width,
                     height: production.height,
                     frame_rate: production.frame_rate,
+                    readback_format,
                     max_inputs_capacity: snapshot.inputs.len().max(config.max_inputs_capacity),
                     ..config.clone()
                 },

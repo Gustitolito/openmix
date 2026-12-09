@@ -341,6 +341,79 @@ fn ui_06_tbar_cancel() {
             position: 0.0
         })
     );
+    h.click(h.tbar_top() + vec2(0.0, 0.30 * 111.0));
+    assert!(matches!(
+        h.take().as_slice(),
+        [CoreCommand::SetTBar { position, .. }] if (*position - 0.30).abs() < 0.001
+    ));
+}
+
+#[test]
+fn tbar_reverses_after_release_and_click_cancels_without_swapping() {
+    let mut h = Harness::new(2);
+    let mut engine = openmix_core::StudioEngine::new(openmix_core::ProductionSettings::default());
+    let (program, preview) = (h.id(1), h.id(2));
+    for id in [program, preview] {
+        engine
+            .apply(CoreCommand::AddInput {
+                id: Some(id),
+                title: id.to_string(),
+                short_title: None,
+                category: InputCategory::Red,
+                source: InputSourceConfig::VideoFile {
+                    path: "clip.mp4".into(),
+                },
+                insert_at: None,
+                auto_assign_bus: true,
+            })
+            .unwrap();
+    }
+    let mix = MixId::Main;
+    engine
+        .apply(CoreCommand::SetPreview {
+            mix,
+            input: preview,
+        })
+        .unwrap();
+    *h.backend.snapshot.lock().unwrap() = engine.snapshot();
+    h.idle();
+
+    let mut apply = |h: &Harness, expected: f32| {
+        let commands = h.take();
+        assert!(matches!(
+            commands.last(),
+            Some(CoreCommand::SetTBar { position, .. }) if (*position - expected).abs() < 0.001
+        ));
+        for command in commands {
+            engine.apply(command).unwrap();
+        }
+        let state = engine.state().mix(mix);
+        assert_eq!(
+            (state.program, state.preview),
+            (Some(program), Some(preview))
+        );
+        assert!((state.tbar.position - expected).abs() < 0.001);
+        *h.backend.snapshot.lock().unwrap() = engine.snapshot();
+    };
+
+    h.tbar_drag(0.0, &[0.5, 0.74]);
+    apply(&h, 0.74);
+    h.idle();
+    let top = h.tbar_top();
+    let at = |raw| top + vec2(0.0, raw * 111.0);
+    h.pointer(at(0.74), true);
+    for raw in [0.55, 0.30] {
+        h.frame(vec![Event::PointerMoved(at(raw))]);
+        apply(&h, raw);
+    }
+    h.pointer(at(0.30), false);
+    apply(&h, 0.30);
+
+    h.click(at(0.02));
+    apply(&h, 0.0);
+    let snapshot = h.backend.snapshot.lock().unwrap();
+    assert_eq!(snapshot.mix(mix).tbar, TBarState::default());
+    assert!(snapshot.mix(mix).active_transition.is_none());
 }
 
 #[test]

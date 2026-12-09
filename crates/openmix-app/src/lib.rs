@@ -278,8 +278,30 @@ fn compositor_config(production: &ProductionSettings, input_count: usize) -> Com
         max_inputs_capacity: input_count.max(CompositorConfig::default().max_inputs_capacity),
         thumbnail_width: production.width.min(320),
         thumbnail_height: production.height.min(180),
-        readback_format: Some(ReadbackFormat::Rgba8),
+        readback_format: Some(readback_format(production)),
         readback_reuse_leased_slots: true,
         ..CompositorConfig::default()
     }
+}
+
+fn readback_format(production: &ProductionSettings) -> ReadbackFormat {
+    if production.width.is_multiple_of(2) && production.height.is_multiple_of(2) {
+        ReadbackFormat::Nv12
+    } else {
+        ReadbackFormat::Rgba8
+    }
+}
+
+#[test]
+fn compositor_defaults_to_nv12_and_supports_odd_rasters() {
+    let mut production = ProductionSettings::default();
+    assert_eq!(
+        compositor_config(&production, 1).readback_format,
+        Some(ReadbackFormat::Nv12)
+    );
+    production.width += 1;
+    assert_eq!(
+        compositor_config(&production, 1).readback_format,
+        Some(ReadbackFormat::Rgba8)
+    );
 }

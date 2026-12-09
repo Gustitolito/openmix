@@ -313,7 +313,7 @@ impl Fixture {
         Self(path)
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -991,6 +991,9 @@ fn vid_14_mkv_and_fragmented_mp4_roundtrip() {
         recorder.finalize_and_stop().unwrap();
         let meta = backend.probe_media(path.to_str().unwrap()).unwrap();
         assert_eq!((meta.width, meta.height, meta.audio_tracks), (256, 64, 2));
+        if container == RecordingContainer::Mkv {
+            assert!(meta.duration_ms.abs_diff(1_000) <= 30);
+        }
         assert!(!meta.deinterlace);
         assert_eq!(stamps(&backend, &path), (0..60).collect::<Vec<_>>());
         let mut source = MediaFileSource::open(
