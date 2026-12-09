@@ -666,6 +666,7 @@ impl MediaFileSource {
         }
         let native_loop = !self.target.live
             && self.transport.looping
+            && self.transport.end_us().is_some()
             && self.transport.mark_in_ms.is_none()
             && self.transport.end_ms.is_none()
             && origin_us == 0;
