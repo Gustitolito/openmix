@@ -360,6 +360,7 @@ impl std::fmt::Debug for DecodeTarget {
 #[derive(Debug)]
 struct DecodeSession {
     child: Child,
+    native_loop: bool,
     frames: Arc<FrameQueue>,
     audio: Arc<MediaQueue<Vec<f32>>>,
     cancel: Arc<AtomicBool>,
@@ -615,6 +616,16 @@ impl MediaFileSource {
         }
     }
 
+    fn file_position_us(&self) -> u64 {
+        let position = self.transport.position_us;
+        if self.session.as_ref().is_some_and(|s| s.native_loop)
+            && let Some(duration) = self.transport.end_us()
+        {
+            return position % duration;
+        }
+        position
+    }
+
     #[allow(clippy::too_many_lines)]
     fn start_session(&mut self) -> Result<(), VideoError> {
         if self.audio.is_none() && self.metadata.audio_tracks > 0 {
@@ -652,6 +663,15 @@ impl MediaFileSource {
         }
         if self.metadata.alpha && self.metadata.codec_name.as_deref() == Some("vp9") {
             cmd.args(["-c:v", "libvpx-vp9"]);
+        }
+        let native_loop = !self.target.live
+            && self.transport.looping
+            && self.transport.end_us().is_some()
+            && self.transport.mark_in_ms.is_none()
+            && self.transport.end_ms.is_none()
+            && origin_us == 0;
+        if native_loop {
+            cmd.args(["-stream_loop", "-1"]);
         }
         cmd.args(&self.target.options)
             .args(["-i", &self.target.destination]);
@@ -732,6 +752,7 @@ impl MediaFileSource {
         };
         let mut session = DecodeSession {
             child,
+            native_loop,
             frames: Arc::new(FrameQueue::new(
                 if self.target.live { 4 } else { 12 },
                 policy,
@@ -864,6 +885,7 @@ impl MediaFileSource {
                 reason: "decoder session failed before five frames".into(),
             });
         }
+        self.transport.position_us = self.file_position_us();
         self.reset_session();
         true
     }
@@ -1020,6 +1042,94 @@ mod tests {
     use std::{io::Write, net::TcpStream};
 
     #[test]
+    fn full_file_loop_wraps_without_respawn_and_finishes_when_disabled() {
+        let Some(backend) = crate::tests::ffmpeg() else {
+            return;
+        };
+        let fixture = crate::tests::Fixture::new();
+        let path = fixture.path().join("loop.mp4");
+        capture(
+            backend
+                .ffmpeg()
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=s=64x64:r=25",
+                    "-frames:v",
+                    "10",
+                    "-c:v",
+                    "libx264",
+                    "-threads:v",
+                    "1",
+                ])
+                .arg(&path),
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+        )
+        .expect("create loop fixture");
+        let mut source = MediaFileSource::open(
+            InputId::new(),
+            path.to_str().unwrap(),
+            backend,
+            Arc::new(FrameBufferPool::default()),
+        )
+        .unwrap();
+        source.control(SourceControl::SetLoop(true)).unwrap();
+        source.control(SourceControl::Play).unwrap();
+        let poll = |source: &mut MediaFileSource, dt_us| {
+            source.poll_frame(ClockTick {
+                tick_index: 0,
+                pts: crate::synthetic::ZERO_PTS,
+                dt_us,
+                missed_ticks: 0,
+            })
+        };
+        poll(&mut source, 0);
+        let session = source.session.as_ref().unwrap();
+        assert!(session.native_loop);
+        let pid = session.child.id();
+        assert_eq!(source.telemetry().duration_ms, 400);
+
+        for index in 0..20 {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while poll(&mut source, 0).is_none_or(|frame| frame.sequence != index) {
+                assert!(
+                    Instant::now() < deadline,
+                    "decoder stalled at frame {index}"
+                );
+                thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(source.session.as_ref().unwrap().child.id(), pid);
+            assert_eq!(source.telemetry().position_ms, (index % 10) * 40);
+            if index == 12 {
+                source.control(SourceControl::SetLoop(false)).unwrap();
+                assert_eq!(source.telemetry().position_ms, 80);
+            }
+            poll(&mut source, 40_000);
+        }
+        assert_eq!(source.telemetry().state, InputState::Completed);
+        assert_eq!(source.telemetry().position_ms, 400);
+        assert!(source.session.is_none());
+
+        source.control(SourceControl::SetLoop(true)).unwrap();
+        source.control(SourceControl::Restart).unwrap();
+        poll(&mut source, 0);
+        assert!(source.session.as_ref().unwrap().native_loop);
+        source
+            .control(SourceControl::SetMarkPoints {
+                mark_in_ms: Some(0),
+                mark_out_ms: Some(200),
+            })
+            .unwrap();
+        assert!(source.session.is_none());
+        poll(&mut source, 0);
+        assert!(!source.session.as_ref().unwrap().native_loop);
+    }
+
+    #[test]
     fn backend_clones_reuse_verified_encoders() {
         let Ok(backend) = FfmpegCliBackend::probe() else {
             return;
@@ -1085,17 +1195,28 @@ impl VideoSource for MediaFileSource {
     }
 
     fn control(&mut self, cmd: SourceControl) -> Result<(), VideoError> {
-        let before = self.transport.position_us;
-        let previous_rate = self.transport.rate_milli();
-        if self.target.live || !self.transport.control(&cmd) {
+        if self.target.live {
             return Err(self.unsupported("media transport"));
         }
+        let decoder_position = self.transport.position_us;
+        let before = self.file_position_us();
+        let previous_rate = self.transport.rate_milli();
+        self.transport.position_us = before;
+        if !self.transport.control(&cmd) {
+            self.transport.position_us = decoder_position;
+            return Err(self.unsupported("media transport"));
+        }
+        let marked_native_loop = self.session.as_ref().is_some_and(|s| s.native_loop)
+            && (self.transport.mark_in_ms.is_some() || self.transport.end_ms.is_some());
         if before != self.transport.position_us
             || previous_rate != self.transport.rate_milli()
+            || marked_native_loop
             || matches!(cmd, SourceControl::Seek { .. } | SourceControl::Restart)
         {
             self.reset_session();
             self.stats.health = SourceHealth::Buffering;
+        } else {
+            self.transport.position_us = decoder_position;
         }
         if matches!(cmd, SourceControl::Pause | SourceControl::Play) {
             self.audio_start_us = None;
@@ -1127,6 +1248,7 @@ impl VideoSource for MediaFileSource {
     fn telemetry(&self) -> SourceTelemetry {
         let mut stats = self.stats.clone();
         self.transport.telemetry(&mut stats);
+        stats.position_ms = self.file_position_us() / 1_000;
         stats.frames_decoded = self.ordinal
             + self
                 .session
@@ -1230,6 +1352,7 @@ impl MediaFileSource {
             Duration::from_millis(1_500)
         };
         let disconnected = self.target.live && (finished || session.last_frame.elapsed() > timeout);
+        let native_loop = session.native_loop;
         if early_failure && self.fallback() {
             return;
         }
@@ -1245,15 +1368,32 @@ impl MediaFileSource {
             self.deliver_audio(tick.dt_us);
             if self.stats.health == SourceHealth::Ready && !self.target.live {
                 let dt = self.file_elapsed(tick.dt_us);
-                let end = self.transport.advance(dt);
-                if end || (finished && self.metadata.duration_ms == 0) {
-                    if !end {
-                        self.transport.finish();
-                    }
-                    self.reset_session();
-                }
+                self.advance_file(dt, native_loop, finished);
             }
         }
+    }
+
+    fn advance_file(&mut self, dt_us: u64, native_loop: bool, finished: bool) {
+        if native_loop {
+            // Raw video PTS continue increasing across repeats. Only the reported
+            // position wraps, and disabling loop takes effect at the next boundary.
+            let before = self.transport.position_us;
+            self.transport.advance_position(dt_us);
+            let wrapped = self
+                .transport
+                .end_us()
+                .is_some_and(|duration| before / duration != self.transport.position_us / duration);
+            if !finished && (self.transport.looping || !wrapped) {
+                return;
+            }
+        } else if self.transport.advance(dt_us) {
+            self.reset_session();
+            return;
+        } else if !finished || self.metadata.duration_ms != 0 {
+            return;
+        }
+        self.transport.finish();
+        self.reset_session();
     }
 
     fn file_elapsed(&mut self, fallback_dt: u64) -> u64 {

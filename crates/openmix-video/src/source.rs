@@ -105,7 +105,7 @@ pub(crate) struct Transport {
     pub state: InputState,
     pub position_us: u64,
     pub duration_ms: u64,
-    pub start_ms: u64,
+    pub mark_in_ms: Option<u64>,
     pub end_ms: Option<u64>,
     pub looping: bool,
     rate_milli: u64,
@@ -117,7 +117,7 @@ impl Transport {
             state: InputState::Paused,
             position_us: 0,
             duration_ms,
-            start_ms: 0,
+            mark_in_ms: None,
             end_ms: None,
             looping: false,
             rate_milli: 1_000,
@@ -133,21 +133,22 @@ impl Transport {
     }
 
     pub fn control(&mut self, cmd: &SourceControl) -> bool {
+        let start_ms = self.mark_in_ms.unwrap_or(0);
         match *cmd {
             SourceControl::Play => {
                 if self.state == InputState::Completed {
-                    self.position_us = self.start_ms * 1_000;
+                    self.position_us = start_ms.saturating_mul(1_000);
                 }
                 self.state = InputState::Running;
             }
             SourceControl::Pause => self.state = InputState::Paused,
             SourceControl::Restart => {
-                self.position_us = self.start_ms.saturating_mul(1_000);
+                self.position_us = start_ms.saturating_mul(1_000);
                 self.state = InputState::Running;
             }
             SourceControl::Seek { position_ms, .. } => {
                 self.position_us = position_ms
-                    .max(self.start_ms)
+                    .max(start_ms)
                     .saturating_mul(1_000)
                     .min(self.end_us().unwrap_or(u64::MAX));
                 if self.state == InputState::Completed {
@@ -167,9 +168,11 @@ impl Transport {
                 mark_in_ms,
                 mark_out_ms,
             } => {
-                self.start_ms = mark_in_ms.unwrap_or(0);
+                self.mark_in_ms = mark_in_ms;
                 self.end_ms = mark_out_ms;
-                self.position_us = self.position_us.max(self.start_ms.saturating_mul(1_000));
+                self.position_us = self
+                    .position_us
+                    .max(mark_in_ms.unwrap_or(0).saturating_mul(1_000));
             }
             _ => return false,
         }
@@ -180,9 +183,7 @@ impl Transport {
         if self.state != InputState::Running {
             return false;
         }
-        self.position_us = self
-            .position_us
-            .saturating_add(dt_us.saturating_mul(self.rate_milli) / 1_000);
+        self.advance_position(dt_us);
         if let Some(end) = self.end_us()
             && self.position_us >= end
         {
@@ -192,13 +193,19 @@ impl Transport {
         false
     }
 
+    pub fn advance_position(&mut self, dt_us: u64) {
+        self.position_us = self
+            .position_us
+            .saturating_add(dt_us.saturating_mul(self.rate_milli) / 1_000);
+    }
+
     pub const fn rate_milli(&self) -> u64 {
         self.rate_milli
     }
 
     pub fn finish(&mut self) {
         if self.looping {
-            self.position_us = self.start_ms.saturating_mul(1_000);
+            self.position_us = self.mark_in_ms.unwrap_or(0).saturating_mul(1_000);
         } else {
             self.position_us = self.end_us().unwrap_or(self.position_us);
             self.state = InputState::Completed;

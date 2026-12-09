@@ -421,7 +421,7 @@ impl StudioApp {
                     mix,
                     position: if tbar.position >= 0.5 { 1.0 } else { 0.0 },
                 });
-            } else if (response.dragged() || response.drag_stopped())
+            } else if (response.clicked() || response.dragged() || response.drag_stopped())
                 && let Some(pointer) = pointer
             {
                 let raw = ((pointer.y - travel.top()) / travel.height()).clamp(0.0, 1.0);
@@ -429,7 +429,7 @@ impl StudioApp {
                     self.state.tbar_drag_start_y = pointer.y;
                     self.state.tbar_drag_start_raw = raw;
                 }
-                let release = response.drag_stopped();
+                let release = response.clicked() || response.drag_stopped();
                 self.apply_tbar(tbar, raw, release);
             } else if self.state.tbar_dragging
                 && !ui.input(|i| i.pointer.primary_down())

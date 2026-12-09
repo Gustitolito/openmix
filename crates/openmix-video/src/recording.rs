@@ -27,7 +27,7 @@ pub const MIN_START_DISK_BYTES: u64 = 512 * 1024 * 1024;
 pub const WARN_DISK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const STOP_DISK_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_RECORDING_STEM_CHARS: usize = 120;
-pub(crate) const GRACEFUL_DRAIN_TIMEOUT: Duration = Duration::from_secs(4);
+pub(crate) const GRACEFUL_DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_millis(740);
 
 pub trait DiskSpace: Send + Sync + std::fmt::Debug {
@@ -533,7 +533,7 @@ fn apply_encoding(
     cmd: &mut Command,
     options: &EncoderOptions,
     (kind, encoder): (EncoderPreference, &str),
-    (w, h, _): (u32, u32, PixelFormat),
+    (w, h, in_format): (u32, u32, PixelFormat),
 ) -> Result<(), VideoError> {
     let settings = &options.video;
     let width = settings.width.unwrap_or(w) & !1;
@@ -549,26 +549,26 @@ fn apply_encoding(
         + u64::from(rate.den) / 2)
         / u64::from(rate.den))
     .max(1);
-    let pix_fmt = if settings.codec == VideoCodec::ProRes422 {
-        "yuv422p10le"
-    } else {
-        "yuv420p"
-    };
-    let mut filter = if (width, height) == (w, h) {
-        String::new()
-    } else {
-        format!("scale={width}:{height},")
-    };
-    if kind == EncoderPreference::Vaapi {
-        cmd.args(["-vaapi_device", "/dev/dri/renderD128"]);
-        filter.push_str("format=nv12,hwupload");
-    } else {
-        filter.push_str("format=");
-        filter.push_str(pix_fmt);
+    let resized = (width, height) != (w, h);
+    let prores = settings.codec == VideoCodec::ProRes422;
+    let vaapi = kind == EncoderPreference::Vaapi;
+    if in_format != PixelFormat::Nv12 || resized || prores || vaapi {
+        let mut filter = if resized {
+            format!("scale={width}:{height},")
+        } else {
+            String::new()
+        };
+        filter.push_str(if vaapi {
+            cmd.args(["-vaapi_device", "/dev/dri/renderD128"]);
+            "format=nv12,hwupload"
+        } else if prores {
+            "format=yuv422p10le"
+        } else {
+            "format=yuv420p"
+        });
+        cmd.args(["-vf", &filter]);
     }
     cmd.args([
-        "-vf",
-        &filter,
         "-c:v",
         encoder,
         "-threads:v",
@@ -657,6 +657,76 @@ fn apply_encoding(
     Ok(())
 }
 
+#[test]
+fn encoding_filters_only_when_conversion_is_needed() {
+    use EncoderPreference::{Amf, Nvenc, Qsv, Software, Vaapi};
+    use PixelFormat::{Nv12, Rgba8};
+    use VideoCodec::{H264, Hevc, ProRes422};
+
+    for (codec, kind, encoder, format, width, expected) in [
+        (H264, Nvenc, "h264_nvenc", Nv12, None, None),
+        (Hevc, Nvenc, "hevc_nvenc", Nv12, None, None),
+        (H264, Software, "libx264", Nv12, None, None),
+        (Hevc, Software, "libx265", Nv12, None, None),
+        (Hevc, Qsv, "hevc_qsv", Nv12, None, None),
+        (H264, Amf, "h264_amf", Nv12, None, None),
+        (
+            H264,
+            Nvenc,
+            "h264_nvenc",
+            Rgba8,
+            None,
+            Some("format=yuv420p"),
+        ),
+        (
+            Hevc,
+            Nvenc,
+            "hevc_nvenc",
+            Nv12,
+            Some(1280),
+            Some("scale=1280:1080,format=yuv420p"),
+        ),
+        (
+            ProRes422,
+            Software,
+            "prores_ks",
+            Nv12,
+            None,
+            Some("format=yuv422p10le"),
+        ),
+        (
+            H264,
+            Vaapi,
+            "h264_vaapi",
+            Nv12,
+            None,
+            Some("format=nv12,hwupload"),
+        ),
+    ] {
+        let options = EncoderOptions {
+            video: VideoEncodeSettings {
+                codec,
+                width,
+                ..VideoEncodeSettings::default()
+            },
+            fps: FrameRate::new(60, 1),
+            audio_tracks: 0,
+            audio_codec: AudioEncoderCodec::AacLc,
+            audio_bitrate: 128,
+            events: None,
+        };
+        let mut cmd = Command::new("ffmpeg");
+        apply_encoding(&mut cmd, &options, (kind, encoder), (1920, 1080, format)).unwrap();
+        let args: Vec<_> = cmd.get_args().collect();
+        let filter = args.windows(2).find(|pair| pair[0] == "-vf");
+        assert_eq!(
+            filter.and_then(|pair| pair[1].to_str()),
+            expected,
+            "{encoder}, {format:?}"
+        );
+    }
+}
+
 fn write_audio(listener: &TcpListener, recv: &Receiver<PcmBlock>, cancel: &AtomicBool) {
     let Some(mut socket) = accept_audio(listener, cancel) else {
         return;
@@ -737,7 +807,7 @@ fn graceful_recording_drain_outlasts_shutdown_budget() {
     let drain = |timeout, shutdown, expect_cancel| {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
-        let closed_at = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+        let closed_at = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
         let mut encoder = EncoderWorker {
             input: None,
             audio: Vec::new(),
@@ -1047,7 +1117,7 @@ fn open_writer(
             path: path.to_owned(),
             container,
         },
-        300,
+        120,
     )
 }
 

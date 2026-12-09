@@ -660,11 +660,11 @@ impl BusReader {
         self.scratch.fill(0.0);
         if let Some(tap) = &mut self.tap {
             if tap.sample_rate() == 48_000 {
-                let _ = tap.pop_stereo_interleaved(&mut self.scratch);
+                read_bus_audio(tap.as_mut(), &mut self.scratch);
             } else {
                 let needed = (count * tap.sample_rate() as usize).div_ceil(48_000);
                 let mut samples = vec![0.0; needed * 2];
-                let _ = tap.pop_stereo_interleaved(&mut samples);
+                read_bus_audio(tap.as_mut(), &mut samples);
                 for (index, pair) in self.scratch.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                     let i = (index * tap.sample_rate() as usize / 48_000) * 2;
                     if let Some(samples) = samples.get(i..i + 2) {
@@ -680,6 +680,25 @@ impl BusReader {
         self.offset += count as u64;
         (&self.scratch, start)
     }
+}
+
+fn read_bus_audio(tap: &mut dyn AudioBusTap, samples: &mut [f32]) {
+    let rate = tap.sample_rate() as usize;
+    let backlog = tap.available_frames().saturating_sub(samples.len() / 2);
+    if backlog > rate / 50 {
+        // Keep 5 ms in reserve for the producer's next callback. Drop whole
+        // stereo frames so the output sample count and CFR timestamps stay fixed.
+        let mut stale = backlog - rate / 200;
+        let mut discarded = [0.0; 512];
+        while stale > 0 {
+            let frames = stale.min(discarded.len() / 2);
+            if tap.pop_stereo_interleaved(&mut discarded[..frames * 2]) != frames {
+                break;
+            }
+            stale -= frames;
+        }
+    }
+    tap.pop_stereo_interleaved(samples);
 }
 
 struct ActiveRecording {
@@ -1497,6 +1516,72 @@ mod tests {
     use super::*;
     use crate::{AudioEncoderCodec, Colorimetry, PixelFormat, RecordingContainer};
     use parking_lot::Mutex;
+    use std::sync::atomic::AtomicU64;
+
+    #[derive(Debug)]
+    struct FastAudioTap {
+        produced: Arc<AtomicU64>,
+        read: u64,
+    }
+
+    impl AudioBusTap for FastAudioTap {
+        fn pop_stereo_interleaved(&mut self, dst: &mut [f32]) -> usize {
+            let frames = self.available_frames().min(dst.len() / 2);
+            dst[..frames * 2].fill(0.25);
+            self.read += frames as u64;
+            frames
+        }
+
+        fn available_frames(&self) -> usize {
+            usize::try_from(self.produced.load(Ordering::Relaxed) - self.read).unwrap()
+        }
+
+        fn bus(&self) -> AudioBusId {
+            AudioBusId::Master
+        }
+
+        fn sample_rate(&self) -> u32 {
+            48_000
+        }
+
+        fn samples_read(&self) -> u64 {
+            self.read
+        }
+
+        fn dropped_frames(&self) -> u64 {
+            0
+        }
+    }
+
+    #[test]
+    fn bus_reader_bounds_backlog_under_audio_clock_overshoot() {
+        let produced = Arc::new(AtomicU64::new(0));
+        let mut reader = BusReader::new(AudioBusId::Master, None);
+        reader.tap = Some(Box::new(FastAudioTap {
+            produced: produced.clone(),
+            read: 0,
+        }));
+        let rate = FrameRate::new(60, 1);
+        let mut trims = 0;
+        let mut previous_read = 0;
+        for tick in 0..6_000 {
+            // One extra stereo frame per 2,000 is a +500 ppm overshoot.
+            produced.store((tick + 1) * 800 * 2_001 / 2_000, Ordering::Relaxed);
+            let (samples, offset) = reader.read(rate);
+            assert_eq!(offset, tick * 800);
+            assert_eq!(samples.len(), 1_600);
+            assert!(samples.iter().all(|&sample| sample > 0.0));
+            let tap = reader.tap.as_ref().unwrap();
+            assert!(tap.available_frames() <= 960);
+            let read = tap.samples_read();
+            if read - previous_read > 800 {
+                assert_eq!(tap.available_frames(), 240);
+                trims += 1;
+            }
+            previous_read = read;
+        }
+        assert!(trims >= 2);
+    }
 
     #[derive(Debug, Default)]
     struct QueuedReadbacks(Mutex<VecDeque<CompositorOutputFrame>>);

@@ -3,7 +3,7 @@ use std::{net::SocketAddr, time::Duration};
 use futures_util::{SinkExt, StreamExt};
 use openmix_api::ApiConfig;
 use openmix_app::StudioRuntime;
-use openmix_compositor::SurfaceTarget;
+use openmix_compositor::{ReadbackFormat, SurfaceTarget};
 use openmix_core::{
     CoreCommand, FrameRate, MixId, OverlayChannel, ProductionSettings, StudioEventKind,
 };
@@ -80,14 +80,19 @@ async fn e2e_01_headless_boot_renders_live_video_and_audio_meters() {
         let telemetry = backend.telemetry();
         telemetry.fps_actual > 0.0
             && telemetry.render_ms > 0.0
-            && studio.latest_readback().is_some_and(|frame| {
-                frame
-                    .data
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .any(|pixel| pixel[..3].iter().any(|&channel| channel > 100))
-            })
+            && studio
+                .latest_readback()
+                .is_some_and(|frame| match frame.format {
+                    ReadbackFormat::Nv12 => frame.data[..(frame.width * frame.height) as usize]
+                        .iter()
+                        .any(|&luma| luma > 100),
+                    ReadbackFormat::Rgba8 => frame
+                        .data
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|pixel| pixel[..3].iter().any(|&channel| channel > 100)),
+                })
             && backend
                 .surface_handles()
                 .iter()
