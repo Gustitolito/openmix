@@ -1,0 +1,182 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin: openmix.exe
+            archive_ext: zip
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            bin: openmix
+            archive_ext: tar.gz
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      TARGET: ${{ matrix.target }}
+      BIN_NAME: ${{ matrix.bin }}
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Validate release tag and workspace version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          tag_version="${RELEASE_TAG#v}"
+          cargo_version="$(awk -F'"' '{ sub(/\r$/, "") } /^\[workspace\.package\]/{in_pkg=1;next} /^\[/{in_pkg=0} in_pkg && /^version[ \t]*=/{print $2; exit}' Cargo.toml)"
+          if [[ "$tag_version" != "$cargo_version" ]]; then
+            echo "Tag version ($tag_version) does not match Cargo.toml workspace version ($cargo_version)" >&2
+            exit 1
+          fi
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux audio, desktop, and Vulkan packages
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev \
+            pkg-config \
+            mesa-vulkan-drivers \
+            libvulkan1 \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libx11-dev \
+            libdbus-1-dev
+
+      - name: Build release binary
+        run: cargo build --release --locked -p openmix-app
+
+      - name: Package Windows release archive
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = "openmix-$env:RELEASE_TAG-$env:TARGET"
+          $archive = "$stage.zip"
+          New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
+          Copy-Item "target/release/$env:BIN_NAME" "$stage/"
+          Copy-Item README.md, LICENSE, CHANGELOG.md "$stage/"
+          Compress-Archive -Path $stage -DestinationPath "dist/$archive" -Force
+          $hash = (Get-FileHash "dist/$archive" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $archive" | Out-File -FilePath "dist/$archive.sha256" -Encoding ascii -NoNewline
+          "`n" | Out-File -FilePath "dist/$archive.sha256" -Encoding ascii -Append -NoNewline
+
+      - name: Package Linux release archive
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="openmix-${RELEASE_TAG}-${TARGET}"
+          archive="${stage}.tar.gz"
+          mkdir -p "$stage" dist
+          cp "target/release/${BIN_NAME}" "${stage}/"
+          chmod +x "${stage}/${BIN_NAME}"
+          cp README.md LICENSE CHANGELOG.md "${stage}/"
+          tar -czf "dist/${archive}" "$stage"
+          (cd dist && sha256sum "$archive" > "${archive}.sha256")
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: Combine checksums and extract release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          LC_ALL=C sort dist/*.sha256 > dist/SHA256SUMS.txt
+          rm -f dist/*.sha256
+          cat dist/SHA256SUMS.txt
+
+          version="${RELEASE_TAG#v}"
+          awk -v ver="$version" '
+            { sub(/\r$/, "") }
+            index($0, "## [" ver "]") == 1 { printing=1; next }
+            /^## \[/ && printing { exit }
+            printing { print }
+          ' CHANGELOG.md > release_notes.md
+
+          if [[ ! -s release_notes.md ]]; then
+            echo "OpenMix ${RELEASE_TAG}" > release_notes.md
+          fi
+
+      - name: Create or update GitHub Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          prerelease_flag=()
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            prerelease_flag=(--prerelease)
+          fi
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" \
+              --title "OpenMix ${RELEASE_TAG}" \
+              --notes-file release_notes.md \
+              ${prerelease_flag[@]+"${prerelease_flag[@]}"}
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* \
+              --title "OpenMix ${RELEASE_TAG}" \
+              --notes-file release_notes.md \
+              ${prerelease_flag[@]+"${prerelease_flag[@]}"}
+          fi
