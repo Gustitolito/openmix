@@ -187,13 +187,13 @@ impl EncoderWorker {
         }
     }
 
-    pub(crate) fn push(&mut self, frame: CompositorOutputFrame) -> Result<(), VideoError> {
+    pub(crate) fn push(&mut self, frame: CompositorOutputFrame) -> Result<bool, VideoError> {
         let input = self.input.as_ref().ok_or(VideoError::EngineDisconnected)?;
         match input.try_send(frame) {
-            Ok(()) => Ok(()),
+            Ok(()) => Ok(true),
             Err(crossbeam_channel::TrySendError::Full(_)) => {
                 self.dropped += 1;
-                Ok(())
+                Ok(false)
             }
             Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
                 Err(VideoError::EngineDisconnected)
@@ -554,12 +554,18 @@ fn apply_encoding(
     } else {
         "yuv420p"
     };
-    let filter = if kind == EncoderPreference::Vaapi {
-        cmd.args(["-vaapi_device", "/dev/dri/renderD128"]);
-        format!("scale={width}:{height},format=nv12,hwupload")
+    let mut filter = if (width, height) == (w, h) {
+        String::new()
     } else {
-        format!("scale={width}:{height},format={pix_fmt}")
+        format!("scale={width}:{height},")
     };
+    if kind == EncoderPreference::Vaapi {
+        cmd.args(["-vaapi_device", "/dev/dri/renderD128"]);
+        filter.push_str("format=nv12,hwupload");
+    } else {
+        filter.push_str("format=");
+        filter.push_str(pix_fmt);
+    }
     cmd.args([
         "-vf",
         &filter,
@@ -967,6 +973,16 @@ impl RecordingSink {
         });
         Ok(())
     }
+    pub(crate) fn push_video_frame_checked(
+        &mut self,
+        frame: CompositorOutputFrame,
+    ) -> Result<bool, VideoError> {
+        if self.paused || self.stopped {
+            return Ok(false);
+        }
+        self.rotate_if_due(frame.geometry())?;
+        self.writer.push(frame)
+    }
 }
 
 impl VideoSink for RecordingSink {
@@ -975,11 +991,7 @@ impl VideoSink for RecordingSink {
     }
 
     fn push_video_frame(&mut self, frame: CompositorOutputFrame) -> Result<(), VideoError> {
-        if self.paused || self.stopped {
-            return Ok(());
-        }
-        self.rotate_if_due(frame.geometry())?;
-        self.writer.push(frame)
+        self.push_video_frame_checked(frame).map(|_| ())
     }
 
     fn push_audio_interleaved(

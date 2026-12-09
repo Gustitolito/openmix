@@ -647,7 +647,10 @@ impl CompositorContext {
             let external = self.resources.rings[OutputSlot::External.index()]
                 .as_ref()
                 .and_then(OutputRing::write_texture);
-            match (external, readback.claim(tick_id, deadline)) {
+            match (
+                external,
+                readback.claim(tick_id, deadline, self.config.readback_reuse_leased_slots),
+            ) {
                 (Some(tex), Some(slot)) => {
                     let nv12 = self
                         .resources

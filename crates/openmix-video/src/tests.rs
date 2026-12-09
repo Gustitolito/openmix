@@ -304,10 +304,10 @@ fn wait_for(mut predicate: impl FnMut() -> bool) {
     }
 }
 
-struct Fixture(PathBuf);
+pub(crate) struct Fixture(PathBuf);
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let path = std::env::temp_dir().join(format!("openmix-video-test-{}", InputId::new()));
         std::fs::create_dir_all(&path).unwrap();
         Self(path)
@@ -843,7 +843,7 @@ fn vid_13_disk_preflight_and_finalize() {
     );
 }
 
-fn ffmpeg() -> Option<FfmpegCliBackend> {
+pub(crate) fn ffmpeg() -> Option<FfmpegCliBackend> {
     match FfmpegCliBackend::probe() {
         Ok(backend) => Some(backend),
         Err(VideoError::BackendUnavailable {
@@ -878,7 +878,7 @@ fn software_video() -> VideoEncodeSettings {
     }
 }
 
-fn record_config(dir: &Fixture, container: RecordingContainer) -> RecordingConfig {
+pub(crate) fn record_config(dir: &Fixture, container: RecordingContainer) -> RecordingConfig {
     RecordingConfig {
         directory: dir.path().into(),
         container,

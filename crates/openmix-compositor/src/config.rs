@@ -33,6 +33,9 @@ pub struct CompositorConfig {
     pub external_route: OutputRoutingSource,
     /// `None` disables the GPU -> CPU readback ring.
     pub readback_format: Option<ReadbackFormat>,
+    /// Replace the CPU buffer of an idle readback slot if a consumer still holds it
+    /// and all other slots are busy. Defaults to dropping the new copy in that case.
+    pub readback_reuse_leased_slots: bool,
     pub multiview: MultiviewConfig,
 }
 
@@ -50,6 +53,7 @@ impl Default for CompositorConfig {
             enable_aux_mixes: [true; 3],
             external_route: OutputRoutingSource::Program,
             readback_format: None,
+            readback_reuse_leased_slots: false,
             multiview: MultiviewConfig::default(),
         }
     }

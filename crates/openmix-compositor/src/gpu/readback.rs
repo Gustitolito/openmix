@@ -95,10 +95,23 @@ impl ReadbackRing {
     }
 
     /// Claims an idle slot for this tick, or `None` when the ring is saturated.
-    pub fn claim(&mut self, tick_id: u64, pts_ns: u64) -> Option<usize> {
-        let index = self.slots.iter().position(|s| {
+    pub fn claim(&mut self, tick_id: u64, pts_ns: u64, reuse_leased: bool) -> Option<usize> {
+        let reusable = self.slots.iter().position(|s| {
             s.state.load(Ordering::Acquire) == IDLE && Arc::strong_count(&s.data) == 1
-        })?;
+        });
+        let index = if let Some(index) = reusable {
+            index
+        } else if reuse_leased {
+            let index = self
+                .slots
+                .iter()
+                .position(|s| s.state.load(Ordering::Acquire) == IDLE)?;
+            let slot = &mut self.slots[index];
+            slot.data = Arc::from(vec![0; slot.data.len()]);
+            index
+        } else {
+            return None;
+        };
         let slot = &mut self.slots[index];
         slot.tick_id = tick_id;
         slot.pts_ns = pts_ns;

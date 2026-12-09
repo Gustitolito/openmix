@@ -1,10 +1,15 @@
-use std::{collections::HashMap, sync::Arc, time::Instant};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+    time::Instant,
+};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use openmix_compositor::{
     AlphaMode, ChromaSiting, ColorMatrix, ColorRange, CompositorConfig, CompositorContext,
     CompositorFrameView, CompositorPixelFormat, ReadbackFormat, ReadbackFrame, SharedTextureHandle,
-    VideoPlaneRef, config::UiTextureShare,
+    VideoPlaneRef,
+    config::{UiTextureShare, deadline_ns},
 };
 use openmix_core::{InputId, MixId, OutputRoutingSource, StudioStore};
 use openmix_ui::TelemetrySnapshot;
@@ -16,14 +21,29 @@ use parking_lot::Mutex;
 
 use crate::readback::RouteReadback;
 
+const READBACK_QUEUE_CAPACITY: usize = 4;
+
 #[derive(Debug, Default)]
 pub(crate) struct VideoBridge {
     inputs: Mutex<HashMap<InputId, Option<Arc<VideoFrame>>>>,
-    readback: Mutex<HashMap<OutputRoutingSource, ReadbackFrame>>,
+    readback: Mutex<HashMap<OutputRoutingSource, VecDeque<ReadbackFrame>>>,
     requested_routes: Mutex<HashMap<OutputRoutingSource, Instant>>,
     pub(crate) latest: ArcSwapOption<ReadbackFrame>,
     pub(crate) telemetry: ArcSwap<TelemetrySnapshot>,
     pub(crate) surfaces: ArcSwap<Arc<[SharedTextureHandle]>>,
+}
+
+impl VideoBridge {
+    fn queue_readback(&self, source: OutputRoutingSource, frame: ReadbackFrame) {
+        let mut queues = self.readback.lock();
+        let queue = queues
+            .entry(source)
+            .or_insert_with(|| VecDeque::with_capacity(READBACK_QUEUE_CAPACITY));
+        if queue.len() == READBACK_QUEUE_CAPACITY {
+            queue.pop_front();
+        }
+        queue.push_back(frame);
+    }
 }
 
 impl CompositorFrameSink for VideoBridge {
@@ -45,7 +65,7 @@ impl CompositorOutputTap for VideoBridge {
                 self.requested_routes.lock().insert(source, Instant::now());
             }
         }
-        let frame = self.readback.lock().remove(&source)?;
+        let frame = self.readback.lock().get_mut(&source)?.pop_front()?;
         let (format, colorimetry) = match frame.format {
             ReadbackFormat::Rgba8 => (PixelFormat::Rgba8, Colorimetry::SRGB_FULL),
             ReadbackFormat::Nv12 => (PixelFormat::Nv12, Colorimetry::HD_BT709_LIMITED),
@@ -98,6 +118,13 @@ impl Renderer {
         let start = Instant::now();
         let snapshot = store.load_snapshot();
         let production = &snapshot.production;
+        let rate = production.frame_rate;
+        // MasterClock reports integral microseconds, so round back to its frame index.
+        let interval = u128::from(rate.den) * 1_000_000;
+        let tick = (u128::from(media_us) * u128::from(rate.num) + interval / 2) / interval;
+        let tick = u64::try_from(tick).unwrap_or(u64::MAX);
+        // Source timestamps can jump on loops and seeks. GPU scheduling uses studio time.
+        let pts_ns = deadline_ns(tick, rate);
         let config = self.context.config();
         self.frames
             .retain(|id, _| snapshot.input_by_id(*id).is_some());
@@ -116,7 +143,7 @@ impl Renderer {
                 },
             )?;
             for (&id, frame) in &self.frames {
-                submit(&mut context, id, frame)?;
+                submit(&mut context, id, frame, pts_ns)?;
             }
             self.context = context;
             self.routes.clear();
@@ -137,7 +164,7 @@ impl Renderer {
                     .get(&id)
                     .is_none_or(|old| !Arc::ptr_eq(old, &frame))
             {
-                match submit(&mut self.context, id, &frame) {
+                match submit(&mut self.context, id, &frame, pts_ns) {
                     Ok(()) => {
                         self.frames.insert(id, frame);
                     }
@@ -145,21 +172,17 @@ impl Renderer {
                 }
             }
         }
-        let rate = production.frame_rate;
-        // MasterClock reports integral microseconds, so round back to its frame index.
-        let interval = u128::from(rate.den) * 1_000_000;
-        let tick = (u128::from(media_us) * u128::from(rate.num) + interval / 2) / interval;
-        let result = self.context.render_tick(
-            u64::try_from(tick).unwrap_or(u64::MAX),
-            &snapshot,
-            &store.load_meters(),
-        )?;
+        let result = self
+            .context
+            .render_tick(tick, &snapshot, &store.load_meters())?;
         self.publish_surfaces();
         while let Some(readback) = self.context.try_pop_readback() {
             self.bridge.latest.store(Some(Arc::new(readback.clone())));
-            let mut queued = self.bridge.readback.lock();
-            queued.insert(OutputRoutingSource::Mix(MixId::Main), readback.clone());
-            queued.insert(readback.source, readback);
+            let main = OutputRoutingSource::Mix(MixId::Main);
+            if readback.source != main {
+                self.bridge.queue_readback(main, readback.clone());
+            }
+            self.bridge.queue_readback(readback.source, readback);
         }
         self.harvest_routes();
         self.dropped += result.dropped_output_ring_full + result.dropped_readback_ring_full;
@@ -228,7 +251,7 @@ impl Renderer {
         for (&source, copy) in &mut self.routes {
             copy.harvest(source);
             if let Some(frame) = copy.ready.take() {
-                self.bridge.readback.lock().insert(source, frame);
+                self.bridge.queue_readback(source, frame);
             }
             if let Some(outputs) = &outputs {
                 let view = match source {
@@ -257,6 +280,7 @@ fn submit(
     context: &mut CompositorContext,
     id: InputId,
     frame: &VideoFrame,
+    pts_ns: u64,
 ) -> Result<(), openmix_compositor::CompositorError> {
     let Some(source) = frame.cpu_planes() else {
         return Ok(());
@@ -283,7 +307,7 @@ fn submit(
         CompositorFrameView {
             width: frame.width,
             height: frame.height,
-            pts_ns: u64::try_from(frame.pts.to_nanos()).unwrap_or_default(),
+            pts_ns,
             format,
             matrix: match frame.colorimetry.space {
                 ColorSpace::Bt601 => ColorMatrix::Bt601,
@@ -319,6 +343,144 @@ mod tests {
     use openmix_video::{FrameBufferPool, FrameInfo, Rational, RationalTimestamp};
 
     use super::*;
+
+    #[test]
+    fn bridge_keeps_the_four_newest_readbacks_in_fifo_order_per_route() {
+        let bridge = VideoBridge::default();
+        let program = OutputRoutingSource::Program;
+        let main = OutputRoutingSource::Mix(MixId::Main);
+        for (source, tick_id) in [(main, 0)]
+            .into_iter()
+            .chain((1..=5).map(|tick| (program, tick)))
+        {
+            bridge.queue_readback(
+                source,
+                ReadbackFrame {
+                    source,
+                    tick_id,
+                    pts_ns: 0,
+                    frame_rate: openmix_core::FrameRate::default(),
+                    width: 1,
+                    height: 1,
+                    format: ReadbackFormat::Rgba8,
+                    matrix: ColorMatrix::SrgbIdentity,
+                    range: ColorRange::Full,
+                    data: Arc::from([0, 0, 0, 255]),
+                },
+            );
+        }
+        for (source, expected) in [(program, &[2, 3, 4, 5][..]), (main, &[0][..])] {
+            for &expected_tick in expected {
+                assert!(matches!(
+                    bridge.try_recv_output(source),
+                    Some(CompositorOutputFrame::TightReadback { tick_id, .. }) if tick_id == expected_tick
+                ));
+            }
+            assert!(bridge.try_recv_output(source).is_none());
+        }
+    }
+
+    fn solid_frame(
+        pool: &FrameBufferPool,
+        production: &ProductionSettings,
+        id: InputId,
+        pts_ms: i64,
+        color: [u8; 4],
+    ) -> Arc<VideoFrame> {
+        let mut planes = pool.acquire(64, 64, PixelFormat::Rgba8).unwrap();
+        for pixel in planes.plane_bytes_mut(0).unwrap().as_chunks_mut::<4>().0 {
+            *pixel = color;
+        }
+        Arc::new(
+            FrameInfo {
+                source_id: Some(id),
+                sequence: 0,
+                pts: RationalTimestamp::from_micros(pts_ms * 1000),
+                duration: Rational::frame_period(production.frame_rate),
+                width: 64,
+                height: 64,
+                format: PixelFormat::Rgba8,
+                colorimetry: Colorimetry::SRGB_FULL,
+                alpha: openmix_video::AlphaMode::Opaque,
+            }
+            .with_planes(planes),
+        )
+    }
+
+    #[test]
+    fn compositor_uses_studio_deadlines_through_media_loops_and_seeks() {
+        let mut production = ProductionSettings {
+            width: 64,
+            height: 64,
+            ..ProductionSettings::default()
+        };
+        let context =
+            crate::open_headless_device(crate::compositor_config(&production, 1)).unwrap();
+        let bridge = Arc::new(VideoBridge::default());
+        let mut renderer = Renderer::new(context, bridge.clone());
+        let mut engine = StudioEngine::new(production.clone());
+        let id = InputId::new();
+        engine
+            .apply(CoreCommand::AddInput {
+                id: Some(id),
+                title: "Looping MP4".into(),
+                short_title: None,
+                category: InputCategory::None,
+                source: InputSourceConfig::VideoFile {
+                    path: "loop.mp4".into(),
+                },
+                insert_at: None,
+                auto_assign_bus: false,
+            })
+            .unwrap();
+        engine
+            .apply(CoreCommand::CutDirect {
+                mix: MixId::Main,
+                input: id,
+            })
+            .unwrap();
+        let store = StudioStore::new(engine.snapshot());
+        let pool = FrameBufferPool::default();
+        let stats = VideoTelemetrySnapshot::default();
+        let target = SurfaceTarget::Program(MixId::Main);
+        let seek_color = [0, 255, 255, 255];
+        for (tick, (pts_ms, color)) in (1800..).zip([
+            (29_967, [255, 0, 0, 255]),
+            (0, [0, 255, 0, 255]),
+            (33, [0, 0, 255, 255]),
+            (66, [255, 255, 0, 255]),
+            (0, [255, 0, 255, 255]),
+            (40_000, seek_color),
+        ]) {
+            bridge.submit_input_frame(id, solid_frame(&pool, &production, id, pts_ms, color));
+            renderer
+                .render(tick * 1_000_000 / 60, &store, &stats)
+                .unwrap();
+            let pixels = renderer.context.read_surface_blocking(target).unwrap();
+            assert_eq!(
+                &pixels[(32 * 64 + 32) * 4..][..4],
+                &color,
+                "media PTS {pts_ms} ms"
+            );
+        }
+        // Both alias queues are unread. The staging ring must still deliver new frames.
+        assert!(
+            bridge
+                .latest
+                .load()
+                .as_ref()
+                .is_some_and(|frame| frame.tick_id >= 1804)
+        );
+
+        production.frame_rate.num = 30;
+        engine
+            .apply(CoreCommand::SetProductionSettings(production))
+            .unwrap();
+        store.publish_snapshot(Arc::new(engine.snapshot()));
+        renderer.render(30_100_000, &store, &stats).unwrap();
+        let pixels = renderer.context.read_surface_blocking(target).unwrap();
+        assert_eq!(&pixels[(32 * 64 + 32) * 4..][..4], &seek_color);
+    }
 
     #[test]
     fn growing_to_six_inputs_composites_new_sources_and_preserves_still_frames() {
@@ -367,23 +529,7 @@ mod tests {
                     auto_assign_bus: false,
                 })
                 .unwrap();
-            let mut planes = pool.acquire(64, 64, PixelFormat::Rgba8).unwrap();
-            for pixel in planes.plane_bytes_mut(0).unwrap().as_chunks_mut::<4>().0 {
-                *pixel = color;
-            }
-            let frame = FrameInfo {
-                source_id: Some(id),
-                sequence: 0,
-                pts: RationalTimestamp::from_micros(0),
-                duration: Rational::frame_period(production.frame_rate),
-                width: 64,
-                height: 64,
-                format: PixelFormat::Rgba8,
-                colorimetry: Colorimetry::SRGB_FULL,
-                alpha: openmix_video::AlphaMode::Opaque,
-            }
-            .with_planes(planes);
-            bridge.submit_input_frame(id, Arc::new(frame));
+            bridge.submit_input_frame(id, solid_frame(&pool, &production, id, 0, color));
             if index == 3 {
                 store.publish_snapshot(Arc::new(engine.snapshot()));
                 renderer.render(0, &store, &stats).unwrap();
