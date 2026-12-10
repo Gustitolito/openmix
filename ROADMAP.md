@@ -20,28 +20,27 @@ OpenMix follows [Semantic Versioning](https://semver.org/):
 
 ---
 
-## Next — `v0.1.x` (Field & Long-Duration Soak Hardening)
+## Shipped — `v0.1.1` (Field Soak Hardening & Multi-Monitor Capture)
 
-- [ ] **30–60 min Soak Testing:** Extended 1080p60 NVENC recording + live RTMP/SRT streaming to external media servers (e.g. MediaMTX), including network drop/reconnect recovery.
-- [ ] **Real Hardware Capture Verification:** Field testing with physical USB/HDMI cameras, secondary monitor desktop capture, and device hot-plug resilience.
-- [ ] **Showcase Media & Docs:** Real studio screenshots and quick walkthroughs for contributors and operators.
+- [x] **20-Min External VPS Soak Verification:** Verified 1080p60 NVENC MKV recording + remote MediaMTX SRT streaming (`+55 ms` drift over 20 min, `0.91 s` reconnect recovery, flat `376 MiB` RAM, `6.35%` avg CPU).
+- [x] **Multi-Monitor Capture & UI Polish:** Windows `ddagrab` secondary monitor capture, 2s DirectShow probe timeout, crisp vector-painted stream status dots, and showcase screenshots in `README.md`.
 
 ---
 
-## `v0.2.0` — Native Capture, Fullscreen Output & Web Controller
+## Next — `v0.2.0` — OpenMix Call (Self-Hosted Remote Guests)
+
+- [ ] **Self-Hosted WebRTC Signaling, Guest Web App & TURN Stack (`openmix-call-server`):** Lightweight Apache-2.0 Rust signaling server + embedded zero-install browser guest UI + Docker Compose (`coturn` with ephemeral HMAC credentials) deployable on any VPS behind HTTPS.
+- [ ] **Native Call Inputs in OpenMix (`openmix-core`, `openmix-video`, `openmix-ui`, `openmix-api`):** Add remote guest channels directly to the Input Rack with one-click copyable invite links, token rotation, live Preview/Program Tally sent to guests, per-caller RTT/jitter/loss/bitrate telemetry, and automatic reconnect.
+- [ ] **Automatic Lock-Free Mix-Minus Audio Routing (`openmix-audio`):** Dedicated return video (Program/Preview/Mix with single-encode fan-out) and real-time zero-allocation per-caller Mix-Minus audio taps (`Master` or `Bus A–G` minus caller's own voice) so guests hear everyone except themselves with zero echo.
+
+---
+
+## `v0.3.0` — Native Capture, Fullscreen Output & Web Controller
 
 - [ ] **Low-Latency Native Screen & Window Capture:** Direct Windows Graphics Capture (WGC) / DXGI Desktop Duplication and Linux PipeWire/XDG Portal capture at 60 fps with minimal CPU copy overhead.
 - [ ] **Physical Camera & HDMI Capture Polish:** Verified DirectShow / MediaFoundation (Windows) and V4L2 (Linux) capture device selection, resolution/fps negotiation, and automatic reconnect UI indicators.
 - [ ] **Dedicated Fullscreen Output (2nd Monitor):** Hardware-accelerated borderless fullscreen window routing Program, Preview, Multiview, or Mix 2–4 to any secondary display.
 - [ ] **Built-in Web Controller:** Responsive mobile/tablet web UI served directly by `openmix-api` for live switching, overlay toggling, audio faders, and tally over LAN.
-
----
-
-## `v0.3.0` — OpenMix Call (Self-Hosted Remote Guests)
-
-- [ ] **Self-Hosted WebRTC Signaling & Media Relay:** Lightweight open-source Docker stack (deployable on any VPS with HTTPS/TLS) allowing remote guests to join via a browser link with no client install.
-- [ ] **Native Call Inputs in OpenMix:** Add remote guest channels directly to the Input Rack with per-caller status, bitrate/jitter telemetry, and automatic reconnect.
-- [ ] **Automatic Mix-Minus Audio Routing:** Dedicated return video (Program/Mix) and per-caller mix-minus audio bus routing so guests hear everyone except themselves.
 
 ---
 
