@@ -75,6 +75,10 @@ impl AudioBridgeFactory for IsoAudioBridge {
     fn attach_bus_tap(&self, bus: AudioBusId) -> Option<Box<dyn AudioBusTap>> {
         self.upstream.as_ref()?.attach_bus_tap(bus)
     }
+
+    fn attach_mix_minus_tap(&self, bus: AudioBusId, id: InputId) -> Option<Box<dyn AudioBusTap>> {
+        self.upstream.as_ref()?.attach_mix_minus_tap(bus, id)
+    }
 }
 
 #[derive(Debug)]
