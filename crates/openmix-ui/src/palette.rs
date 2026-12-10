@@ -24,6 +24,15 @@ pub const METER_YELLOW: Color32 = Color32::from_rgb(0xfd, 0xd8, 0x35);
 pub const METER_RED: Color32 = TALLY_PROGRAM;
 pub const METER_CLIP: Color32 = Color32::from_rgb(0xff, 0x17, 0x44);
 
+pub(crate) const SETTINGS_LABEL: &str = "Cfg";
+pub(crate) const MENU_LABEL: &str = "v";
+pub(crate) const PLAY_LABEL: &str = ">";
+pub(crate) const PAUSE_LABEL: &str = "||";
+pub(crate) const LOOP_LABEL: &str = "Loop";
+pub(crate) const RESET_LABEL: &str = "Rst";
+pub(crate) const SEND_TO_MASTER_LABEL: &str = ">M";
+pub(crate) const AUDIO_LABEL: &str = "Audio";
+
 pub(crate) const CATEGORIES: [InputCategory; 8] = [
     InputCategory::Red,
     InputCategory::Orange,

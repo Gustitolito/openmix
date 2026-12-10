@@ -115,26 +115,9 @@ impl ScreenCaptureBackend for PlatformCaptureBackend {
         let rate = self.production.frame_rate;
         let fps = format!("{}/{}", rate.num, rate.den);
         let (destination, options) = if cfg!(windows) {
-            let target = match target {
-                ScreenCaptureTarget::Display(0) => "desktop".into(),
-                ScreenCaptureTarget::Display(_) => {
-                    return Err(capture_error(
-                        "display",
-                        "display adapter required for secondary monitor",
-                    ));
-                }
-                ScreenCaptureTarget::Window {
-                    title_hint,
-                    handle_hint,
-                } => handle_hint.map_or_else(
-                    || format!("title={title_hint}"),
-                    |handle| format!("hwnd={handle}"),
-                ),
-            };
-            (
-                target,
-                args(&["-f", "gdigrab", "-draw_mouse", cursor, "-framerate", &fps]),
-            )
+            let has_ddagrab =
+                matches!(target, ScreenCaptureTarget::Display(_)) && self.ffmpeg.supports_ddagrab();
+            windows_screen_input(target, &fps, cursor, has_ddagrab)?
         } else if cfg!(target_os = "linux") {
             let display = std::env::var("DISPLAY")
                 .map_err(|_| capture_error("display", "X11 display unavailable"))?;
@@ -169,6 +152,42 @@ impl ScreenCaptureBackend for PlatformCaptureBackend {
             pool,
         )))
     }
+}
+
+fn windows_screen_input(
+    target: &ScreenCaptureTarget,
+    fps: &str,
+    cursor: &str,
+    has_ddagrab: bool,
+) -> Result<(String, Vec<OsString>), VideoError> {
+    let destination = match target {
+        ScreenCaptureTarget::Display(index) if has_ddagrab => {
+            return Ok((
+                format!(
+                    "ddagrab=output_idx={index}:framerate={fps}:draw_mouse={cursor}:dup_frames=true,hwdownload,format=bgra"
+                ),
+                args(&["-f", "lavfi"]),
+            ));
+        }
+        ScreenCaptureTarget::Display(0) => "desktop".into(),
+        ScreenCaptureTarget::Display(index) => {
+            return Err(capture_error(
+                &format!("display {index}"),
+                "secondary monitor capture requires FFmpeg with the ddagrab filter",
+            ));
+        }
+        ScreenCaptureTarget::Window {
+            title_hint,
+            handle_hint,
+        } => handle_hint.map_or_else(
+            || format!("title={title_hint}"),
+            |handle| format!("hwnd={handle}"),
+        ),
+    };
+    Ok((
+        destination,
+        args(&["-f", "gdigrab", "-draw_mouse", cursor, "-framerate", fps]),
+    ))
 }
 
 fn args(values: &[&str]) -> Vec<OsString> {
@@ -234,7 +253,7 @@ fn platform_devices(backend: &FfmpegCliBackend) -> Vec<CaptureDeviceDescriptor> 
     });
     let _ = crate::ffmpeg::wait_child(
         &mut child,
-        Duration::from_millis(300),
+        Duration::from_millis(2000),
         &AtomicBool::new(false),
     );
     reader
@@ -364,6 +383,67 @@ impl VideoSource for ResilientCapture {
     fn shutdown(&mut self) {
         if let Some(mut inner) = self.inner.take() {
             inner.shutdown();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_displays_use_ddagrab() {
+        let (destination, options) =
+            windows_screen_input(&ScreenCaptureTarget::Display(0), "60/1", "1", true).unwrap();
+        assert_eq!(options, args(&["-f", "lavfi"]));
+        assert_eq!(
+            destination,
+            "ddagrab=output_idx=0:framerate=60/1:draw_mouse=1:dup_frames=true,hwdownload,format=bgra"
+        );
+
+        let (destination, options) =
+            windows_screen_input(&ScreenCaptureTarget::Display(1), "60000/1001", "0", true)
+                .unwrap();
+        assert_eq!(options, args(&["-f", "lavfi"]));
+        assert_eq!(
+            destination,
+            "ddagrab=output_idx=1:framerate=60000/1001:draw_mouse=0:dup_frames=true,hwdownload,format=bgra"
+        );
+    }
+
+    #[test]
+    fn windows_display_fallback_requires_primary_monitor() {
+        let (destination, options) =
+            windows_screen_input(&ScreenCaptureTarget::Display(0), "60/1", "0", false).unwrap();
+        assert_eq!(destination, "desktop");
+        assert_eq!(
+            options,
+            args(&["-f", "gdigrab", "-draw_mouse", "0", "-framerate", "60/1"])
+        );
+
+        let error =
+            windows_screen_input(&ScreenCaptureTarget::Display(1), "60/1", "0", false).unwrap_err();
+        assert!(error.to_string().contains("ddagrab"));
+    }
+
+    #[test]
+    fn windows_uses_gdigrab_for_window_title_and_handle() {
+        for (handle_hint, expected) in [(None, "title=Studio Window"), (Some(42), "hwnd=42")] {
+            let (destination, options) = windows_screen_input(
+                &ScreenCaptureTarget::Window {
+                    title_hint: "Studio Window".into(),
+                    handle_hint,
+                },
+                "60/1",
+                "1",
+                true,
+            )
+            .unwrap();
+            assert_eq!(destination, expected);
+            assert_eq!(
+                options,
+                args(&["-f", "gdigrab", "-draw_mouse", "1", "-framerate", "60/1"])
+            );
         }
     }
 }

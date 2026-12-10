@@ -8,8 +8,8 @@ use crate::app::{FrameData, StudioApp};
 use crate::backend::{ActiveModal, InputSettingsTab, MixerFilter};
 use crate::palette::{
     BG_CANVAS, BG_CARD, BG_ELEVATED, BG_PANEL, BORDER_FOCUS, BORDER_SUBTLE, METER_CLIP,
-    METER_GREEN, METER_RED, METER_YELLOW, TALLY_PREVIEW, TALLY_PROGRAM, TEXT_PRIMARY,
-    TEXT_SECONDARY, icon, mono,
+    METER_GREEN, METER_RED, METER_YELLOW, RESET_LABEL, SEND_TO_MASTER_LABEL, SETTINGS_LABEL,
+    TALLY_PREVIEW, TALLY_PROGRAM, TEXT_PRIMARY, TEXT_SECONDARY, icon, mono,
 };
 
 const STRIP_CHROME_HEIGHT: f32 = 200.0;
@@ -42,7 +42,7 @@ impl StudioApp {
                 "Momentary {:.1} LUFS",
                 frame.meters.master_loudness.momentary_lufs
             ));
-            if icon(ui, "↺", "Reset master loudness measurement").clicked() {
+            if icon(ui, RESET_LABEL, "Reset master loudness measurement").clicked() {
                 self.audio(AudioCommand::ResetLoudness);
             }
             collapse = icon(ui, "›", "Collapse audio mixer").clicked();
@@ -222,7 +222,7 @@ impl StudioApp {
                 && bus != AudioBusId::Master
             {
                 if ui
-                    .selectable_label(strip.send_to_master, "→ M")
+                    .selectable_label(strip.send_to_master, SEND_TO_MASTER_LABEL)
                     .on_hover_text("Send bus to Master")
                     .clicked()
                 {
@@ -346,7 +346,7 @@ impl StudioApp {
                 .selectable_label(strip.solo, "S")
                 .on_hover_text("Solo to headphones")
                 .clicked();
-            let settings = icon(ui, "⚙", "Channel DSP settings").clicked();
+            let settings = icon(ui, SETTINGS_LABEL, "Channel DSP settings").clicked();
             match strip.target {
                 AudioTarget::Bus(bus) => {
                     if mute {
