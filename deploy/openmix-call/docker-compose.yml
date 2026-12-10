@@ -1,0 +1,63 @@
+services:
+  openmix-call-server:
+    build:
+      context: ../..
+      dockerfile: deploy/openmix-call/Dockerfile
+    environment:
+      CALL_BIND_ADDR: 0.0.0.0:8910
+      CALL_PUBLIC_URL: "${CALL_PUBLIC_URL:?Set the public HTTPS origin}"
+      HOST_API_KEY: "${HOST_API_KEY:?Generate a Studio API key}"
+      STUN_URLS: "${STUN_URLS-stun:stun.l.google.com:19302}"
+      TURN_URLS: "${TURN_URLS:?Set public TURN URLs}"
+      TURN_SHARED_SECRET: "${TURN_SHARED_SECRET:?Generate a TURN shared secret}"
+      TURN_CREDENTIAL_TTL_SECS: "${TURN_CREDENTIAL_TTL_SECS:-21600}"
+      MAX_ROOMS: "${MAX_ROOMS:-64}"
+      MAX_SLOTS_PER_ROOM: "${MAX_SLOTS_PER_ROOM:-16}"
+      ROOM_IDLE_TTL_SECS: "${ROOM_IDLE_TTL_SECS:-14400}"
+    ports:
+      - "127.0.0.1:${CALL_HTTP_PORT:-8910}:8910"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://127.0.0.1:8910/healthz"]
+      interval: 30s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+    mem_limit: 256m
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  coturn:
+    image: coturn/coturn:4.6-alpine
+    environment:
+      TURN_SHARED_SECRET: "${TURN_SHARED_SECRET:?Generate a TURN shared secret}"
+      TURN_REALM: "${TURN_REALM:-call.example.com}"
+      TURN_EXTERNAL_IP: "${TURN_EXTERNAL_IP:?Set the public TURN relay IP}"
+      TURN_MIN_PORT: "${TURN_MIN_PORT:-49152}"
+      TURN_MAX_PORT: "${TURN_MAX_PORT:-49400}"
+    volumes:
+      - ./turnserver.conf.template:/etc/coturn/openmix.conf.template:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        case "$$TURN_SHARED_SECRET" in ''|*[!a-zA-Z0-9_-]*) exit 1 ;; esac
+        case "$$TURN_REALM" in ''|*[!a-zA-Z0-9.-]*) exit 1 ;; esac
+        case "$$TURN_EXTERNAL_IP" in ''|*[!0-9a-fA-F.:]*) exit 1 ;; esac
+        for port in "$$TURN_MIN_PORT" "$$TURN_MAX_PORT"; do
+          case "$$port" in ''|*[!0-9]*) exit 1 ;; esac
+        done
+        umask 077
+        config=$$(mktemp)
+        cat /etc/coturn/openmix.conf.template > "$$config"
+        printf '\nrealm=%s\nexternal-ip=%s\nmin-port=%s\nmax-port=%s\nstatic-auth-secret=%s\n' \
+          "$$TURN_REALM" "$$TURN_EXTERNAL_IP" "$$TURN_MIN_PORT" "$$TURN_MAX_PORT" "$$TURN_SHARED_SECRET" >> "$$config"
+        exec turnserver -c "$$config"
+    ports:
+      - "${TURN_PORT:-3478}:3478/udp"
+      - "${TURN_PORT:-3478}:3478/tcp"
+      - "${TURN_MIN_PORT:-49152}-${TURN_MAX_PORT:-49400}:${TURN_MIN_PORT:-49152}-${TURN_MAX_PORT:-49400}/udp"
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
