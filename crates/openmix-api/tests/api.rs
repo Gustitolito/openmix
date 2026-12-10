@@ -317,7 +317,7 @@ async fn api_01_xml_snapshot_schema() {
     assert!(response.headers.contains("cache-control: no-store"));
     for token in [
         "<openmix>",
-        "<version>0.1.0</version>",
+        concat!("<version>", env!("CARGO_PKG_VERSION"), "</version>"),
         "<application>OpenMix</application>",
         "<active>1</active>",
         "<preview>2</preview>",
