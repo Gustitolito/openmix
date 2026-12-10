@@ -4,6 +4,17 @@ All notable changes to OpenMix are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-09
+
+Stability, multi-monitor capture, and desktop UI polish patch following extended 20-minute external soak testing.
+
+### Fixed & Improved
+
+- **Windows Multi-Monitor Screen Capture (`openmix-video`):** Added `ddagrab` (DXGI Desktop Duplication) support for secondary monitors (`Display(0, 1, 2...)`) on Windows, with automatic fallback to `gdigrab` for primary desktop and window capture.
+- **DirectShow Device Enumeration (`openmix-video`):** Raised Windows DirectShow device probe timeout from `300 ms` to `2000 ms` to prevent cold-start truncation.
+- **Desktop UI Controls & Stream Status Indicators (`openmix-ui`):** Eliminated all missing-glyph boxes (`[]`) across deck controls, media transport, and mixer buses by switching to universally supported ASCII labels (`Cfg`, `v`, `>`, `||`, `Loop`, `Rst`, `>M`, `Audio`) and crisp vector-painted stream health dots, backed by a font-coverage unit test.
+- **Documentation & Showcase:** Added [ROADMAP.md](ROADMAP.md), [CONTRIBUTING.md](CONTRIBUTING.md), updated 1920×1080 showcase screenshots under `docs/assets/`, and published 20-minute external VPS MediaMTX SRT soak metrics in [README.md](README.md) (`+55 ms` over 20 min, `0.91 s` reconnect recovery, `6.35%` avg CPU, flat `375.9–377.4 MiB` RSS).
+
 ## [0.1.0] - 2026-12-09
 
 First public release of **OpenMix**, an open-source (Apache-2.0), clean-room live broadcast production studio written in Rust.
