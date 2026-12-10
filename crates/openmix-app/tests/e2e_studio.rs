@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, time::Duration};
+use std::{net::SocketAddr, ops::Deref, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
 use openmix_api::{ApiAuthConfig, ApiConfig, AuthMode};
@@ -42,8 +42,29 @@ fn studio_config() -> AppConfig {
     }
 }
 
-async fn boot() -> StudioRuntime {
-    StudioRuntime::headless(studio_config()).await.unwrap()
+static HEADLESS_GPU_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct TestStudio {
+    studio: StudioRuntime,
+    guard: tokio::sync::MutexGuard<'static, ()>,
+}
+
+impl Deref for TestStudio {
+    type Target = StudioRuntime;
+
+    fn deref(&self) -> &Self::Target {
+        &self.studio
+    }
+}
+
+async fn boot_with(config: AppConfig) -> TestStudio {
+    let guard = HEADLESS_GPU_LOCK.lock().await;
+    let studio = StudioRuntime::headless(config).await.unwrap();
+    TestStudio { studio, guard }
+}
+
+async fn boot() -> TestStudio {
+    boot_with(studio_config()).await
 }
 
 async fn until(mut predicate: impl FnMut() -> bool) {
@@ -56,11 +77,13 @@ async fn until(mut predicate: impl FnMut() -> bool) {
     .expect("studio did not reach the expected state");
 }
 
-async fn finish(studio: StudioRuntime) {
+async fn finish(studio: TestStudio) {
+    let TestStudio { studio, guard } = studio;
     timeout(Duration::from_secs(8), studio.shutdown())
         .await
         .expect("studio shutdown exceeded eight seconds")
         .unwrap();
+    drop(guard);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -194,7 +217,7 @@ async fn headless_call_api_provisions_a_guest_and_rotates_the_invite() {
         host_api_key: host_key.clone(),
     });
     assert!(!format!("{config:?}").contains(&host_key));
-    let studio = StudioRuntime::headless(config).await.unwrap();
+    let studio = boot_with(config).await;
     let addr = studio.http_addr().unwrap();
     let calls = "/api/v1/calls";
     let created = http_request(
