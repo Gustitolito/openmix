@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::Path,
     sync::{
         Arc,
@@ -28,6 +28,7 @@ use crate::{
     SourceTelemetry, StillImageSource, StreamSinkManager, StreamStats, SyntheticSource,
     SystemDiskSpace, TitleSource, VideoCommand, VideoError, VideoEvent, VideoFrame, VideoSink,
     VideoSource,
+    call::{Action as CallAction, CallManager, CallReturnEncoders, CallSources, CallVideoSource},
     ffmpeg::PlaylistOpen,
     recording::{GRACEFUL_DRAIN_TIMEOUT, SHUTDOWN_DRAIN_TIMEOUT},
     streaming::channel_index,
@@ -61,6 +62,7 @@ pub struct VideoEngineBuilder {
     ffmpeg: FfmpegPaths,
     decoder: HwDecoderKind,
     disk: Option<Arc<dyn DiskSpace>>,
+    call_server: crate::CallServerConfig,
 }
 
 impl VideoEngineBuilder {
@@ -144,6 +146,12 @@ impl VideoEngineBuilder {
     #[must_use]
     pub fn with_disk_space(mut self, disk: Arc<dyn DiskSpace>) -> Self {
         self.disk = Some(disk);
+        self
+    }
+
+    #[must_use]
+    pub fn with_call_server_config(mut self, config: crate::CallServerConfig) -> Self {
+        self.call_server = config;
         self
     }
 
@@ -305,6 +313,7 @@ struct SourceContext {
     pool: Arc<FrameBufferPool>,
     decoder: HwDecoderKind,
     events: Sender<VideoEvent>,
+    calls: Arc<CallSources>,
 }
 
 impl SourceContext {
@@ -334,11 +343,11 @@ impl SourceContext {
                 pool.clone(),
                 *rgba,
             )),
-            InputSourceConfig::Call(_) => Box::new(SyntheticSource::color(
+            InputSourceConfig::Call(_) => Box::new(CallVideoSource::new(
                 id,
                 production.clone(),
                 pool.clone(),
-                [16, 16, 16, 255],
+                self.calls.read().get(&id).cloned().unwrap_or_default(),
             )),
             InputSourceConfig::TestPattern { pattern, animated } => {
                 let source = SyntheticSource::pattern(
@@ -640,7 +649,7 @@ struct SourceEntry {
 }
 
 #[derive(Debug)]
-struct BusReader {
+pub(crate) struct BusReader {
     tap: Option<Box<dyn AudioBusTap>>,
     scratch: Vec<f32>,
     phase: u128,
@@ -650,8 +659,12 @@ struct BusReader {
 
 impl BusReader {
     fn new(bus: AudioBusId, audio: Option<&Arc<dyn AudioBridgeFactory>>) -> Self {
+        Self::from_tap(audio.and_then(|b| b.attach_bus_tap(bus)))
+    }
+
+    pub(crate) fn from_tap(tap: Option<Box<dyn AudioBusTap>>) -> Self {
         Self {
-            tap: audio.and_then(|b| b.attach_bus_tap(bus)),
+            tap,
             scratch: Vec::new(),
             phase: 0,
             offset: 0,
@@ -659,7 +672,11 @@ impl BusReader {
         }
     }
 
-    fn reserve_frames(&self, rate: FrameRate, steps: u64) -> usize {
+    pub(crate) fn has_tap(&self) -> bool {
+        self.tap.is_some()
+    }
+
+    pub(crate) fn reserve_frames(&self, rate: FrameRate, steps: u64) -> usize {
         let numerator = 48_000 * u128::from(rate.den);
         let denominator = u128::from(rate.num.max(1));
         let steps = u128::from(steps);
@@ -679,7 +696,7 @@ impl BusReader {
         usize::try_from(frames).unwrap_or(usize::MAX)
     }
 
-    fn read(&mut self, rate: FrameRate, reserve_frames: usize) -> (&[f32], u64) {
+    pub(crate) fn read(&mut self, rate: FrameRate, reserve_frames: usize) -> (&[f32], u64) {
         self.phase += 48_000 * u128::from(rate.den);
         let count = usize::try_from(self.phase / u128::from(rate.num.max(1)))
             .unwrap_or(48_000)
@@ -774,6 +791,10 @@ struct Coordinator {
     telemetry: VideoTelemetrySnapshot,
     next_report: Instant,
     last_tick: Option<Instant>,
+    call_server: crate::CallServerConfig,
+    calls: Option<CallManager>,
+    call_encoders: Arc<CallReturnEncoders>,
+    call_frame_phase: u64,
 }
 
 impl Coordinator {
@@ -810,6 +831,7 @@ impl Coordinator {
             pool: Arc::new(FrameBufferPool::default()),
             decoder: builder.decoder,
             events,
+            calls: Arc::default(),
         };
         Self {
             context,
@@ -840,6 +862,10 @@ impl Coordinator {
             telemetry: VideoTelemetrySnapshot::default(),
             next_report: Instant::now(),
             last_tick: None,
+            call_server: builder.call_server,
+            calls: None,
+            call_encoders: Arc::default(),
+            call_frame_phase: 0,
         }
     }
 
@@ -864,6 +890,7 @@ impl Coordinator {
                     self.reconfigure(&snapshot.production);
                     clock = MasterClock::new(snapshot.production.frame_rate, self.mode);
                 }
+                self.sync_calls(&snapshot);
                 self.sync_sources(&snapshot);
                 self.active_snapshot = Some(snapshot.clone());
             }
@@ -925,6 +952,42 @@ impl Coordinator {
             VideoCommand::ForceKeyframe { channel } => {
                 let _ = self.streams.force_keyframe(channel);
             }
+            VideoCommand::UpdateCallServerConfig { config } => {
+                self.call_server = config;
+                if let Some(snapshot) = self.active_snapshot.clone() {
+                    self.sync_calls(&snapshot);
+                }
+            }
+            VideoCommand::RotateCallInvite { id } => self.call_action(id, CallAction::Rotate),
+            VideoCommand::KickCallGuest { id } => self.call_action(id, CallAction::Kick),
+            VideoCommand::SendCallCue { id, text } => self.call_action(id, CallAction::Cue(text)),
+        }
+    }
+
+    fn call_action(&self, id: InputId, action: CallAction) {
+        if let Some(calls) = &self.calls {
+            calls.action(id, action);
+        }
+    }
+
+    fn sync_calls(&mut self, snapshot: &StudioSnapshot) {
+        if self.calls.is_none()
+            && snapshot
+                .inputs
+                .iter()
+                .any(|input| matches!(input.source, InputSourceConfig::Call(_)))
+        {
+            self.calls = CallManager::start(
+                self.context.audio.clone(),
+                self.core.clone(),
+                self.context.backend.clone(),
+                self.context.pool.clone(),
+                self.call_encoders.clone(),
+            )
+            .ok();
+        }
+        if let Some(calls) = &self.calls {
+            calls.update(&self.call_server, snapshot, &self.context.calls);
         }
     }
 
@@ -971,6 +1034,7 @@ impl Coordinator {
         }
         self.stop_outputs(GRACEFUL_DRAIN_TIMEOUT);
         self.last_routed.clear();
+        self.call_frame_phase = 0;
         self.context.production = production.clone();
         self.streams = StreamSinkManager::new(
             self.context.backend.clone(),
@@ -993,7 +1057,12 @@ impl Coordinator {
             }
             let entry = previous.remove(&record.id);
             let entry = if let Some(mut entry) = entry {
-                if record.source == entry.desired.source {
+                if record.source == entry.desired.source
+                    || matches!(
+                        (&record.source, &entry.desired.source),
+                        (InputSourceConfig::Call(_), InputSourceConfig::Call(_))
+                    )
+                {
                     sync_source(&mut entry, record);
                     entry
                 } else {
@@ -1290,6 +1359,13 @@ impl Coordinator {
         let sources = &self.sources;
         let last_routed = &mut self.last_routed;
         let rate = self.context.production.frame_rate;
+        self.call_frame_phase += steps * u64::from(rate.den) * 30;
+        let call_routes = if self.call_frame_phase >= u64::from(rate.num) {
+            self.call_frame_phase %= u64::from(rate.num);
+            self.call_encoders.routes()
+        } else {
+            HashSet::new()
+        };
         let iso_frames: Vec<_> = selected_isos
             .iter()
             .filter(|id| self.iso.path(**id).is_some())
@@ -1322,6 +1398,13 @@ impl Coordinator {
                     })
                     .clone()
             };
+            if remaining == 1 {
+                for &route in &call_routes {
+                    if let Some(frame) = frame(route) {
+                        self.call_encoders.push(route, &frame);
+                    }
+                }
+            }
             for (key, audio) in &mut self.stream_audio {
                 if let Some(frame) = frame(key.video_source) {
                     let (samples, _) = audio.read(rate, audio.reserve_frames(rate, remaining));
@@ -1436,6 +1519,9 @@ impl Coordinator {
     }
 
     fn shutdown(&mut self) {
+        if let Some(mut calls) = self.calls.take() {
+            calls.shutdown();
+        }
         for entry in self.sources.values() {
             entry.worker.stop();
         }
@@ -1521,6 +1607,7 @@ fn report_source(
             )
     });
     if health
+        && !matches!(entry.desired.source, InputSourceConfig::Call(_))
         && core
             .try_send_core(CoreCommand::ReportSourceHealth {
                 id,

@@ -1,7 +1,27 @@
 use crate::{EncoderPreference, PixelFormat, VideoCodec};
-use openmix_core::{AudioBusId, FrameRate, OutputRoutingSource};
+use openmix_core::{AudioBusId, FrameRate, InputId, OutputRoutingSource};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+
+/// Runtime credentials for the native Call signaling client.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct CallServerConfig {
+    pub server_url: String,
+    pub host_api_key: String,
+}
+
+impl std::fmt::Debug for CallServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let origin = url::Url::parse(&self.server_url)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .map(|url| url.origin().ascii_serialization());
+        f.debug_struct("CallServerConfig")
+            .field("server_url", &origin.as_deref().unwrap_or("<REDACTED>"))
+            .field("host_api_key", &"<REDACTED>")
+            .finish()
+    }
+}
 
 /// Runtime configuration and device commands accepted by `VideoEngine::dispatch`
 /// (referenced directly by `openmix_ui::UiBackend::dispatch_video` in `SPEC-06`).
@@ -13,20 +33,44 @@ pub enum VideoCommand {
     RefreshDevices,
     /// Atomically updates the complete output sink configuration (streaming profiles 1..=3,
     /// program/dual recording, ISO Recorder settings, and external/virtual-camera target).
-    UpdateOutputConfig { config: OutputSinkConfig },
+    UpdateOutputConfig {
+        config: OutputSinkConfig,
+    },
     /// Updates a single streaming channel profile (`channel` in `1..=3`).
     UpdateStreamProfile {
         channel: u8,
         profile: StreamOutputProfile,
     },
     /// Updates program recording configuration.
-    UpdateRecordingConfig { config: RecordingConfig },
+    UpdateRecordingConfig {
+        config: RecordingConfig,
+    },
     /// Updates ISO Recorder encoding/container/directory settings.
-    UpdateIsoRecorderConfig { config: IsoRecorderConfig },
+    UpdateIsoRecorderConfig {
+        config: IsoRecorderConfig,
+    },
     /// Updates external / virtual-camera sink configuration.
-    UpdateExternalOutputConfig { config: ExternalOutputConfig },
+    UpdateExternalOutputConfig {
+        config: ExternalOutputConfig,
+    },
     /// Requests an immediate IDR keyframe on an active stream (`Some(1..=3)`) or all active streams (`None`).
-    ForceKeyframe { channel: Option<u8> },
+    ForceKeyframe {
+        channel: Option<u8>,
+    },
+    #[serde(skip)]
+    UpdateCallServerConfig {
+        config: CallServerConfig,
+    },
+    RotateCallInvite {
+        id: InputId,
+    },
+    KickCallGuest {
+        id: InputId,
+    },
+    SendCallCue {
+        id: InputId,
+        text: String,
+    },
 }
 
 /// Complete persisted/runtime configuration bundle for all `openmix-video` output sinks.
@@ -354,3 +398,27 @@ impl Default for OutputSinkConfig {
 }
 
 use crate::redact_media_url;
+
+#[cfg(test)]
+#[test]
+fn call_server_debug_redacts_credentials() {
+    let config = CallServerConfig {
+        server_url: "https://studio-user:studio-pass@example.invalid/private?token=hidden#secret"
+            .into(),
+        host_api_key: "test-only-api-key".into(),
+    };
+    let shown = format!("{config:?}");
+    assert!(shown.contains("https://example.invalid"));
+    assert!(shown.contains("<REDACTED>"));
+    for value in [
+        "studio-user",
+        "studio-pass",
+        "private",
+        "hidden",
+        "secret",
+        &config.host_api_key,
+    ] {
+        assert!(!shown.contains(value));
+    }
+    assert!(serde_json::to_string(&VideoCommand::UpdateCallServerConfig { config }).is_err());
+}
