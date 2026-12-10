@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
@@ -39,6 +39,7 @@ type VerifiedEncoders =
 pub struct FfmpegCliBackend {
     ffmpeg: PathBuf,
     ffprobe: PathBuf,
+    has_ddagrab: Arc<OnceLock<bool>>,
     pub(crate) verified_encoders: Arc<parking_lot::Mutex<VerifiedEncoders>>,
 }
 
@@ -48,6 +49,7 @@ impl FfmpegCliBackend {
         Self {
             ffmpeg: find_binary(paths.ffmpeg, "ffmpeg", "OPENMIX_FFMPEG_PATH"),
             ffprobe: find_binary(paths.ffprobe, "ffprobe", "OPENMIX_FFPROBE_PATH"),
+            has_ddagrab: Arc::default(),
             verified_encoders: Arc::default(),
         }
     }
@@ -75,6 +77,23 @@ impl FfmpegCliBackend {
 
     pub(crate) fn ffmpeg(&self) -> Command {
         command(&self.ffmpeg)
+    }
+
+    pub(crate) fn supports_ddagrab(&self) -> bool {
+        if let Some(&supported) = self.has_ddagrab.get() {
+            return supported;
+        }
+        let Some(bytes) = capture(
+            self.ffmpeg().args(["-hide_banner", "-filters"]),
+            Duration::from_secs(2),
+            &AtomicBool::new(false),
+        ) else {
+            return false;
+        };
+        let supported = String::from_utf8_lossy(&bytes)
+            .lines()
+            .any(|line| line.split_whitespace().nth(1) == Some("ddagrab"));
+        *self.has_ddagrab.get_or_init(|| supported)
     }
 
     #[must_use]

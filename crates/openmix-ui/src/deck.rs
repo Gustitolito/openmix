@@ -9,9 +9,9 @@ use crate::app::{FrameData, StudioApp, timecode};
 use crate::backend::{ActiveModal, InputSettingsTab, OutputSettingsTab};
 use crate::mixer::amplitude_dbfs;
 use crate::palette::{
-    BG_CANVAS, BG_CARD, BG_ELEVATED, BG_PANEL, BORDER_FOCUS, BORDER_SUBTLE, OVERLAY_4, STATUS_FTB,
-    STATUS_WARN, TALLY_PREVIEW, TALLY_PROGRAM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, icon,
-    mono, overlay_color,
+    BG_CANVAS, BG_CARD, BG_ELEVATED, BG_PANEL, BORDER_FOCUS, BORDER_SUBTLE, MENU_LABEL, OVERLAY_4,
+    SETTINGS_LABEL, STATUS_FTB, STATUS_WARN, TALLY_PREVIEW, TALLY_PROGRAM, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, icon, mono, overlay_color,
 };
 
 impl StudioApp {
@@ -162,7 +162,7 @@ impl StudioApp {
                     {
                         self.core(CoreCommand::SetInputSolo { id, solo: !active });
                     }
-                    if icon(ui, "⚙", "Preview input settings").clicked() {
+                    if icon(ui, SETTINGS_LABEL, "Preview input settings").clicked() {
                         self.settings(input.id, InputSettingsTab::General);
                     }
                 }
@@ -298,7 +298,7 @@ impl StudioApp {
                 if response.clicked() {
                     self.trigger_slot(slot, snapshot);
                 }
-                ui.menu_button("▾", |ui| {
+                ui.menu_button(MENU_LABEL, |ui| {
                     let changed = choose(ui, "Effect", &mut config.effect, &TransitionKind::ALL);
                     if ui
                         .add(
@@ -570,7 +570,7 @@ impl StudioApp {
                     if title == "STREAM" {
                         stream_health(ui, &response, &output.streaming);
                     }
-                    if icon(ui, "⚙", &format!("{title} settings")).clicked() {
+                    if icon(ui, SETTINGS_LABEL, &format!("{title} settings")).clicked() {
                         self.state.open_modal = Some(ActiveModal::OutputSettings(tab));
                     }
                 });
@@ -584,7 +584,7 @@ impl StudioApp {
         if ui.button("+ Add Input").on_hover_text("Ctrl+I").clicked() {
             self.open_add();
         }
-        ui.menu_button("▾", |ui| {
+        ui.menu_button(MENU_LABEL, |ui| {
             for (title, source) in [
                 ("Blank", openmix_core::InputSourceConfig::Blank),
                 (
@@ -607,7 +607,9 @@ impl StudioApp {
                     ui.close();
                 }
             }
-        });
+        })
+        .response
+        .on_hover_text("Quick add input");
     }
 }
 
@@ -621,14 +623,27 @@ fn stream_health(ui: &mut Ui, response: &egui::Response, streaming: &openmix_cor
     response.clone().on_hover_text(health);
     for channel in &streaming.channels {
         use openmix_core::StreamStatus;
-        let (mark, color) = match channel.status {
-            StreamStatus::Live => ("●", TALLY_PROGRAM),
-            StreamStatus::Connecting | StreamStatus::Reconnecting { .. } => ("◐", STATUS_WARN),
-            StreamStatus::Error(_) => ("×", TALLY_PROGRAM),
-            StreamStatus::Stopped => ("○", TEXT_MUTED),
-        };
-        ui.colored_label(color, mark)
-            .on_hover_text(format!("Stream {} · {:?}", channel.channel, channel.status));
+        let (rect, response) = ui.allocate_exact_size(vec2(10.0, 16.0), Sense::hover());
+        let center = rect.center();
+        let painter = ui.painter();
+        match channel.status {
+            StreamStatus::Live => {
+                painter.circle_filled(center, 3.5, TALLY_PROGRAM);
+            }
+            StreamStatus::Connecting | StreamStatus::Reconnecting { .. } => {
+                painter.circle_filled(center, 3.5, STATUS_WARN);
+            }
+            StreamStatus::Error(_) => {
+                let stroke = Stroke::new(1.5, TALLY_PROGRAM);
+                for diagonal in [vec2(3.0, 3.0), vec2(3.0, -3.0)] {
+                    painter.line_segment([center - diagonal, center + diagonal], stroke);
+                }
+            }
+            StreamStatus::Stopped => {
+                painter.circle_stroke(center, 3.5, Stroke::new(1.2, TEXT_MUTED));
+            }
+        }
+        response.on_hover_text(format!("Stream {} · {:?}", channel.channel, channel.status));
     }
 }
 

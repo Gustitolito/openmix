@@ -14,8 +14,47 @@ use openmix_core::{
     TBarState, TransitionSlotIndex,
 };
 
+use crate::palette::{
+    AUDIO_LABEL, LOOP_LABEL, MENU_LABEL, PAUSE_LABEL, PLAY_LABEL, RESET_LABEL,
+    SEND_TO_MASTER_LABEL, SETTINGS_LABEL,
+};
 use crate::test_backend::MockUiBackend;
 use crate::*;
+
+#[test]
+fn control_labels_use_supported_glyphs() {
+    let labels = [
+        SETTINGS_LABEL,
+        MENU_LABEL,
+        PLAY_LABEL,
+        PAUSE_LABEL,
+        LOOP_LABEL,
+        RESET_LABEL,
+        SEND_TO_MASTER_LABEL,
+        AUDIO_LABEL,
+    ];
+    for label in labels {
+        assert!(label.is_ascii(), "Non-ASCII control label {label:?}");
+    }
+
+    let ctx = Context::default();
+    let mut output = ctx.run_ui(RawInput::default(), |ui| {
+        ui.fonts_mut(|fonts| {
+            for font in [
+                egui::FontId::proportional(12.5),
+                egui::FontId::monospace(12.5),
+            ] {
+                for label in labels.into_iter().chain(["‹›×·…—"]) {
+                    assert!(
+                        fonts.has_glyphs(&font, label),
+                        "Missing glyph in {label:?} for {font:?}"
+                    );
+                }
+            }
+        });
+    });
+    output.textures_delta.clear();
+}
 
 struct Harness {
     ctx: Context,
@@ -483,7 +522,7 @@ fn ui_09_fader_and_routing() {
         .expect("Bus A fader");
     h.click(fader);
     h.click(fader);
-    h.click_text("→ M");
+    h.click_text(">M");
     let mute = h
         .texts()
         .into_iter()

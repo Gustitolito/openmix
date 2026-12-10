@@ -10,8 +10,9 @@ use crate::backend::{ActiveModal, CardDensity, InputSettingsTab, RackViewMode};
 use crate::deck::status_pill;
 use crate::mixer::draw_meter;
 use crate::palette::{
-    BG_CARD, BG_ELEVATED, BG_PANEL, BORDER_FOCUS, BORDER_SUBTLE, CATEGORIES, TALLY_OVERLAY_PRV,
-    TALLY_PREVIEW, TALLY_PROGRAM, TEXT_PRIMARY, category_color, icon, mono, overlay_color,
+    AUDIO_LABEL, BG_CARD, BG_ELEVATED, BG_PANEL, BORDER_FOCUS, BORDER_SUBTLE, CATEGORIES,
+    LOOP_LABEL, PAUSE_LABEL, PLAY_LABEL, SETTINGS_LABEL, TALLY_OVERLAY_PRV, TALLY_PREVIEW,
+    TALLY_PROGRAM, TEXT_PRIMARY, category_color, icon, mono, overlay_color,
 };
 
 impl StudioApp {
@@ -252,7 +253,7 @@ impl StudioApp {
             thumbnail,
             SurfaceTarget::InputThumbnail(id),
             if audio_only {
-                "♫ Audio"
+                AUDIO_LABEL
             } else {
                 "No preview"
             },
@@ -281,7 +282,7 @@ impl StudioApp {
             let running = playback.state == InputState::Running;
             if icon(
                 ui,
-                if running { "Ⅱ" } else { "▶" },
+                if running { PAUSE_LABEL } else { PLAY_LABEL },
                 if running { "Pause input" } else { "Play input" },
             )
             .clicked()
@@ -300,7 +301,7 @@ impl StudioApp {
                 self.core(CoreCommand::SeekInput { id, position_ms });
             }
             if ui
-                .selectable_label(playback.loop_enabled, "↻")
+                .selectable_label(playback.loop_enabled, LOOP_LABEL)
                 .on_hover_text("Loop playback")
                 .clicked()
             {
@@ -371,10 +372,10 @@ impl StudioApp {
                     enabled: !input.audio.auto_mix,
                 });
             }
-            if icon(ui, "▶", "Quick play input").clicked() {
+            if icon(ui, PLAY_LABEL, "Quick play input").clicked() {
                 self.core(CoreCommand::QuickPlay { mix, input: id });
             }
-            if icon(ui, "⚙", "Input settings").clicked() {
+            if icon(ui, SETTINGS_LABEL, "Input settings").clicked() {
                 self.settings(id, InputSettingsTab::General);
             }
         });
