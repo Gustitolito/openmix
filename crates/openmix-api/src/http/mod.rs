@@ -1,4 +1,5 @@
 //! Compatibility HTTP endpoints and native v1 REST.
+mod calls;
 pub mod query;
 mod websocket;
 
@@ -42,6 +43,16 @@ pub(crate) fn router(state: &Arc<ServerState>) -> Result<Router, ApiError> {
         .route("/api/", get(legacy).post(legacy))
         .route("/api/v1/health", get(health))
         .route("/api/v1/state", get(snapshot))
+        .route("/api/v1/snapshot", get(snapshot))
+        .route("/api/v1/calls", get(calls::list).post(calls::create))
+        .route("/api/v1/calls/server", post(calls::configure))
+        .route(
+            "/api/v1/calls/{input_id}/return",
+            post(calls::update_return),
+        )
+        .route("/api/v1/calls/{input_id}/rotate", post(calls::rotate))
+        .route("/api/v1/calls/{input_id}/kick", post(calls::kick))
+        .route("/api/v1/calls/{input_id}/cue", post(calls::cue))
         .route("/api/v1/command", post(command))
         .route("/api/v1/functions", get(functions))
         .route("/api/v1/shortcuts", get(list_rules).post(upsert_rule))
@@ -390,6 +401,9 @@ async fn snapshot(
     if let Ok(etag) = HeaderValue::from_str(&etag) {
         response.headers_mut().insert(header::ETAG, etag);
     }
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 

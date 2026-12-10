@@ -1,28 +1,31 @@
 use std::{net::SocketAddr, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
-use openmix_api::ApiConfig;
-use openmix_app::StudioRuntime;
+use openmix_api::{ApiAuthConfig, ApiConfig, AuthMode};
+use openmix_app::{AppConfig, StudioRuntime};
 use openmix_compositor::{ReadbackFormat, SurfaceTarget};
 use openmix_core::{
-    CoreCommand, FrameRate, MixId, OverlayChannel, ProductionSettings, StudioEventKind,
+    CoreCommand, FrameRate, InputId, MixId, OverlayChannel, ProductionSettings, StudioEventKind,
 };
 use openmix_ui::{
     RuleTrigger, ShortcutEdit, ShortcutHandled, ShortcutRule, UiBackend, UiKeyEvent, UiNotice,
 };
+use openmix_video::CallServerConfig;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::TcpStream,
+    net::{TcpListener, TcpStream},
     time::{Instant, sleep, timeout},
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 const WAIT: Duration = Duration::from_secs(25);
 
-async fn boot() -> StudioRuntime {
+fn studio_config() -> AppConfig {
     let loopback = "127.0.0.1:0".parse().unwrap();
-    StudioRuntime::headless(openmix_app::AppConfig {
+    AppConfig {
         api: ApiConfig {
             http_bind: loopback,
             tcp_bind: loopback,
@@ -35,10 +38,12 @@ async fn boot() -> StudioRuntime {
             ..ProductionSettings::default()
         },
         audio_null: true,
-        ..openmix_app::AppConfig::default()
-    })
-    .await
-    .unwrap()
+        ..AppConfig::default()
+    }
+}
+
+async fn boot() -> StudioRuntime {
+    StudioRuntime::headless(studio_config()).await.unwrap()
 }
 
 async fn until(mut predicate: impl FnMut() -> bool) {
@@ -122,22 +127,158 @@ async fn e2e_01_headless_boot_renders_live_video_and_audio_meters() {
 }
 
 async fn http(addr: SocketAddr, path: &str) -> String {
+    http_request(addr, "GET", path, "", "", 200).await
+}
+
+async fn http_request(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &str,
+    body: &str,
+    status: u16,
+) -> String {
     timeout(WAIT, async {
         let mut stream = TcpStream::connect(addr).await.unwrap();
         stream
             .write_all(
-                format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")
+                format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len())
                     .as_bytes(),
             )
             .await
             .unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).await.unwrap();
-        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-        response.split_once("\r\n\r\n").unwrap().1.to_owned()
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        assert_eq!(head.split_whitespace().nth(1).unwrap().parse::<u16>().unwrap(), status, "{method} {path}");
+        body.to_owned()
     })
     .await
     .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn headless_call_api_provisions_a_guest_and_rotates_the_invite() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_url = format!("http://{}", listener.local_addr().unwrap());
+    let host_key = Uuid::new_v4().to_string();
+    let signaling = openmix_call_server::Config::from_lookup(
+        |name| match name {
+            "CALL_PUBLIC_URL" => Some(server_url.clone()),
+            "HOST_API_KEY" => Some(host_key.clone()),
+            "STUN_URLS" => Some(String::new()),
+            _ => None,
+        },
+        false,
+    )
+    .unwrap();
+    let stop_server = CancellationToken::new();
+    let stop = stop_server.clone();
+    let call_server = tokio::spawn(async move {
+        tokio::select! {
+            () = stop.cancelled() => (),
+            result = openmix_call_server::serve(listener, signaling) => result.unwrap(),
+        }
+    });
+    let studio_key = Uuid::new_v4().to_string();
+    let headers =
+        format!("Authorization: Bearer {studio_key}\r\nContent-Type: application/json\r\n");
+    let mut config = studio_config();
+    config.no_default_inputs = true;
+    config.api.auth = ApiAuthConfig {
+        mode: AuthMode::BearerToken { token: studio_key },
+        ..ApiAuthConfig::default()
+    };
+    config.call_server = Some(CallServerConfig {
+        server_url: server_url.clone(),
+        host_api_key: host_key.clone(),
+    });
+    assert!(!format!("{config:?}").contains(&host_key));
+    let studio = StudioRuntime::headless(config).await.unwrap();
+    let addr = studio.http_addr().unwrap();
+    let calls = "/api/v1/calls";
+    let created = http_request(
+        addr,
+        "POST",
+        calls,
+        &headers,
+        &json!({
+            "label": "Remote guest", "server_url": server_url
+        })
+        .to_string(),
+        201,
+    )
+    .await;
+    let created: Value = serde_json::from_str(&created).unwrap();
+    let id: InputId = serde_json::from_value(created["input_id"].clone()).unwrap();
+    let first = wait_for_invite(addr, &headers, id, None).await;
+    let token = first.strip_prefix(&format!("{server_url}/join/")).unwrap();
+    assert_eq!(token.len(), 22);
+    assert!(
+        token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    );
+
+    http_request(
+        addr,
+        "POST",
+        &format!("{calls}/{id}/return"),
+        &headers,
+        r#"{"return_audio":{"mode":"bus","bus":"BusA"}}"#,
+        200,
+    )
+    .await;
+    let listed = list_calls(addr, &headers).await;
+    assert_eq!(
+        listed[0]["config"]["return_audio"],
+        json!({"mode": "bus", "bus": "BusA"})
+    );
+
+    http_request(
+        addr,
+        "POST",
+        &format!("{calls}/{id}/rotate"),
+        &headers,
+        "",
+        200,
+    )
+    .await;
+    let rotated = wait_for_invite(addr, &headers, id, Some(&first)).await;
+    assert!(rotated.starts_with(&format!("{server_url}/join/")));
+    finish(studio).await;
+    stop_server.cancel();
+    timeout(WAIT, call_server).await.unwrap().unwrap();
+}
+
+async fn list_calls(addr: SocketAddr, headers: &str) -> Vec<Value> {
+    let body = http_request(addr, "GET", "/api/v1/calls", headers, "", 200).await;
+    serde_json::from_str(&body).unwrap()
+}
+
+async fn wait_for_invite(
+    addr: SocketAddr,
+    headers: &str,
+    id: InputId,
+    old: Option<&str>,
+) -> String {
+    let id = json!(id);
+    timeout(WAIT, async {
+        loop {
+            for call in list_calls(addr, headers).await {
+                if call["input_id"] == id
+                    && call["status"]["state"] == "waiting_for_guest"
+                    && let Some(url) = call["status"]["join_url"].as_str()
+                    && Some(url) != old
+                {
+                    return url.to_owned();
+                }
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("Call did not publish an invite while waiting for the guest")
 }
 
 async fn line(reader: &mut BufReader<TcpStream>) -> String {

@@ -2,8 +2,8 @@
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use openmix_core::{
-    AudioMeterFrame, CommandOutcome, CoreCommand, StudioEngine, StudioEvent, StudioSnapshot,
-    StudioStore,
+    AudioMeterFrame, CommandOutcome, CoreCommand, InputId, StudioEngine, StudioEvent,
+    StudioSnapshot, StudioStore,
 };
 use tokio::{
     sync::{broadcast, mpsc, oneshot},
@@ -17,8 +17,47 @@ use crate::ApiDispatchError;
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub type DispatchResult = Result<CommandOutcome, ApiDispatchError>;
 
+#[derive(Clone, PartialEq, Eq)]
+pub enum CallControlAction {
+    ConfigureServer {
+        server_url: String,
+        host_api_key: String,
+    },
+    RotateInvite {
+        id: InputId,
+    },
+    KickGuest {
+        id: InputId,
+    },
+    SendCue {
+        id: InputId,
+        text: String,
+    },
+}
+
+impl std::fmt::Debug for CallControlAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ConfigureServer { .. } => f
+                .debug_struct("ConfigureServer")
+                .field("host_api_key", &"<REDACTED>")
+                .finish_non_exhaustive(),
+            Self::RotateInvite { id } => f.debug_struct("RotateInvite").field("id", id).finish(),
+            Self::KickGuest { id } => f.debug_struct("KickGuest").field("id", id).finish(),
+            Self::SendCue { id, text } => f
+                .debug_struct("SendCue")
+                .field("id", id)
+                .field("text", text)
+                .finish(),
+        }
+    }
+}
+
 pub trait CommandSink: Send + Sync + std::fmt::Debug {
     fn dispatch(&self, cmd: CoreCommand) -> BoxFuture<'_, DispatchResult>;
+    fn dispatch_call_action(&self, _action: CallControlAction) -> Result<(), ApiDispatchError> {
+        Err(ApiDispatchError::CallControlUnsupported)
+    }
     fn snapshot(&self) -> Arc<StudioSnapshot>;
     fn meters(&self) -> Arc<AudioMeterFrame>;
     fn subscribe_events(&self) -> broadcast::Receiver<StudioEvent>;

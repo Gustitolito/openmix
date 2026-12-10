@@ -3720,6 +3720,7 @@ dependencies = [
  "futures-util",
  "openmix-api",
  "openmix-audio",
+ "openmix-call-server",
  "openmix-compositor",
  "openmix-core",
  "openmix-ui",

@@ -106,6 +106,10 @@ pub trait UiBackend: Send + Sync + std::fmt::Debug {
     fn output_config(&self) -> Option<openmix_video::OutputSinkConfig> {
         None
     }
+    /// Initial runtime Call configuration for the studio session.
+    fn initial_call_server(&self) -> Option<openmix_video::CallServerConfig> {
+        None
+    }
     fn output_stats(&self, _channel: u8) -> Option<openmix_video::StreamStats> {
         None
     }
@@ -176,6 +180,9 @@ pub enum OutputSettingsTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveModal {
     AddInput,
+    CallManager {
+        input_id: InputId,
+    },
     InputSettings {
         input_id: InputId,
         tab: InputSettingsTab,

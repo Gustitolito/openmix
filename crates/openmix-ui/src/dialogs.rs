@@ -1,4 +1,5 @@
 mod add;
+mod call;
 mod output;
 mod settings;
 mod shortcuts;
@@ -20,6 +21,7 @@ impl StudioApp {
         };
         let title = match modal {
             ActiveModal::AddInput => "Add Input",
+            ActiveModal::CallManager { .. } => "Call Manager",
             ActiveModal::InputSettings { .. } => "Input Settings",
             ActiveModal::BusDsp { .. } => "Bus DSP",
             ActiveModal::OutputSettings(_) => "Output Settings",
@@ -53,6 +55,7 @@ impl StudioApp {
     fn modal_body(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, modal: ActiveModal) {
         match modal {
             ActiveModal::AddInput => self.add_modal(ui, snapshot),
+            ActiveModal::CallManager { input_id } => self.call_manager(ui, snapshot, input_id),
             ActiveModal::InputSettings { input_id, tab } => {
                 self.input_settings(ui, snapshot, input_id, tab);
             }

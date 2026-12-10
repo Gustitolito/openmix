@@ -22,7 +22,7 @@ use openmix_compositor::{
     ReadbackFrame,
 };
 use openmix_core::{ProductionSettings, StudioStore};
-use openmix_video::OutputSinkConfig;
+use openmix_video::{CallServerConfig, OutputSinkConfig};
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
@@ -43,6 +43,8 @@ pub struct AppConfig {
     pub audio_null: bool,
     pub no_default_inputs: bool,
     pub outputs: OutputSinkConfig,
+    /// Runtime-only Call signaling configuration. Credentials are redacted by its Debug impl.
+    pub call_server: Option<CallServerConfig>,
 }
 
 #[derive(Debug)]

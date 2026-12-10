@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use openmix_api::{ApiDispatchError, BoxFuture, CommandSink, DispatchResult};
+use openmix_api::{ApiDispatchError, BoxFuture, CallControlAction, CommandSink, DispatchResult};
 use openmix_audio::AudioCommand;
 use openmix_core::{
     AudioMeterFrame, CommandOutcome, CoreCommand, InputId, InputSourceConfig, MixId, StudioEngine,
@@ -14,7 +14,8 @@ use openmix_core::{
 };
 use openmix_ui::{CaptureDeviceOption, UiNotice};
 use openmix_video::{
-    CoreCommandSender, VideoCommand, VideoEngine, VideoError, VideoEvent, VideoTelemetrySnapshot,
+    CallServerConfig, CoreCommandSender, VideoCommand, VideoEngine, VideoError, VideoEvent,
+    VideoTelemetrySnapshot,
 };
 use parking_lot::Mutex;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -87,6 +88,24 @@ impl CommandSink for Gateway {
         })
     }
 
+    fn dispatch_call_action(&self, action: CallControlAction) -> Result<(), ApiDispatchError> {
+        let command = match action {
+            CallControlAction::ConfigureServer {
+                server_url,
+                host_api_key,
+            } => VideoCommand::UpdateCallServerConfig {
+                config: CallServerConfig {
+                    server_url,
+                    host_api_key,
+                },
+            },
+            CallControlAction::RotateInvite { id } => VideoCommand::RotateCallInvite { id },
+            CallControlAction::KickGuest { id } => VideoCommand::KickCallGuest { id },
+            CallControlAction::SendCue { id, text } => VideoCommand::SendCallCue { id, text },
+        };
+        self.send(Request::Video(Box::new(command)))
+    }
+
     fn snapshot(&self) -> Arc<StudioSnapshot> {
         self.store.load_snapshot()
     }
@@ -133,13 +152,16 @@ impl Actor {
         render: watch::Sender<Option<(u64, Arc<VideoTelemetrySnapshot>)>>,
         config: &AppConfig,
     ) -> Result<Self, VideoError> {
-        let video = VideoEngine::builder()
+        let mut video = VideoEngine::builder()
             .with_audio_bridge(audio.clone())
             .with_reference_clock(audio.clone())
             .with_compositor_sink(bridge.clone())
             .with_compositor_output_tap(bridge)
-            .with_core_sender(gateway.clone())
-            .build(gateway.snapshot(), config.outputs.clone())?;
+            .with_core_sender(gateway.clone());
+        if let Some(call_server) = &config.call_server {
+            video = video.with_call_server_config(call_server.clone());
+        }
+        let video = video.build(gateway.snapshot(), config.outputs.clone())?;
         Ok(Self {
             engine,
             audio,

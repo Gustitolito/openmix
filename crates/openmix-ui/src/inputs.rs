@@ -157,6 +157,9 @@ impl StudioApp {
                 let meter = frame.meters.inputs.get(&id).copied().unwrap_or_default();
                 draw_meter(ui, rect, meter, false);
                 self.card_controls(ui, input, snapshot);
+                if let openmix_core::InputSourceConfig::Call(config) = &input.source {
+                    self.call_card(ui, id, config, snapshot.calls.get(&id));
+                }
             })
             .response;
         // Resolve the drop against the visible card, using its canonical rack slot.

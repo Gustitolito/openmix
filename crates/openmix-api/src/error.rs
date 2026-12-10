@@ -4,6 +4,8 @@ use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ApiDispatchError {
+    #[error("Call control is unsupported by this runtime")]
+    CallControlUnsupported,
     #[error("core rejected command: {0}")]
     Core(#[from] openmix_core::CoreError),
     #[error("core rejected command: {message}")]
@@ -46,6 +48,8 @@ pub enum ApiError {
     ForbiddenPath(String),
     #[error("request body exceeds maximum allowed size")]
     PayloadTooLarge,
+    #[error("expected application/json")]
+    UnsupportedMediaType,
     #[error("command dispatch error: {0}")]
     Dispatch(#[from] ApiDispatchError),
     #[error("i/o error: {0}")]
@@ -90,7 +94,13 @@ impl ApiError {
             Self::EmptyProgram => (StatusCode::CONFLICT, "EmptyProgram"),
             Self::EmptyPreview => (StatusCode::CONFLICT, "EmptyPreview"),
             Self::PayloadTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "PayloadTooLarge"),
+            Self::UnsupportedMediaType => {
+                (StatusCode::UNSUPPORTED_MEDIA_TYPE, "UnsupportedMediaType")
+            }
             Self::Unsupported(_) => (StatusCode::NOT_IMPLEMENTED, "Unsupported"),
+            Self::Dispatch(ApiDispatchError::CallControlUnsupported) => {
+                (StatusCode::NOT_IMPLEMENTED, "Unsupported")
+            }
             Self::Dispatch(ApiDispatchError::Core(error)) => core_classification(error),
             Self::Dispatch(ApiDispatchError::CoreRejected {
                 code,

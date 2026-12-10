@@ -67,7 +67,7 @@ impl ApiDispatcher {
         self.sink.as_ref()
     }
 
-    async fn mutation_guard(
+    pub(crate) async fn mutation_guard(
         &self,
     ) -> Result<tokio::sync::MutexGuard<'_, ()>, crate::ApiDispatchError> {
         tokio::select! {
@@ -86,7 +86,7 @@ impl ApiDispatcher {
         self.dispatch(command).await
     }
 
-    async fn dispatch(&self, command: CoreCommand) -> Result<CommandOutcome, ApiError> {
+    pub(crate) async fn dispatch(&self, command: CoreCommand) -> Result<CommandOutcome, ApiError> {
         let cancels = match &command {
             CoreCommand::RemoveInput { id } => Some(Some(*id)),
             CoreCommand::LoadPreset { .. } | CoreCommand::ResetStudio => Some(None),
