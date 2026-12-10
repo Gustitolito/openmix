@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::audio::InputAudioState;
+use crate::call::CallSourceConfig;
 use crate::error::CoreError;
 use crate::ids::{FrameRate, InputId, MixId, SlotNumber};
 use crate::validate::{float_range, int_range};
@@ -31,6 +32,7 @@ pub enum InputKind {
     Playlist,
     Virtual,
     Mix,
+    Call,
 }
 
 impl InputKind {
@@ -55,14 +57,15 @@ impl InputKind {
                 | Self::ScreenCapture
                 | Self::NetworkStream
                 | Self::Playlist
+                | Self::Call
         )
     }
 
     /// Initial Audio-Follow-Video flag: enabled for video/media sources, disabled
-    /// for dedicated live audio devices (microphones, line-in, loopback).
+    /// for live audio devices and remote Call guests.
     #[must_use]
     pub const fn default_auto_mix(self) -> bool {
-        !matches!(self, Self::AudioDevice)
+        !matches!(self, Self::AudioDevice | Self::Call)
     }
 }
 
@@ -139,6 +142,7 @@ pub enum InputSourceConfig {
     Mix {
         mix: MixId,
     },
+    Call(CallSourceConfig),
 }
 
 impl InputSourceConfig {
@@ -161,6 +165,7 @@ impl InputSourceConfig {
             Self::Playlist { .. } => InputKind::Playlist,
             Self::Virtual { .. } => InputKind::Virtual,
             Self::Mix { .. } => InputKind::Mix,
+            Self::Call(_) => InputKind::Call,
         }
     }
 
@@ -204,6 +209,7 @@ impl InputSourceConfig {
                 Ok(())
             }
             Self::Mix { mix } if *mix == MixId::Main => Err(CoreError::FeedbackMixProhibited),
+            Self::Call(config) => config.validate(),
             _ => Ok(()),
         }
     }

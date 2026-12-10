@@ -10,6 +10,7 @@
 #![warn(missing_debug_implementations)]
 
 pub mod audio;
+pub mod call;
 pub mod command;
 pub mod engine;
 pub mod error;
@@ -33,6 +34,9 @@ pub use crate::audio::{
     AudioDspConfig, AudioMeterFrame, ChannelMatrixEntry, HeadphonesState, InputAudioState,
     LoudnessReading, SoloMode, StereoMeterReading, amplitude_to_fader, balance_gains, db_to_linear,
     effective_channel_volumes, fader_to_amplitude,
+};
+pub use crate::call::{
+    CallConnectionState, CallReturnAudio, CallRuntimeStatus, CallSourceConfig, CallVideoPreset,
 };
 pub use crate::command::CoreCommand;
 pub use crate::engine::StudioEngine;

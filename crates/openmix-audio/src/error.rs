@@ -1,4 +1,4 @@
-use crate::{MAX_INPUT_SLOTS, MAX_SINKS_PER_BUS};
+use crate::{MAX_INPUT_SLOTS, MAX_MIX_MINUS_SINKS, MAX_SINKS_PER_BUS};
 use openmix_core::{AudioBusId, InputId};
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AudioError {
@@ -20,6 +20,9 @@ pub enum AudioError {
     CommandQueueFull,
     #[error("audio bus sink limit reached for {bus:?} (max {MAX_SINKS_PER_BUS})")]
     BusSinkLimitReached { bus: AudioBusId },
+
+    #[error("mix-minus sink limit reached (max {MAX_MIX_MINUS_SINKS})")]
+    MixMinusSinkLimitReached,
     #[error("invalid backend state transition: {0}")]
     InvalidBackendState(&'static str),
     #[error("audio device not found: {0}")]

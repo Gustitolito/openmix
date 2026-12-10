@@ -1,3 +1,10 @@
+#![forbid(unsafe_code)]
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
 use openmix_core::{
     AudioBusState, AudioChannelMode, AudioControlDelta, AudioMeterFrame, HeadphonesState,
     InputAudioState, InputId, LoudnessReading, StereoMeterReading,
@@ -14,8 +21,8 @@ use crate::{
     AudioBusConsumer, AudioBusId, AudioChannelParams, AudioCommand, AudioDspRackParams,
     AudioEngineConfig, AudioError, AudioGraph, AudioHeadphonesConsumer, AudioInputProducer,
     AudioMeterSnapshot, AudioTarget, ChannelMeter, CrossfadeLaw, EqBandKind, MAX_INPUT_SLOTS,
-    MAX_MATRIX_DESTS, MAX_SINKS_PER_BUS, MAX_SOURCE_CHANNELS, MatrixPreset, SlotIndex,
-    StereoChannelMode,
+    MAX_MATRIX_DESTS, MAX_MIX_MINUS_SINKS, MAX_SINKS_PER_BUS, MAX_SOURCE_CHANNELS, MatrixPreset,
+    SlotIndex, StereoChannelMode,
 };
 
 #[derive(Debug, Clone)]
@@ -75,6 +82,7 @@ pub struct AudioController {
     reclaim: Consumer<Reclaimed>,
     reader: MeterReader,
     next_sink: u16,
+    mix_minus_closed: [Option<Arc<AtomicBool>>; MAX_MIX_MINUS_SINKS],
 }
 
 pub(crate) fn engine_parts(
@@ -117,6 +125,7 @@ pub(crate) fn engine_parts(
             reclaim,
             reader,
             next_sink: 0,
+            mix_minus_closed: std::array::from_fn(|_| None),
         },
         graph,
         clock,
@@ -829,6 +838,32 @@ impl AudioController {
         bus: AudioBusId,
     ) -> Result<(u16, AudioBusConsumer), AudioError> {
         self.attach_sink(Some(bus))
+    }
+
+    /// Attaches a stereo return tap that excludes this input's bus contributions.
+    /// Dropping the consumer frees its tap slot for reuse.
+    pub fn attach_mix_minus_tap(
+        &mut self,
+        bus: AudioBusId,
+        exclude_input: InputId,
+    ) -> Result<AudioBusConsumer, AudioError> {
+        let excluded = SlotIndex(self.state.index(exclude_input)? as u16);
+        self.reclaim_retired();
+        let index = self
+            .mix_minus_closed
+            .iter()
+            .position(|closed| {
+                closed
+                    .as_ref()
+                    .is_none_or(|closed| closed.load(Ordering::Acquire))
+            })
+            .ok_or(AudioError::MixMinusSinkLimitReached)?;
+        let (sink, consumer, closed) = BusSink::pair_mix_minus(bus, self.config.sample_rate);
+        self.commands
+            .push(Command::AddMixMinusSink(index, bus.index(), excluded, sink))
+            .map_err(|_| AudioError::CommandQueueFull)?;
+        self.mix_minus_closed[index] = Some(closed);
+        Ok(consumer)
     }
 
     pub fn attach_headphones_sink(&mut self) -> Result<(u16, AudioHeadphonesConsumer), AudioError> {

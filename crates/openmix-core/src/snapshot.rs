@@ -1,13 +1,14 @@
 //! Immutable point-in-time view of the studio control plane plus query helpers
 //! (lookup, target resolution, tally, AFV eligibility).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::audio::AudioControlState;
+use crate::call::CallRuntimeStatus;
 use crate::ids::{InputId, InputTarget, MixId, OverlayChannel, ProductionSettings, SlotNumber};
 use crate::input::InputRecord;
 use crate::outputs::{DynamicSlotsState, OutputsState};
@@ -33,6 +34,9 @@ pub struct StudioSnapshot {
     pub audio: AudioControlState,
     pub outputs: OutputsState,
     pub dynamic_slots: DynamicSlotsState,
+    /// Live Call telemetry, excluded from studio presets.
+    #[serde(default)]
+    pub calls: BTreeMap<InputId, CallRuntimeStatus>,
 }
 
 impl StudioSnapshot {
@@ -51,6 +55,7 @@ impl StudioSnapshot {
             audio: AudioControlState::default(),
             outputs: OutputsState::default(),
             dynamic_slots: DynamicSlotsState::default(),
+            calls: BTreeMap::new(),
         }
     }
 

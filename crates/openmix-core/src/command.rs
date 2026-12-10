@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::audio::{
     AudioBusId, AudioBusRouting, AudioChannelMode, AudioDspConfig, HeadphonesState,
 };
+use crate::call::{CallReturnAudio, CallRuntimeStatus, CallVideoPreset};
 use crate::ids::{
     DynamicSlot, InputId, LayerSlot, MixId, OverlayChannel, ProductionSettings, SlotNumber,
     StingerSlot, TransitionSlotIndex,
@@ -75,6 +76,28 @@ pub enum CoreCommand {
     SetInputCategory {
         id: InputId,
         category: InputCategory,
+    },
+
+    // --- Call Configuration & Telemetry ---
+    SetCallReturnVideo {
+        id: InputId,
+        source: OutputRoutingSource,
+    },
+    SetCallReturnAudio {
+        id: InputId,
+        audio: CallReturnAudio,
+    },
+    SetCallVideoPreset {
+        id: InputId,
+        preset: CallVideoPreset,
+    },
+    SetCallRelayOnly {
+        id: InputId,
+        relay_only: bool,
+    },
+    ReportCallStatus {
+        id: InputId,
+        status: CallRuntimeStatus,
     },
 
     // --- Input Playback & Source Telemetry ---

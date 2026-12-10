@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
@@ -113,6 +115,15 @@ pub struct AudioBusConsumer {
     rate: u32,
     read: u64,
     drops: Arc<AtomicU64>,
+    closed: Option<Arc<AtomicBool>>,
+}
+
+impl Drop for AudioBusConsumer {
+    fn drop(&mut self) {
+        if let Some(closed) = &self.closed {
+            closed.store(true, Ordering::Release);
+        }
+    }
 }
 
 impl AudioBusConsumer {
@@ -196,9 +207,24 @@ impl BusSink {
                 rate,
                 read: 0,
                 drops,
+                closed: None,
             },
         )
     }
+    pub(crate) fn pair_mix_minus(
+        bus: AudioBusId,
+        rate: u32,
+    ) -> (Self, AudioBusConsumer, Arc<AtomicBool>) {
+        let (sink, mut consumer) = Self::pair(bus, rate);
+        let closed = Arc::new(AtomicBool::new(false));
+        consumer.closed = Some(closed.clone());
+        (sink, consumer, closed)
+    }
+
+    pub(crate) fn is_abandoned(&self) -> bool {
+        self.ring.is_abandoned()
+    }
+
     pub(crate) fn push(&mut self, x: Stereo) {
         if self.ring.push(x).is_err() {
             self.drops.fetch_add(1, Ordering::Relaxed);

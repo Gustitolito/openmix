@@ -70,6 +70,10 @@ fn rt_zero_alloc_process_block() {
     })
     .unwrap();
     let (sink, _consumer) = ctl.attach_bus_sink(AudioBusId::Master).unwrap();
+    let mut mix_minus: [_; 4] = std::array::from_fn(|i| {
+        ctl.attach_mix_minus_tap(AudioBusId::Master, sources[i].input_id())
+            .unwrap()
+    });
     for i in 0..64 {
         ctl.dispatch(AudioCommand::SetFader {
             target: AudioTarget::Input(sources[i % 8].input_id()),
@@ -88,6 +92,7 @@ fn rt_zero_alloc_process_block() {
     let mut left = [0.0; BLOCK];
     let mut right = left;
     let pcm = [0.4; BLOCK * 2];
+    let mut return_pcm = [0.0; BLOCK * 2];
     let mut total = (0, 0);
     for i in 0..1000 {
         if i == 500 {
@@ -109,7 +114,17 @@ fn rt_zero_alloc_process_block() {
         total.0 += a;
         total.1 += d;
         assert!(left.iter().all(|v| v.is_finite()));
+        for tap in &mut mix_minus {
+            assert_eq!(tap.pop_stereo_interleaved(&mut return_pcm), BLOCK);
+            assert!(return_pcm.iter().all(|sample| sample.is_finite()));
+        }
     }
+    drop(mix_minus);
+    COUNTS.with(|c| c.set(Some((0, 0))));
+    graph.process_block(&mut left, &mut right);
+    let (a, d) = COUNTS.with(|c| c.replace(None)).unwrap();
+    total.0 += a;
+    total.1 += d;
     assert_eq!(total, (0, 0));
-    assert_eq!(ctl.reclaim_retired(), 3);
+    assert_eq!(ctl.reclaim_retired(), 7);
 }

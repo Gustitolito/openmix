@@ -374,7 +374,9 @@ fn source_form(
         return (None, false);
     }
     match &mut draft.source {
-        InputSourceConfig::Blank | InputSourceConfig::Virtual { .. } => {}
+        InputSourceConfig::Blank
+        | InputSourceConfig::Virtual { .. }
+        | InputSourceConfig::Call(_) => {}
         InputSourceConfig::Color { rgba } => {
             ui.label("Solid color");
             rgba_editor(ui, rgba);
