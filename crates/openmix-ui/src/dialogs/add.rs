@@ -2,11 +2,13 @@ use std::path::Path;
 
 use egui::Ui;
 use openmix_core::{
-    CoreCommand, FrameRate, InputCategory, InputId, InputSourceConfig, MixId, PlaylistEntry,
-    ScreenCaptureTarget, StreamProtocol, StudioSnapshot, TestPatternKind,
+    CallReturnAudio, CallSourceConfig, CallVideoPreset, CoreCommand, FrameRate, InputCategory,
+    InputId, InputSourceConfig, MixId, OutputRoutingSource, PlaylistEntry, ScreenCaptureTarget,
+    StreamProtocol, StudioSnapshot, TestPatternKind,
 };
-use openmix_video::VideoCommand;
+use openmix_video::{CallServerConfig, VideoCommand};
 
+use super::call::{return_fields, server_fields};
 use super::{input_choice, text};
 use crate::app::StudioApp;
 use crate::backend::{CaptureDeviceOption, FileDialogKind};
@@ -29,12 +31,13 @@ enum SourceGroup {
     Capture,
     Screen,
     Network,
+    Call,
     Title,
     Virtual,
 }
 
 impl SourceGroup {
-    const ALL: [(Self, &'static str); 9] = [
+    const ALL: [(Self, &'static str); 10] = [
         (Self::Pattern, "Color / Test Pattern"),
         (Self::Media, "Video / Media File"),
         (Self::Image, "Image / Sequence"),
@@ -42,13 +45,14 @@ impl SourceGroup {
         (Self::Capture, "Capture Device"),
         (Self::Screen, "Screen / Window"),
         (Self::Network, "Network Stream"),
+        (Self::Call, "OpenMix Call"),
         (Self::Title, "Title / Graphic"),
         (Self::Virtual, "Virtual / Mix"),
     ];
     const fn modes(self) -> &'static [SourceMode] {
         use SourceMode::{
-            AudioDevice, AudioFile, Blank, Capture, Color, Image, Mix, Network, Pattern, Playlist,
-            Screen, Sequence, Title, Video, Virtual,
+            AudioDevice, AudioFile, Blank, Call, Capture, Color, Image, Mix, Network, Pattern,
+            Playlist, Screen, Sequence, Title, Video, Virtual,
         };
         match self {
             Self::Pattern => &[Color, Pattern, Blank],
@@ -58,6 +62,7 @@ impl SourceGroup {
             Self::Capture => &[Capture],
             Self::Screen => &[Screen],
             Self::Network => &[Network],
+            Self::Call => &[Call],
             Self::Title => &[Title],
             Self::Virtual => &[Virtual, Mix],
         }
@@ -78,6 +83,7 @@ enum SourceMode {
     Capture,
     Screen,
     Network,
+    Call,
     Title,
     Virtual,
     Mix,
@@ -155,7 +161,18 @@ impl AddInputDraft {
         self.source = default_source(mode);
     }
 
-    fn source(&self) -> Option<InputSourceConfig> {
+    fn source(&self, call_server: &CallServerConfig) -> Option<InputSourceConfig> {
+        if let InputSourceConfig::Call(call) = &self.source {
+            let mut config = call.clone();
+            call.label.trim().clone_into(&mut config.label);
+            call_server
+                .server_url
+                .trim()
+                .trim_end_matches('/')
+                .clone_into(&mut config.server_url);
+            return (!config.label.is_empty() && config.validate().is_ok())
+                .then_some(InputSourceConfig::Call(config));
+        }
         if self.mode == SourceMode::Virtual {
             return self
                 .virtual_input
@@ -219,7 +236,15 @@ impl StudioApp {
                 } else {
                     Vec::new()
                 };
-                let (browse, enumerate) = source_form(ui, &mut self.added, snapshot, &devices);
+                let (browse, enumerate) =
+                    if let InputSourceConfig::Call(call) = &mut self.added.source {
+                        server_fields(ui, &mut self.call_server_draft);
+                        text(ui, "Guest Label", &mut call.label);
+                        return_fields(ui, call);
+                        (None, false)
+                    } else {
+                        source_form(ui, &mut self.added, snapshot, &devices)
+                    };
                 picker = browse;
                 refresh |= enumerate;
             });
@@ -235,7 +260,7 @@ impl StudioApp {
             if ui.button("Cancel").clicked() {
                 self.state.open_modal = None;
             }
-            let source = self.added.source();
+            let source = self.added.source(&self.call_server_draft);
             if ui
                 .add_enabled(source.is_some(), egui::Button::new("Add Input"))
                 .clicked()
@@ -248,6 +273,23 @@ impl StudioApp {
     }
 
     fn submit_add(&mut self, source: InputSourceConfig) -> bool {
+        if let InputSourceConfig::Call(call) = source {
+            self.call_server_draft
+                .server_url
+                .clone_from(&call.server_url);
+            if self.call_server_draft.host_api_key.is_empty() {
+                self.call_server = self.call_server_draft.clone();
+            } else if !self.update_call_server() {
+                return false;
+            }
+            let title = self.added.title.trim();
+            let title = if title.is_empty() {
+                call.label.clone()
+            } else {
+                title.to_owned()
+            };
+            return self.add(title, self.added.category, InputSourceConfig::Call(call));
+        }
         let title = if self.added.title.trim().is_empty() {
             format!("{:?}", source.kind())
         } else {
@@ -353,6 +395,16 @@ fn default_source(mode: SourceMode) -> InputSourceConfig {
             url: String::new(),
             latency_ms: 120,
         },
+        SourceMode::Call => InputSourceConfig::Call(CallSourceConfig {
+            server_url: String::new(),
+            room_id: String::new(),
+            slot_id: String::new(),
+            label: "Guest 1".into(),
+            return_video: OutputRoutingSource::Program,
+            return_audio: CallReturnAudio::default(),
+            return_video_preset: CallVideoPreset::default(),
+            relay_only: false,
+        }),
         SourceMode::Title => InputSourceConfig::Title {
             template_path: TITLE_TEMPLATES[0].1.to_owned(),
         },

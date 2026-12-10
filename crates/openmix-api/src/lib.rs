@@ -23,8 +23,8 @@ pub mod engine;
 pub mod functions;
 pub mod server;
 pub use engine::{
-    BoxFuture, CommandSink, DispatchResult, EngineActor, EngineCommandSink, SnapshotCaptureSink,
-    TestEngineActor,
+    BoxFuture, CallControlAction, CommandSink, DispatchResult, EngineActor, EngineCommandSink,
+    SnapshotCaptureSink, TestEngineActor,
 };
 pub use functions::ApiDispatcher;
 pub use server::{ApiServer, ApiServerHandle};

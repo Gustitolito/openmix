@@ -21,6 +21,7 @@ pub struct MockUiBackend {
     pub meters: Mutex<AudioMeterFrame>,
     pub telemetry: Mutex<TelemetrySnapshot>,
     pub commands: Mutex<Vec<CoreCommand>>,
+    pub video_commands: Mutex<Vec<(usize, VideoCommand)>>,
     pub audio: Mutex<Vec<AudioCommand>>,
     pub keys: Mutex<Vec<UiKeyEvent>>,
     pub consume_keys: AtomicBool,
@@ -59,6 +60,7 @@ impl MockUiBackend {
             meters: Mutex::new(AudioMeterFrame::default()),
             telemetry: Mutex::new(TelemetrySnapshot::default()),
             commands: Mutex::new(Vec::new()),
+            video_commands: Mutex::default(),
             audio: Mutex::new(Vec::new()),
             keys: Mutex::new(Vec::new()),
             consume_keys: AtomicBool::new(false),
@@ -99,7 +101,9 @@ impl UiBackend for MockUiBackend {
         self.audio.lock().unwrap().push(cmd);
         Ok(())
     }
-    fn dispatch_video(&self, _cmd: VideoCommand) -> Result<(), UiDispatchError> {
+    fn dispatch_video(&self, cmd: VideoCommand) -> Result<(), UiDispatchError> {
+        let core_count = self.commands.lock().unwrap().len();
+        self.video_commands.lock().unwrap().push((core_count, cmd));
         Ok(())
     }
     fn open_preset(&self, _path: &Path) -> Result<(), UiNotice> {

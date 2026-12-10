@@ -19,7 +19,9 @@ use openmix_ui::{
     ShortcutEdit, ShortcutHandled, ShortcutRule, TelemetrySnapshot, UiBackend, UiDispatchError,
     UiKeyEvent, UiNotice, desktop::spawn_file_dialog,
 };
-use openmix_video::{OutputSinkConfig, StreamStats, VideoCommand, VideoTelemetrySnapshot};
+use openmix_video::{
+    CallServerConfig, OutputSinkConfig, StreamStats, VideoCommand, VideoTelemetrySnapshot,
+};
 use parking_lot::Mutex;
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -47,6 +49,7 @@ pub struct AppUiBackend {
     context: Mutex<Option<egui::Context>>,
     dialogs: Mutex<Vec<Dialog>>,
     recovery: Option<PathBuf>,
+    initial_call_server: Option<CallServerConfig>,
 }
 
 impl AppUiBackend {
@@ -76,6 +79,7 @@ impl AppUiBackend {
             shortcuts,
             events,
             recovery,
+            initial_call_server: config.call_server.clone(),
             outputs: ArcSwap::from_pointee(config.outputs.clone()),
             stats: ArcSwap::default(),
             devices: ArcSwap::default(),
@@ -112,6 +116,10 @@ impl AppUiBackend {
 }
 
 impl UiBackend for AppUiBackend {
+    fn initial_call_server(&self) -> Option<CallServerConfig> {
+        self.initial_call_server.clone()
+    }
+
     fn snapshot(&self) -> Arc<StudioSnapshot> {
         self.gateway.snapshot()
     }

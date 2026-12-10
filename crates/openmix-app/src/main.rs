@@ -8,6 +8,7 @@ use clap::Parser;
 use openmix_api::ApiConfig;
 use openmix_app::{AppConfig, AppError, StudioRuntime};
 use openmix_ui::UiBackend;
+use openmix_video::CallServerConfig;
 use parking_lot::Mutex;
 use tracing_subscriber::EnvFilter;
 
@@ -32,6 +33,19 @@ struct Cli {
     no_default_inputs: bool,
     #[arg(long)]
     log_level: Option<String>,
+    /// Call signaling base URL. Defaults to `OPENMIX_CALL_SERVER_URL`.
+    #[arg(long)]
+    call_server_url: Option<String>,
+}
+
+fn call_server_config(cli_url: Option<String>) -> Option<CallServerConfig> {
+    cli_url
+        .or_else(|| std::env::var("OPENMIX_CALL_SERVER_URL").ok())
+        .filter(|url| !url.trim().is_empty())
+        .map(|server_url| CallServerConfig {
+            server_url: server_url.trim().to_owned(),
+            host_api_key: std::env::var("OPENMIX_CALL_API_KEY").unwrap_or_default(),
+        })
 }
 
 fn main() -> Result<(), AppError> {
@@ -56,6 +70,7 @@ fn main() -> Result<(), AppError> {
         preset: cli.preset,
         audio_null: cli.audio_null,
         no_default_inputs: cli.no_default_inputs,
+        call_server: call_server_config(cli.call_server_url),
         ..AppConfig::default()
     };
     let executor = Arc::new(tokio::runtime::Runtime::new()?);

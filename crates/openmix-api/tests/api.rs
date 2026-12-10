@@ -6,8 +6,9 @@ use std::{
 
 use futures_util::{SinkExt, StreamExt};
 use openmix_api::{
-    ApiAuthConfig, ApiConfig, ApiDispatcher, ApiServer, ApiServerHandle, AuthMode, CommandSink,
-    EngineCommandSink, TestEngineActor, XmlRootMode,
+    ApiAuthConfig, ApiConfig, ApiDispatchError, ApiDispatcher, ApiServer, ApiServerHandle,
+    AuthMode, BoxFuture, CallControlAction, CommandSink, DispatchResult, EngineCommandSink,
+    TestEngineActor, XmlRootMode,
     shortcuts::{
         ActivatorKind, ActivatorOutputTarget, ActivatorRule, InputTriggerKind, KeyInputEvent,
         KeyModifiers, MidiInboundEvent, MidiMessageKind, MockMidiBackend, MockOscBackend,
@@ -15,8 +16,9 @@ use openmix_api::{
     },
 };
 use openmix_core::{
-    AudioMeterFrame, CoreCommand as C, InputCategory, InputId, InputSourceConfig as Source,
-    InputState, InputTarget, MixId, ProductionSettings, SourceHealth, StudioEngine,
+    AudioMeterFrame, CallConnectionState, CallRuntimeStatus, CoreCommand as C, InputCategory,
+    InputId, InputSourceConfig as Source, InputState, InputTarget, MixId, ProductionSettings,
+    SourceHealth, StudioEngine, StudioEvent, StudioSnapshot,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -189,6 +191,348 @@ async fn post(server: &ApiServerHandle, path: &str, value: Value) -> Http {
     )
     .await
 }
+
+const CALLS: &str = "/api/v1/calls";
+const CALL_SERVER_URL: &str = "https://call.example.test";
+const CALL_AUTH: &str = "Authorization: Bearer studio-test-fixture\r\n";
+const CALL_JSON: &str =
+    "Authorization: Bearer studio-test-fixture\r\nContent-Type: application/json\r\n";
+
+fn call_api_config() -> ApiConfig {
+    ApiConfig {
+        auth: ApiAuthConfig {
+            mode: AuthMode::BearerToken {
+                token: "studio-test-fixture".into(),
+            },
+            ..ApiAuthConfig::default()
+        },
+        ..ApiConfig::default()
+    }
+}
+
+async fn post_call(server: &ApiServerHandle, path: &str, value: Value) -> Http {
+    http(
+        server.http_addr,
+        "POST",
+        path,
+        CALL_JSON,
+        &value.to_string(),
+    )
+    .await
+}
+
+#[derive(Debug, Default)]
+struct RecordedCalls(std::sync::Mutex<Vec<CallControlAction>>);
+
+#[derive(Debug)]
+struct CallTestSink {
+    engine: Arc<EngineCommandSink>,
+    recorded: Arc<RecordedCalls>,
+}
+
+impl CommandSink for CallTestSink {
+    fn dispatch(&self, cmd: C) -> BoxFuture<'_, DispatchResult> {
+        self.engine.dispatch(cmd)
+    }
+
+    fn dispatch_call_action(&self, action: CallControlAction) -> Result<(), ApiDispatchError> {
+        self.recorded.0.lock().unwrap().push(action);
+        Ok(())
+    }
+
+    fn snapshot(&self) -> Arc<StudioSnapshot> {
+        self.engine.snapshot()
+    }
+
+    fn meters(&self) -> Arc<AudioMeterFrame> {
+        self.engine.meters()
+    }
+
+    fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<StudioEvent> {
+        self.engine.subscribe_events()
+    }
+}
+
+#[tokio::test]
+async fn calls_routes_follow_auth_and_http_policy() {
+    let fixture = Fixture::new(call_api_config(), 32).await;
+    let server = fixture.start().await;
+    let id = fixture.ids[0];
+    for (method, path) in [
+        ("GET", CALLS.to_owned()),
+        ("POST", CALLS.to_owned()),
+        ("POST", format!("{CALLS}/server")),
+        ("POST", format!("{CALLS}/{id}/return")),
+        ("POST", format!("{CALLS}/{id}/rotate")),
+        ("POST", format!("{CALLS}/{id}/kick")),
+        ("POST", format!("{CALLS}/{id}/cue")),
+        ("GET", "/api/v1/state".to_owned()),
+        ("GET", "/api/v1/snapshot".to_owned()),
+    ] {
+        assert_eq!(
+            http(server.http_addr, method, &path, "", "").await.status(),
+            401
+        );
+    }
+    for (host, headers) in [
+        ("other.example.test", CALL_AUTH),
+        (
+            "localhost",
+            "Authorization: Bearer studio-test-fixture\r\nOrigin: https://other.example.test\r\n",
+        ),
+    ] {
+        assert_eq!(
+            http_with_host(server.http_addr, host, "GET", CALLS, headers, "")
+                .await
+                .status(),
+            403
+        );
+    }
+    let rejected = post_call(
+        &server,
+        &format!("{CALLS}/server"),
+        json!({
+            "server_url": CALL_SERVER_URL,
+            "host_api_key": "synthetic-fixture"
+        }),
+    )
+    .await;
+    assert_eq!(rejected.status(), 501);
+    assert!(!rejected.body.contains("synthetic-fixture"));
+    fixture.finish(server).await;
+}
+
+#[tokio::test]
+async fn calls_create_list_update_and_serialize_snapshots() {
+    const INVITE: &str = "https://call.example.test/join/synthetic-invite";
+    let fixture = Fixture::new(call_api_config(), 32).await;
+    let server = fixture.start().await;
+    let list = || http(server.http_addr, "GET", CALLS, CALL_AUTH, "");
+    assert_eq!(list().await.json(), json!([]));
+    let created = post_call(
+        &server,
+        CALLS,
+        json!({
+            "label": "Guest 1", "title": "Interview", "category": "Red",
+            "server_url": CALL_SERVER_URL, "room_id": "room-fixture", "slot_id": "slot-fixture",
+            "return_video": "Preview", "return_video_preset": "standard540p30",
+            "return_audio": {"mode": "mix_minus", "bus": "BusB"}, "relay_only": true
+        }),
+    )
+    .await;
+    assert_eq!(created.status(), 201, "{}", created.body);
+    let id: InputId = serde_json::from_value(created.json()["input_id"].clone()).unwrap();
+    let snapshot = fixture.sink.snapshot();
+    let input = snapshot.input_by_id(id).unwrap();
+    assert_eq!(input.title, "Interview");
+    assert_eq!(input.category, InputCategory::Red);
+    let listed = list().await.json();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["input_id"], json!(id));
+    assert_eq!(listed[0]["status"]["state"], "idle");
+    assert_eq!(listed[0]["config"]["room_id"], "room-fixture");
+    assert_eq!(listed[0]["config"]["slot_id"], "slot-fixture");
+    assert_eq!(
+        listed[0]["config"]["return_audio"],
+        json!({"mode": "mix_minus", "bus": "BusB"})
+    );
+
+    let update = post_call(
+        &server,
+        &format!("{CALLS}/{id}/return"),
+        json!({
+            "return_video": {"Mix": "Mix3"}, "return_audio": {"mode": "muted"},
+            "return_video_preset": "low360p30", "relay_only": false
+        }),
+    )
+    .await;
+    assert_eq!(update.status(), 200, "{}", update.body);
+    fixture
+        .apply(C::ReportCallStatus {
+            id,
+            status: CallRuntimeStatus {
+                state: CallConnectionState::Connected,
+                join_url: Some(INVITE.into()),
+                guest_display_name: Some("Remote guest".into()),
+                rtt_ms: Some(28.0),
+                rx_bitrate_kbps: Some(1800),
+                ..CallRuntimeStatus::default()
+            },
+        })
+        .await;
+    let response = list().await;
+    assert!(response.headers.contains("cache-control: no-store"));
+    let listed = response.json();
+    let call = &listed[0];
+    assert_eq!(call["config"]["return_video"], json!({"Mix": "Mix3"}));
+    assert_eq!(call["config"]["return_audio"], json!({"mode": "muted"}));
+    assert_eq!(call["config"]["return_video_preset"], "low360p30");
+    assert_eq!(call["config"]["relay_only"], false);
+    assert_eq!(call["status"]["join_url"], INVITE);
+    assert_eq!(call["status"]["guest_display_name"], "Remote guest");
+    assert_eq!(call["status"]["rtt_ms"], 28.0);
+    assert_eq!(call["status"]["rx_bitrate_kbps"], 1800);
+    for path in ["/api/v1/state", "/api/v1/snapshot"] {
+        let state = http(server.http_addr, "GET", path, CALL_AUTH, "").await;
+        assert_eq!(state.json()["calls"][id.to_string()]["join_url"], INVITE);
+    }
+    let xml = http(server.http_addr, "GET", "/api/", CALL_AUTH, "").await;
+    assert_eq!(xml.status(), 200);
+    assert!(xml.body.contains("type=\"Call\""));
+    assert!(!xml.body.contains(INVITE) && !xml.body.contains("join_url"));
+    fixture.finish(server).await;
+}
+
+#[tokio::test]
+async fn calls_control_dispatches_and_redacts_the_host_key() {
+    let fixture = Fixture::new(call_api_config(), 32).await;
+    let recorded = Arc::new(RecordedCalls::default());
+    let server = ApiServer::serve(
+        fixture.config.clone(),
+        Arc::new(CallTestSink {
+            engine: fixture.sink.clone(),
+            recorded: recorded.clone(),
+        }),
+        None,
+        fixture.token.clone(),
+    )
+    .await
+    .unwrap();
+    let created = post_call(
+        &server,
+        CALLS,
+        json!({"label": "Guest 1", "server_url": CALL_SERVER_URL}),
+    )
+    .await;
+    assert_eq!(created.status(), 201);
+    let id: InputId = serde_json::from_value(created.json()["input_id"].clone()).unwrap();
+    let key = Uuid::new_v4().to_string();
+    let path = format!("{CALLS}/server");
+    let configured = post_call(
+        &server,
+        &path,
+        json!({"server_url": CALL_SERVER_URL, "host_api_key": &key}),
+    )
+    .await;
+    assert_eq!(configured.status(), 200);
+    assert!(!configured.body.contains(&key));
+    let invalid = post_call(
+        &server,
+        &path,
+        json!({"server_url": "bad", "host_api_key": &key}),
+    )
+    .await;
+    assert_eq!(invalid.status(), 400);
+    assert!(!invalid.body.contains(&key));
+    let malformed = post_call(
+        &server,
+        &path,
+        json!({"server_url": CALL_SERVER_URL, "host_api_key": [&key]}),
+    )
+    .await;
+    assert_eq!(malformed.status(), 400);
+    assert!(!malformed.body.contains(&key));
+    for action in ["rotate", "kick"] {
+        let response = http(
+            server.http_addr,
+            "POST",
+            &format!("{CALLS}/{id}/{action}"),
+            CALL_AUTH,
+            "",
+        )
+        .await;
+        assert_eq!(response.status(), 200);
+    }
+    let text = "\u{00e9}".repeat(240);
+    let cue = post_call(
+        &server,
+        &format!("{CALLS}/{id}/cue"),
+        json!({"text": &text}),
+    )
+    .await;
+    assert_eq!(cue.status(), 200);
+    let actions = std::mem::take(&mut *recorded.0.lock().unwrap());
+    assert!(!format!("{actions:?}").contains(&key));
+    assert!(format!("{actions:?}").contains("<REDACTED>"));
+    assert_eq!(
+        actions,
+        [
+            CallControlAction::ConfigureServer {
+                server_url: CALL_SERVER_URL.into(),
+                host_api_key: key
+            },
+            CallControlAction::RotateInvite { id },
+            CallControlAction::KickGuest { id },
+            CallControlAction::SendCue { id, text },
+        ]
+    );
+    fixture.finish(server).await;
+}
+
+#[tokio::test]
+async fn calls_invalid_requests_are_rejected_before_dispatch() {
+    let fixture = Fixture::new(call_api_config(), 32).await;
+    let server = fixture.start().await;
+    for label in [String::new(), "x".repeat(65)] {
+        let response = post_call(
+            &server,
+            CALLS,
+            json!({"label": label, "server_url": CALL_SERVER_URL}),
+        )
+        .await;
+        assert!(matches!(response.status(), 400 | 422));
+    }
+    let response = post_call(
+        &server,
+        CALLS,
+        json!({"label": "Guest", "server_url": "file:///guest"}),
+    )
+    .await;
+    assert_eq!(response.status(), 400);
+    let created = post_call(
+        &server,
+        CALLS,
+        json!({"label": "Guest", "server_url": CALL_SERVER_URL}),
+    )
+    .await;
+    let id: InputId = serde_json::from_value(created.json()["input_id"].clone()).unwrap();
+    for invalid in ["  ".to_owned(), "x".repeat(241)] {
+        let cue = post_call(
+            &server,
+            &format!("{CALLS}/{id}/cue"),
+            json!({"text": invalid}),
+        )
+        .await;
+        assert_eq!(cue.status(), 400);
+    }
+    for (path, status) in [
+        (format!("{CALLS}/invalid/rotate"), 400),
+        (format!("{CALLS}/{}/kick", InputId::new()), 404),
+        (format!("{CALLS}/{}/rotate", fixture.ids[0]), 422),
+    ] {
+        assert_eq!(
+            http(server.http_addr, "POST", &path, CALL_AUTH, "")
+                .await
+                .status(),
+            status
+        );
+    }
+    assert_eq!(
+        post_call(&server, &format!("{CALLS}/{id}/return"), json!({}))
+            .await
+            .status(),
+        400
+    );
+    let non_call = post_call(
+        &server,
+        &format!("{CALLS}/{}/return", fixture.ids[0]),
+        json!({"relay_only": true}),
+    )
+    .await;
+    assert_eq!(non_call.status(), 422);
+    fixture.finish(server).await;
+}
+
 async fn function(server: &ApiServerHandle, query: &str) -> Http {
     get(server, &format!("/api/?Function={query}")).await
 }

@@ -10,7 +10,7 @@ use openmix_core::{
     InputState, MixId, OverlayChannel, OverlayState, SlotNumber, StudioEventKind, StudioSnapshot,
     TransitionSlotIndex,
 };
-use openmix_video::{OutputSinkConfig, VideoCommand};
+use openmix_video::{CallServerConfig, OutputSinkConfig, VideoCommand};
 
 use crate::backend::{
     ActiveModal, FileDialogKind, FileDialogRequest, FileDialogResult, InputSettingsTab,
@@ -58,6 +58,10 @@ pub struct StudioApp {
     pub monitor_rects: [Rect; 2],
     pub(crate) backend: Arc<dyn UiBackend>,
     pub(crate) added: AddInputDraft,
+    pub(crate) call_server: CallServerConfig,
+    pub(crate) call_server_draft: CallServerConfig,
+    pub(crate) call_cue: String,
+    pub(crate) call_copied: Option<(InputId, f64)>,
     pub(crate) output: Option<OutputSinkConfig>,
     pub(crate) shortcuts: ShortcutDraft,
     pub(crate) editing_preset_path: Option<PathBuf>,
@@ -79,6 +83,7 @@ pub struct StudioApp {
 impl StudioApp {
     #[must_use]
     pub fn new(backend: Arc<dyn UiBackend>) -> Self {
+        let call_server = backend.initial_call_server().unwrap_or_default();
         Self {
             state: StudioUiState::default(),
             surfaces: SurfaceCache::default(),
@@ -86,6 +91,10 @@ impl StudioApp {
             monitor_rects: [Rect::NOTHING; 2],
             backend,
             added: AddInputDraft::default(),
+            call_server,
+            call_server_draft: CallServerConfig::default(),
+            call_cue: String::new(),
+            call_copied: None,
             output: None,
             shortcuts: ShortcutDraft::default(),
             editing_preset_path: None,
@@ -743,6 +752,7 @@ impl StudioApp {
 
     pub(crate) fn open_add(&mut self) {
         self.added = AddInputDraft::default();
+        self.call_server_draft = self.call_server.clone();
         self.state.open_modal = Some(ActiveModal::AddInput);
     }
 

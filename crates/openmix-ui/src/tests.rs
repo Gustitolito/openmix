@@ -9,10 +9,13 @@ use egui::{
 use openmix_audio::{AudioCommand, AudioTarget};
 use openmix_compositor::SurfaceTarget;
 use openmix_core::{
-    AudioBusId, CoreCommand, InputCategory, InputSourceConfig, LayerConfig, LayerSlot, MixId,
-    OverlayChannel, OverlayState, SlotNumber, StreamProtocol, StudioEvent, StudioEventKind,
-    TBarState, TransitionSlotIndex,
+    AudioBusId, CallConnectionState, CallReturnAudio, CallRuntimeStatus, CallSourceConfig,
+    CallVideoPreset, CoreCommand, InputCategory, InputId, InputSourceConfig, LayerConfig,
+    LayerSlot, MixId, OutputRoutingSource, OverlayChannel, OverlayState, ProductionSettings,
+    SlotNumber, StreamProtocol, StudioEngine, StudioEvent, StudioEventKind, TBarState,
+    TransitionSlotIndex,
 };
+use openmix_video::VideoCommand;
 
 use crate::palette::{
     AUDIO_LABEL, LOOP_LABEL, MENU_LABEL, PAUSE_LABEL, PLAY_LABEL, RESET_LABEL,
@@ -615,6 +618,270 @@ fn ui_11_add_network_stream() {
         "{commands:?}"
     );
     assert!(h.app.state.open_modal.is_none());
+}
+
+const CALL_URL: &str = "https://call.example.test";
+const GUEST_LINK: &str = "https://call.example.test/join/synthetic-invite";
+
+fn call_harness() -> (Harness, InputId) {
+    let mut h = Harness::new(0);
+    let id = InputId::new();
+    let mut engine = StudioEngine::new(ProductionSettings::default());
+    engine
+        .apply(CoreCommand::AddInput {
+            id: Some(id),
+            title: "Guest 1".into(),
+            short_title: None,
+            category: InputCategory::None,
+            source: InputSourceConfig::Call(CallSourceConfig {
+                server_url: CALL_URL.into(),
+                room_id: String::new(),
+                slot_id: String::new(),
+                label: "Guest 1".into(),
+                return_video: OutputRoutingSource::Program,
+                return_audio: CallReturnAudio::default(),
+                return_video_preset: CallVideoPreset::default(),
+                relay_only: false,
+            }),
+            insert_at: None,
+            auto_assign_bus: true,
+        })
+        .unwrap();
+    *h.backend.snapshot.lock().unwrap() = engine.snapshot();
+    h.idle();
+    (h, id)
+}
+
+fn connected_call() -> CallRuntimeStatus {
+    CallRuntimeStatus {
+        state: CallConnectionState::Connected,
+        join_url: Some(GUEST_LINK.into()),
+        guest_display_name: Some("Remote guest".into()),
+        guest_audio_muted: true,
+        guest_video_muted: true,
+        rtt_ms: Some(28.0),
+        rx_bitrate_kbps: Some(1800),
+        ..CallRuntimeStatus::default()
+    }
+}
+
+#[test]
+fn add_call_validates_it_and_queues_runtime_credentials_first() {
+    let key = "synthetic-host-key-fixture";
+    let mut h = Harness::new(0);
+    h.click_text("+ Add Input");
+    h.idle();
+    h.click_text("OpenMix Call");
+    h.idle();
+    let submit = h
+        .texts()
+        .into_iter()
+        .rev()
+        .find_map(|(text, pos)| (text == "Add Input").then_some(pos))
+        .unwrap();
+    h.app.call_server_draft.server_url = "ftp://call.example.test".into();
+    h.app.call_server_draft.host_api_key = key.into();
+    h.idle();
+    h.click(submit);
+    assert_eq!(h.take(), []);
+    assert!(h.backend.video_commands.lock().unwrap().is_empty());
+    assert!(h.texts().iter().all(|(text, _)| !text.contains(key)));
+    assert!(!format!("{:?}", h.app).contains(key));
+
+    h.app.call_server_draft.server_url = format!("{CALL_URL}/");
+    h.click_text("Guest 1");
+    h.key(Key::A, Modifiers::COMMAND);
+    h.frame(vec![Event::Text("x".repeat(65))]);
+    h.click(submit);
+    assert_eq!(h.take(), []);
+    h.click(h.text_pos("Guest Label") + vec2(65.0, 0.0));
+    h.key(Key::A, Modifiers::COMMAND);
+    h.frame(vec![Event::Text("Interview guest".into())]);
+    h.click(submit);
+
+    assert!(matches!(
+        h.backend.video_commands.lock().unwrap().as_slice(),
+        [(0, VideoCommand::UpdateCallServerConfig { config })]
+            if config.server_url == CALL_URL && config.host_api_key == key
+    ));
+    assert!(matches!(
+        h.take().as_slice(),
+        [CoreCommand::AddInput { source: InputSourceConfig::Call(config), title, .. }]
+            if title == "Interview guest" && config.label == *title && config.server_url == CALL_URL
+    ));
+    h.app.open_add();
+    assert_eq!(h.app.call_server_draft.server_url, CALL_URL);
+    assert_eq!(h.app.call_server_draft.host_api_key, key);
+}
+
+#[test]
+fn call_card_draws_all_states_and_copies_a_guest_link() {
+    let (mut h, id) = call_harness();
+    h.click_text("Copy Link");
+    assert!(
+        !h.output
+            .platform_output
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::OutputCommand::CopyText(_)))
+    );
+    for (state, label, color) in [
+        (
+            CallConnectionState::Idle,
+            "IDLE",
+            crate::palette::TEXT_MUTED,
+        ),
+        (
+            CallConnectionState::ConnectingSignaling,
+            "SIGNALLING",
+            crate::palette::BORDER_FOCUS,
+        ),
+        (
+            CallConnectionState::WaitingForGuest,
+            "WAITING",
+            crate::palette::BORDER_FOCUS,
+        ),
+        (
+            CallConnectionState::Negotiating,
+            "NEGOTIATING",
+            crate::palette::STATUS_WARN,
+        ),
+        (
+            CallConnectionState::Reconnecting { attempt: 2 },
+            "RECONNECT",
+            crate::palette::STATUS_WARN,
+        ),
+        (
+            CallConnectionState::Error("fixture".into()),
+            "ERROR",
+            crate::palette::TALLY_PROGRAM,
+        ),
+        (
+            CallConnectionState::Connected,
+            "LIVE",
+            crate::palette::METER_GREEN,
+        ),
+    ] {
+        let mut status = connected_call();
+        status.state = state;
+        h.backend.snapshot.lock().unwrap().calls.insert(id, status);
+        h.idle();
+        h.text_pos(label);
+        assert!(h.shapes().iter().any(|shape| matches!(
+            shape, Shape::Circle(dot) if dot.radius.to_bits() == 3.0_f32.to_bits() && dot.fill == color
+        )));
+    }
+    for label in ["Remote guest", "RTT 28ms | 1.8 Mbps", "MIC OFF", "CAM OFF"] {
+        h.text_pos(label);
+    }
+    h.click_text("Copy Link");
+    assert!(
+        h.output
+            .platform_output
+            .commands
+            .iter()
+            .any(|command| matches!(
+                command, egui::OutputCommand::CopyText(url) if url == GUEST_LINK
+            ))
+    );
+    h.idle();
+    h.text_pos("Copied!");
+    h.time += 2.1;
+    h.idle();
+    h.text_pos("Copy Link");
+}
+
+#[test]
+fn call_manager_dispatches_guest_and_return_controls() {
+    let (mut h, id) = call_harness();
+    h.backend
+        .snapshot
+        .lock()
+        .unwrap()
+        .calls
+        .insert(id, connected_call());
+    h.idle();
+    h.click_text("Call");
+    h.idle();
+    assert_eq!(
+        h.app.state.open_modal,
+        Some(ActiveModal::CallManager { input_id: id })
+    );
+    h.click_text("Rotate Link");
+    h.click_text("Kick Guest");
+    h.app.call_cue = "  ".into();
+    h.click_text("Send Cue");
+    h.app.call_cue = "x".repeat(241);
+    h.click_text("Send Cue");
+    h.app.call_cue = "Ready in ten seconds".into();
+    h.click_text("Send Cue");
+    h.app.call_server_draft.host_api_key = "synthetic-host-key-fixture".into();
+    h.idle();
+    h.click_text("Update Call Server");
+    assert!(
+        matches!(h.backend.video_commands.lock().unwrap().as_slice(), [
+        (_, VideoCommand::RotateCallInvite { id: rotate }),
+        (_, VideoCommand::KickCallGuest { id: kick }),
+        (_, VideoCommand::SendCallCue { id: cue, text }),
+        (_, VideoCommand::UpdateCallServerConfig { config })
+    ] if *rotate == id && *kick == id && *cue == id && text == "Ready in ten seconds"
+        && config.server_url == CALL_URL && !config.host_api_key.is_empty())
+    );
+
+    for (selected, next) in [
+        ("Program", "Mix 2"),
+        ("Mix-Minus (Master)", "Bus (A)"),
+        ("720p @ 30", "360p @ 30"),
+    ] {
+        let option = h
+            .texts()
+            .into_iter()
+            .filter_map(|(text, pos)| (text == selected).then_some(pos))
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .unwrap();
+        h.click(option);
+        h.idle();
+        if next == "Bus (A)" {
+            let menu = h.text_pos("Mix-Minus (Bus G)");
+            h.frame(vec![Event::PointerMoved(menu)]);
+            h.frame(vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -145.0),
+                modifiers: Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            }]);
+            for _ in 0..8 {
+                h.idle();
+            }
+        }
+        h.click_text(next);
+        h.idle();
+    }
+    h.click_text("Force TURN Relay (Hide Studio IP)");
+    assert_eq!(
+        h.take(),
+        [
+            CoreCommand::SetCallReturnVideo {
+                id,
+                source: OutputRoutingSource::Mix(MixId::Mix2)
+            },
+            CoreCommand::SetCallReturnAudio {
+                id,
+                audio: CallReturnAudio::Bus {
+                    bus: AudioBusId::BusA
+                }
+            },
+            CoreCommand::SetCallVideoPreset {
+                id,
+                preset: CallVideoPreset::Low360p30
+            },
+            CoreCommand::SetCallRelayOnly {
+                id,
+                relay_only: true
+            },
+        ]
+    );
 }
 
 #[test]
