@@ -208,12 +208,35 @@ impl AudioBridgeFactory for AudioBridge {
         let tap = session.engine.lock().controller().attach_bus_sink(bus);
         match tap {
             Ok((id, consumer)) => Some(Box::new(BusTap {
-                id,
                 consumer,
-                session: Arc::downgrade(&session),
+                detach: Some((id, Arc::downgrade(&session))),
             })),
             Err(error) => {
                 tracing::warn!(?bus, %error, "Audio tap unavailable");
+                None
+            }
+        }
+    }
+
+    fn attach_mix_minus_tap(
+        &self,
+        bus: AudioBusId,
+        exclude_input: InputId,
+    ) -> Option<Box<dyn AudioBusTap>> {
+        let tap = self
+            .session
+            .load()
+            .engine
+            .lock()
+            .controller()
+            .attach_mix_minus_tap(bus, exclude_input);
+        match tap {
+            Ok(consumer) => Some(Box::new(BusTap {
+                consumer,
+                detach: None,
+            })),
+            Err(error) => {
+                tracing::warn!(?bus, %exclude_input, %error, "Mix-minus audio tap unavailable");
                 None
             }
         }
@@ -246,19 +269,19 @@ impl AudioIngestStream for Ingest {
 
 #[derive(Debug)]
 struct BusTap {
-    id: u16,
     consumer: AudioBusConsumer,
-    session: Weak<Session>,
+    detach: Option<(u16, Weak<Session>)>,
 }
 
 impl Drop for BusTap {
     fn drop(&mut self) {
-        if let Some(session) = self.session.upgrade()
+        if let Some((id, session)) = &self.detach
+            && let Some(session) = session.upgrade()
             && let Err(error) = session
                 .engine
                 .lock()
                 .controller()
-                .detach_bus_sink(self.consumer.bus(), self.id)
+                .detach_bus_sink(self.consumer.bus(), *id)
         {
             tracing::warn!(%error, "Could not detach audio bus tap");
         }

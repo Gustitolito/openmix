@@ -4,13 +4,15 @@
 use std::sync::Arc;
 
 use crate::audio::InputAudioState;
+use crate::call::CallSourceConfig;
 use crate::command::CoreCommand;
 use crate::error::CoreError;
 use crate::event::{AudioControlDelta, StudioEventKind};
 use crate::graph;
 use crate::ids::{InputId, MixId, SlotNumber};
 use crate::input::{
-    InputCategory, InputDynamicFields, InputRecord, InputSourceConfig, PlaybackState, SourceHealth,
+    InputCategory, InputDynamicFields, InputKind, InputRecord, InputSourceConfig, PlaybackState,
+    SourceHealth,
 };
 use crate::outputs::OutputRoutingSource;
 use crate::overlay::OverlayState;
@@ -104,9 +106,56 @@ impl StudioEngine {
             CoreCommand::SetInputCategory { id, category } => {
                 self.update_input_config(id, tx, |r| r.category = category)?;
             }
+            CoreCommand::SetCallReturnVideo { id, source } => {
+                self.require_call(id)?;
+                if let OutputRoutingSource::Input(target) = source {
+                    self.require_input(target)?;
+                }
+                self.update_call(id, tx, |config| config.return_video = source)?;
+            }
+            CoreCommand::SetCallReturnAudio { id, audio } => {
+                self.update_call(id, tx, |config| config.return_audio = audio)?;
+            }
+            CoreCommand::SetCallVideoPreset { id, preset } => {
+                self.update_call(id, tx, |config| config.return_video_preset = preset)?;
+            }
+            CoreCommand::SetCallRelayOnly { id, relay_only } => {
+                self.update_call(id, tx, |config| config.relay_only = relay_only)?;
+            }
+            CoreCommand::ReportCallStatus { id, status } => {
+                self.require_call(id)?;
+                if self.state.calls.get(&id) != Some(&status) {
+                    self.state.calls.insert(id, status);
+                    tx.touch();
+                }
+            }
             other => return Ok(Dispatch::Unhandled(other)),
         }
         Ok(Dispatch::Handled)
+    }
+
+    fn require_call(&self, id: InputId) -> Result<(), CoreError> {
+        let index = self.require_input(id)?;
+        if self.state.inputs[index].kind() != InputKind::Call {
+            return Err(CoreError::InvalidOperation(format!(
+                "input {id} is not a Call input"
+            )));
+        }
+        Ok(())
+    }
+
+    fn update_call(
+        &mut self,
+        id: InputId,
+        tx: &mut Tx,
+        update: impl FnOnce(&mut CallSourceConfig),
+    ) -> Result<(), CoreError> {
+        self.require_call(id)?;
+        self.update_input_config(id, tx, |record| {
+            if let InputSourceConfig::Call(config) = &mut record.source {
+                update(config);
+            }
+        })
     }
 
     /// Validates a source configuration for an input with id `owner`.
@@ -121,6 +170,12 @@ impl StudioEngine {
             }
             self.require_input(target)?;
             graph::check_attach(&self.state.inputs, owner, target)?;
+        }
+        if let InputSourceConfig::Call(config) = source
+            && let OutputRoutingSource::Input(target) = config.return_video
+            && target != owner
+        {
+            self.require_input(target)?;
         }
         Ok(())
     }
@@ -168,6 +223,9 @@ impl StudioEngine {
             audio: InputAudioState::for_kind(kind),
         };
         self.state.inputs.insert(index, Arc::new(record));
+        if kind == InputKind::Call {
+            self.state.calls.entry(id).or_default();
+        }
         self.renumber_slots(index);
 
         if new.auto_assign_bus {
@@ -210,6 +268,9 @@ impl StudioEngine {
         record.playback.reset_ephemeral(&record.source);
         record.health = SourceHealth::Ready;
         record.audio.effective_on_air = false;
+        if record.kind() == InputKind::Call {
+            self.state.calls.entry(id).or_default();
+        }
         self.state.inputs.push(Arc::new(record));
         tx.event(StudioEventKind::InputAdded { id, slot });
         tx.added_inputs.push(id);
@@ -299,6 +360,7 @@ impl StudioEngine {
         }
 
         self.state.inputs.remove(index);
+        self.state.calls.remove(&id);
         self.renumber_slots(index);
         self.timers.playback.remove(&id);
         tx.event(StudioEventKind::InputRemoved { id, former_slot });
@@ -364,7 +426,9 @@ impl StudioEngine {
             }
             let references_layer = record.layers.slots.iter().flatten().any(|l| l.source == id);
             let virtual_of_removed = record.source.virtual_source() == Some(id);
-            if !references_layer && !virtual_of_removed {
+            let call_return_of_removed = matches!(&record.source, InputSourceConfig::Call(config)
+                if config.return_video == OutputRoutingSource::Input(id));
+            if !references_layer && !virtual_of_removed && !call_return_of_removed {
                 continue;
             }
             let parent = record.id;
@@ -379,6 +443,9 @@ impl StudioEngine {
                     r.source = InputSourceConfig::Blank;
                     r.playback.reset_ephemeral(&r.source);
                     r.audio.has_audio = false;
+                }
+                if call_return_of_removed && let InputSourceConfig::Call(config) = &mut r.source {
+                    config.return_video = OutputRoutingSource::Program;
                 }
             });
             if virtual_of_removed && had_audio {

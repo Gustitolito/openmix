@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use openmix_core::{AudioBusRouting, HeadphonesState, InputId, SoloMode, db_to_linear};
 use rtrb::{Consumer, Producer};
 
@@ -7,8 +9,8 @@ use crate::pcm::{AudioClock, BusSink, Ingest, RawFrame};
 use crate::signal::{Delay, Gain, Stereo, Timing, mix, pan, scale, stereo_mode, sum};
 use crate::{
     AudioChannelParams, AudioDspRackParams, AudioEngineConfig, AudioMeterSnapshot, InputMeterSlot,
-    MAX_INPUT_SLOTS, MAX_MATRIX_DESTS, MAX_SINKS_PER_BUS, MAX_SOURCE_CHANNELS, MatrixMode,
-    SendMode, SlotIndex,
+    MAX_INPUT_SLOTS, MAX_MATRIX_DESTS, MAX_MIX_MINUS_SINKS, MAX_SINKS_PER_BUS, MAX_SOURCE_CHANNELS,
+    MatrixMode, SendMode, SlotIndex, StereoChannelMode,
 };
 
 pub(crate) type Fold = [[f32; 2]; MAX_SOURCE_CHANNELS];
@@ -80,6 +82,7 @@ pub(crate) enum Command {
     Bind(SlotIndex, Box<Ingest>),
     Detach(SlotIndex),
     AddSink(usize, usize, BusSink),
+    AddMixMinusSink(usize, usize, SlotIndex, BusSink),
     RemoveSink(usize, usize),
     Set(RtAudioCommand),
 }
@@ -117,6 +120,66 @@ impl Reclaimed {
 
 fn flag(value: bool) -> f32 {
     f32::from(u8::from(value))
+}
+
+const CHANNEL_MODES: [StereoChannelMode; 5] = [
+    StereoChannelMode::Stereo,
+    StereoChannelMode::MonoSum,
+    StereoChannelMode::LeftOnly,
+    StereoChannelMode::RightOnly,
+    StereoChannelMode::SwapLR,
+];
+
+#[derive(Clone, Copy)]
+struct PreGain {
+    trim: f32,
+    polarity: Stereo,
+    mode: StereoChannelMode,
+    mode_mix: Option<[f32; 5]>,
+}
+
+impl PreGain {
+    fn apply(self, x: Stereo) -> Stereo {
+        let x = std::array::from_fn(|i| x[i] * self.trim * self.polarity[i]);
+        let Some(weights) = self.mode_mix else {
+            return stereo_mode(x, self.mode);
+        };
+        let mut y = [0.0; 2];
+        for (w, mode) in weights.into_iter().zip(CHANNEL_MODES) {
+            if w != 0.0 {
+                sum(&mut y, stereo_mode(x, mode), w);
+            }
+        }
+        y
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BusGain {
+    pre: PreGain,
+    fader: f32,
+    pan: Stereo,
+}
+
+impl BusGain {
+    const UNITY: Self = Self {
+        pre: PreGain {
+            trim: 1.0,
+            polarity: [1.0; 2],
+            mode: StereoChannelMode::Stereo,
+            mode_mix: None,
+        },
+        fader: 1.0,
+        pan: [1.0; 2],
+    };
+
+    fn apply(self, x: Stereo) -> Stereo {
+        self.apply_post(self.pre.apply(x))
+    }
+
+    fn apply_post(self, x: Stereo) -> Stereo {
+        std::array::from_fn(|i| x[i] * self.fader * self.pan[i])
+    }
 }
 
 #[derive(Debug)]
@@ -215,25 +278,21 @@ impl LevelsAndGain {
         self.p = p;
     }
     fn pre(&mut self, x: Stereo, t: Timing) -> Stereo {
-        use crate::StereoChannelMode::{LeftOnly, MonoSum, RightOnly, Stereo, SwapLR};
+        self.pre_gain(t).apply(x)
+    }
+    fn pre_gain(&mut self, t: Timing) -> PreGain {
         let trim = self.trim.follow(t.alpha) * self.pad.step() * self.enabled.step();
-        let x = std::array::from_fn(|i| x[i] * trim * self.polarity[i].step());
-        if self.mode_transition == 0 {
-            return stereo_mode(x, self.p.channel.channel_mode);
+        let polarity = std::array::from_fn(|i| self.polarity[i].step());
+        let mode_mix = (self.mode_transition > 0).then(|| {
+            self.mode_transition -= 1;
+            std::array::from_fn(|i| self.mode[i].step())
+        });
+        PreGain {
+            trim,
+            polarity,
+            mode: self.p.channel.channel_mode,
+            mode_mix,
         }
-        self.mode_transition -= 1;
-        let mut y = [0.0; 2];
-        for (gain, mode) in self
-            .mode
-            .iter_mut()
-            .zip([Stereo, MonoSum, LeftOnly, RightOnly, SwapLR])
-        {
-            let w = gain.step();
-            if w != 0.0 {
-                sum(&mut y, stereo_mode(x, mode), w);
-            }
-        }
-        y
     }
     fn post(&mut self, x: Stereo, alpha: f32, gain: f32) -> Stereo {
         let gain = self.fader_gain(alpha, gain);
@@ -277,6 +336,8 @@ struct InputMix {
     headphones_excluded: [bool; 8],
 }
 
+type BusContributions = [Stereo; 8];
+
 #[derive(Debug)]
 struct Matrix {
     cells: [[Gain; MAX_MATRIX_DESTS]; MAX_SOURCE_CHANNELS],
@@ -302,7 +363,14 @@ impl Matrix {
         self.rows |= 1 << src;
         self.masks[src] |= 1 << dst;
     }
-    fn tick(&mut self, x: &RawFrame, out: &mut InputMix, gain: f32, monitor: f32) {
+    fn tick(
+        &mut self,
+        x: &RawFrame,
+        out: &mut InputMix,
+        gain: f32,
+        monitor: f32,
+        mut contribution: Option<&mut BusContributions>,
+    ) {
         let mut rows = self.rows;
         while rows != 0 {
             let src = rows.trailing_zeros() as usize;
@@ -317,6 +385,9 @@ impl Matrix {
                 let (bus, ch) = (dst / 2, dst % 2);
                 out.buses[bus][ch] += sample;
                 if bus < out.clean_buses.len() {
+                    if let Some(contribution) = &mut contribution {
+                        contribution[bus][ch] += sample;
+                    }
                     out.clean_buses[bus][ch] += sample * monitor;
                     out.headphones_excluded[bus] |= monitor != 1.0 && weight != 0.0;
                 }
@@ -442,7 +513,14 @@ impl InputStrip {
             (0, 0)
         }
     }
-    fn tick(&mut self, out: &mut InputMix, mode: SoloMode, t: Timing, m: MeterTiming) {
+    fn tick(
+        &mut self,
+        out: &mut InputMix,
+        mode: SoloMode,
+        t: Timing,
+        m: MeterTiming,
+        mut contribution: Option<&mut BusContributions>,
+    ) {
         let x = self
             .ingest
             .as_mut()
@@ -463,6 +541,7 @@ impl InputStrip {
                 out,
                 matrix * mute * afv * detach * self.controls.enabled.value,
                 monitor,
+                contribution.as_deref_mut(),
             );
         }
         let mut raw = [0.0; 2];
@@ -495,6 +574,9 @@ impl InputStrip {
                 let send = mix(post, scale(pre, mute), pre_wet);
                 let gain = on * gain * strip;
                 sum(bus, send, gain);
+                if let Some(contribution) = &mut contribution {
+                    sum(&mut contribution[i], send, gain);
+                }
                 sum(&mut out.clean_buses[i], send, gain * monitor);
                 out.headphones_excluded[i] |= monitor != 1.0;
             }
@@ -522,6 +604,13 @@ struct Bus {
     route: Gain,
     meter: Levels,
     sinks: [Option<BusSink>; MAX_SINKS_PER_BUS],
+}
+
+struct BusFrame {
+    post: Stereo,
+    pre: Stereo,
+    monitor: Option<Stereo>,
+    linear_gain: BusGain,
 }
 
 impl Bus {
@@ -553,19 +642,78 @@ impl Bus {
         t: Timing,
         m: MeterTiming,
         master: bool,
-    ) -> (Stereo, Stereo, Option<Stereo>) {
-        let x = self.controls.pre(x, t);
-        let (pre, comp) = self.dsp.tick(x);
+    ) -> BusFrame {
+        let pre_gain = self.controls.pre_gain(t);
+        let (pre, comp) = self.dsp.tick(pre_gain.apply(x));
         let mute = self.controls.mute.step();
         let gain = self.controls.fader_gain(t.alpha, mute * ftb);
-        let post = self.controls.post_pan(pre, t.alpha, gain);
+        let linear_gain = BusGain {
+            pre: pre_gain,
+            fader: gain,
+            pan: std::array::from_fn(|i| self.controls.pan[i].follow(t.alpha)),
+        };
+        let post = linear_gain.apply_post(pre);
         let clean_monitor = clean_monitor.map(|pcm| scale(pcm, gain));
         let (post, lim, monitor) = self.dsp.limiter.tick_with_monitor(post, clean_monitor);
         self.meter.tick(post, comp + lim, m, master);
         for sink in self.sinks.iter_mut().flatten() {
             sink.push(post);
         }
-        (post, pre, monitor)
+        BusFrame {
+            post,
+            pre,
+            monitor,
+            linear_gain,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExcludedStrip {
+    Active(SlotIndex),
+    Retiring(usize),
+}
+
+#[derive(Debug)]
+struct MixMinusSink {
+    bus: usize,
+    excluded: Option<ExcludedStrip>,
+    sink: BusSink,
+}
+
+struct MixMinusBlock {
+    active: [Option<usize>; MAX_INPUT_SLOTS],
+    retiring: [Option<usize>; MAX_INPUT_SLOTS],
+    taps: [(usize, Option<usize>); MAX_MIX_MINUS_SINKS],
+    count: usize,
+    has_master: bool,
+}
+
+impl MixMinusBlock {
+    fn new(sinks: &[Option<MixMinusSink>; MAX_MIX_MINUS_SINKS]) -> Self {
+        let mut block = Self {
+            active: [None; MAX_INPUT_SLOTS],
+            retiring: [None; MAX_INPUT_SLOTS],
+            taps: [(0, None); MAX_MIX_MINUS_SINKS],
+            count: 0,
+            has_master: false,
+        };
+        for (index, sink) in sinks.iter().enumerate() {
+            let Some(sink) = sink.as_ref().filter(|sink| !sink.sink.is_abandoned()) else {
+                continue;
+            };
+            let contribution = sink.excluded.map(|strip| {
+                let entry = match strip {
+                    ExcludedStrip::Active(slot) => &mut block.active[usize::from(slot.0)],
+                    ExcludedStrip::Retiring(index) => &mut block.retiring[index],
+                };
+                *entry.get_or_insert(index)
+            });
+            block.taps[block.count] = (index, contribution);
+            block.count += 1;
+            block.has_master |= sink.bus == 0;
+        }
+        block
     }
 }
 
@@ -586,6 +734,7 @@ pub struct AudioGraph {
     solo_mix: Gain,
     hp_meter: Levels,
     hp_sinks: [Option<BusSink>; MAX_SINKS_PER_BUS],
+    mix_minus_sinks: [Option<MixMinusSink>; MAX_MIX_MINUS_SINKS],
     loudness: Loudness,
     ftb: Gain,
     clock: AudioClock,
@@ -620,6 +769,7 @@ impl AudioGraph {
             solo_mix: Gain::new(0.0),
             hp_meter: Levels::default(),
             hp_sinks: std::array::from_fn(|_| None),
+            mix_minus_sinks: std::array::from_fn(|_| None),
             loudness: Loudness::new(config.sample_rate),
             ftb: Gain::new(1.0),
             clock,
@@ -681,8 +831,13 @@ impl AudioGraph {
                         }
                         strip.detach.ramp(0.0, self.timing.switch, true);
                         strip.retiring = true;
-                        if let Some(place) = self.retiring.iter_mut().find(|x| x.is_none()) {
-                            *place = Some(strip);
+                        // The queue guard above ensures a retirement slot is available.
+                        if let Some(index) = self.retiring.iter().position(Option::is_none) {
+                            self.retiring[index] = Some(strip);
+                            self.move_exclusion(
+                                ExcludedStrip::Active(slot),
+                                Some(ExcludedStrip::Retiring(index)),
+                            );
                         } else {
                             self.recycle(Reclaimed::Strip(strip));
                         }
@@ -693,12 +848,34 @@ impl AudioGraph {
                         self.recycle(Reclaimed::Sink(old));
                     }
                 }
+                Command::AddMixMinusSink(index, bus, excluded, sink) => {
+                    let tap = MixMinusSink {
+                        bus,
+                        excluded: Some(ExcludedStrip::Active(excluded)),
+                        sink,
+                    };
+                    if let Some(old) = self.mix_minus_sinks[index].replace(tap) {
+                        self.recycle(Reclaimed::Sink(old.sink));
+                    }
+                }
                 Command::RemoveSink(bus, index) => {
                     if let Some(old) = self.sinks(bus)[index].take() {
                         self.recycle(Reclaimed::Sink(old));
                     }
                 }
                 Command::Set(command) => self.update(&command),
+            }
+        }
+        for index in 0..self.mix_minus_sinks.len() {
+            if self.held_reclaim.is_some() {
+                break;
+            }
+            if self.mix_minus_sinks[index]
+                .as_ref()
+                .is_some_and(|tap| tap.sink.is_abandoned())
+                && let Some(tap) = self.mix_minus_sinks[index].take()
+            {
+                self.recycle(Reclaimed::Sink(tap.sink));
             }
         }
         let solo = self
@@ -709,6 +886,13 @@ impl AudioGraph {
             .any(|s| s.params.strip.solo && !s.retiring)
             || self.buses[1..].iter().any(|bus| bus.controls.p.solo);
         self.solo_mix.ramp(flag(solo), self.timing.switch, true);
+    }
+    fn move_exclusion(&mut self, from: ExcludedStrip, to: Option<ExcludedStrip>) {
+        for tap in self.mix_minus_sinks.iter_mut().flatten() {
+            if tap.excluded == Some(from) {
+                tap.excluded = to;
+            }
+        }
     }
     fn sinks(&mut self, bus: usize) -> &mut [Option<BusSink>; MAX_SINKS_PER_BUS] {
         if bus == self.buses.len() {
@@ -797,27 +981,51 @@ impl AudioGraph {
             }
         }
     }
-    fn tick(&mut self, active: &[usize], retiring: &[usize]) -> (Stereo, Stereo) {
+    fn tick(
+        &mut self,
+        active: &[usize],
+        retiring: &[usize],
+        mix_minus: &MixMinusBlock,
+    ) -> (Stereo, Stereo) {
         let t = self.timing;
         let m = self.meter_timing;
         let mut inputs = InputMix::default();
+        let mut contributions = [[[0.0; 2]; 8]; MAX_MIX_MINUS_SINKS];
         for &index in active {
             if let Some(strip) = &mut self.slots[index] {
-                strip.tick(&mut inputs, self.solo_mode, t, m);
+                let contribution = mix_minus.active[index].map(|i| &mut contributions[i]);
+                strip.tick(&mut inputs, self.solo_mode, t, m, contribution);
             }
         }
         for &index in retiring {
             if let Some(strip) = &mut self.retiring[index] {
-                strip.tick(&mut inputs, self.solo_mode, t, m);
+                let contribution = mix_minus.retiring[index].map(|i| &mut contributions[i]);
+                strip.tick(&mut inputs, self.solo_mode, t, m, contribution);
             }
         }
         let mut master = inputs.buses[0];
+        let mut return_pre: BusContributions = std::array::from_fn(|i| inputs.buses[i]);
+        let mut bus_gains = [BusGain::UNITY; 8];
+        let mut route_gains = [0.0; 8];
         for (i, bus) in self.buses.iter_mut().enumerate().skip(1) {
             let clean = inputs.headphones_excluded[i].then_some(inputs.clean_buses[i]);
-            let (post, pre, monitor) = bus.tick(inputs.buses[i], clean, 1.0, t, m, false);
+            let BusFrame {
+                post,
+                pre,
+                monitor,
+                linear_gain,
+            } = bus.tick(inputs.buses[i], clean, 1.0, t, m, false);
             inputs.buses[i] = post;
             let route = bus.route.step();
             sum(&mut master, post, route);
+            bus_gains[i] = linear_gain;
+            route_gains[i] = route;
+            if mix_minus.has_master {
+                // The return path uses the live linear controls. Compressor, EQ
+                // and limiter state belong to the shared program bus.
+                let aux = linear_gain.apply(return_pre[i]);
+                sum(&mut return_pre[0], aux, route);
+            }
             // The selected auxiliary monitor uses its regular bus output. Only its
             // contribution to the clean Master monitor is filtered here.
             sum(&mut inputs.clean_buses[0], monitor.unwrap_or(post), route);
@@ -827,8 +1035,34 @@ impl AudioGraph {
             sum(&mut inputs.solo, tap, 1.0);
         }
         let clean = inputs.headphones_excluded[0].then_some(inputs.clean_buses[0]);
-        let (master, _, monitor) =
-            self.buses[0].tick(master, clean, self.ftb.follow(t.alpha), t, m, true);
+        let BusFrame {
+            post: master,
+            monitor,
+            linear_gain,
+            ..
+        } = self.buses[0].tick(master, clean, self.ftb.follow(t.alpha), t, m, true);
+        bus_gains[0] = linear_gain;
+        for &(index, contribution) in &mix_minus.taps[..mix_minus.count] {
+            let Some(tap) = &mut self.mix_minus_sinks[index] else {
+                continue;
+            };
+            let mut pcm = return_pre[tap.bus];
+            if let Some(contribution) = contribution {
+                let excluded = &contributions[contribution];
+                let mut total = excluded[tap.bus];
+                if tap.bus == 0 {
+                    for i in 1..bus_gains.len() {
+                        sum(&mut total, bus_gains[i].apply(excluded[i]), route_gains[i]);
+                    }
+                }
+                sum(&mut pcm, total, -1.0);
+            }
+            tap.sink.push(
+                bus_gains[tap.bus]
+                    .apply(pcm)
+                    .map(|sample| sample.clamp(-1.0, 1.0)),
+            );
+        }
         inputs.buses[0] = monitor.unwrap_or(master);
         self.loudness.tick(master);
         let mut normal = [0.0; 2];
@@ -883,6 +1117,7 @@ impl AudioGraph {
         }
         let _denormals = crate::signal::DenormalGuard::new();
         self.drain();
+        let mix_minus = MixMinusBlock::new(&self.mix_minus_sinks);
         let mut underruns = 0;
         let mut overruns = 0;
         let mut active = [0; MAX_INPUT_SLOTS];
@@ -910,7 +1145,8 @@ impl AudioGraph {
         }
         self.hp_meter.begin();
         for (i, (l, r)) in left.iter_mut().zip(right).enumerate() {
-            let (master, headphones) = self.tick(&active[..counts[0]], &retiring[..counts[1]]);
+            let (master, headphones) =
+                self.tick(&active[..counts[0]], &retiring[..counts[1]], &mix_minus);
             [*l, *r] = master;
             if let Some((hl, hr)) = &mut hp {
                 [hl[i], hr[i]] = headphones;
@@ -935,6 +1171,7 @@ impl AudioGraph {
                 .is_some_and(|s| s.detach.value == 0.0)
                 && let Some(strip) = self.retiring[i].take()
             {
+                self.move_exclusion(ExcludedStrip::Retiring(i), None);
                 self.recycle(Reclaimed::Strip(strip));
             }
         }

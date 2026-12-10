@@ -334,6 +334,12 @@ impl SourceContext {
                 pool.clone(),
                 *rgba,
             )),
+            InputSourceConfig::Call(_) => Box::new(SyntheticSource::color(
+                id,
+                production.clone(),
+                pool.clone(),
+                [16, 16, 16, 255],
+            )),
             InputSourceConfig::TestPattern { pattern, animated } => {
                 let source = SyntheticSource::pattern(
                     id,
@@ -550,7 +556,10 @@ impl SourceWorker {
                 }
                 publish.store(Arc::new(WorkerStatus {
                     stats: telemetry,
-                    has_audio: Some(source.capabilities().has_audio),
+                    has_audio: Some(
+                        matches!(record.source, InputSourceConfig::Call(_))
+                            || source.capabilities().has_audio,
+                    ),
                 }));
             }
             source.shutdown();

@@ -11,6 +11,7 @@ pub const MAX_MATRIX_DESTS: usize = 18;
 
 /// Maximum attached SPSC consumer taps per mixing bus (e.g. Recording + Streaming + External + ISO).
 pub const MAX_SINKS_PER_BUS: usize = 4;
+pub const MAX_MIX_MINUS_SINKS: usize = 16;
 
 /// Dense slot index inside the RT audio engine (`0..MAX_INPUT_SLOTS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

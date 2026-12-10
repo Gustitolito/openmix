@@ -47,6 +47,9 @@ pub enum CoreError {
     #[error("input {0} is not a Playlist input")]
     NotAPlaylistInput(InputId),
 
+    #[error("invalid operation: {0}")]
+    InvalidOperation(String),
+
     #[error("layer cycle detected: attaching {target} under {parent} creates a cycle")]
     LayerCycleDetected { parent: InputId, target: InputId },
 

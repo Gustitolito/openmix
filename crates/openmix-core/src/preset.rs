@@ -514,6 +514,11 @@ fn check_input_refs(preset: &StudioPreset, ids: &BTreeSet<InputId>) -> Result<()
         if let Some(source) = input.source.virtual_source() {
             check_ref(ids, source)?;
         }
+        if let InputSourceConfig::Call(config) = &input.source
+            && let OutputRoutingSource::Input(id) = config.return_video
+        {
+            check_ref(ids, id)?;
+        }
     }
     for (index, mix) in preset.switcher.mixes.iter().enumerate() {
         if mix.id.index() != index {
