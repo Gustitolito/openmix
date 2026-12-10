@@ -8,6 +8,7 @@ members = [
     "crates/openmix-api",
     "crates/openmix-ui",
     "crates/openmix-app",
+    "crates/openmix-call-server",
 ]
 
 [workspace.package]

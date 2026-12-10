@@ -1,0 +1,541 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>OpenMix Call</title>
+<style>
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  --canvas: #0b1017;
+  --panel: #141c28;
+  --muted: #a6b3c7;
+  --line: #334155;
+  --accent: #a7d6ff;
+  --tally: #415169;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--canvas); color: #f1f5fb; }
+button, input, select { font: inherit; }
+button, input, select {
+  min-height: 2.75rem; border: 1px solid var(--line); border-radius: .55rem;
+  padding: .55rem .8rem; color: inherit; background: #202c3d;
+}
+button { cursor: pointer; font-weight: 650; }
+button:disabled { opacity: .5; cursor: default; }
+button[aria-pressed="true"] { border-color: #ffb1b1; background: #492630; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.brand { font-weight: 800; letter-spacing: .02em; }
+.locale { color: var(--accent); background: var(--canvas); }
+.shell { width: min(74rem, 100%); margin: auto; padding: clamp(1rem, 4vw, 3.5rem); }
+.layout { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 1.25rem; margin-top: 1.5rem; }
+.preview, .settings { border: 1px solid var(--line); border-radius: 1rem; background: var(--panel); }
+.preview { overflow: hidden; align-self: start; }
+.preview video { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: #05080c; transform: scaleX(-1); }
+.meter { display: flex; align-items: center; gap: .9rem; padding: .85rem 1rem; color: var(--muted); }
+progress { flex: 1; width: 100%; height: .55rem; accent-color: #49dcab; }
+.settings { display: grid; gap: .7rem; padding: clamp(1rem, 3vw, 1.5rem); }
+.settings label { display: grid; gap: .35rem; color: var(--muted); }
+.settings input, .settings select { width: 100%; color: #f1f5fb; }
+h1 { margin: 0; font-size: clamp(1.35rem, 4vw, 2rem); overflow-wrap: anywhere; }
+p { margin: 0; overflow-wrap: anywhere; }
+.slot, .status { color: var(--muted); }
+.join { background: var(--accent); border-color: transparent; color: #101923; margin-top: .5rem; }
+#stage { position: fixed; inset: 0; background: #06090d; }
+#return { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: contain; }
+.frame { position: absolute; inset: 0; border: .4rem solid var(--tally); pointer-events: none; }
+#stage[data-tally="preview"] { --tally: #5df582; }
+#stage[data-tally="program"] { --tally: #ff4655; }
+.stage-top, .dock { position: absolute; left: 50%; transform: translateX(-50%); }
+.stage-top { top: max(1.1rem, env(safe-area-inset-top)); width: min(90%, 38rem); display: grid; justify-items: center; gap: .65rem; }
+.tally { padding: .45rem 1rem; background: var(--tally); border-radius: 2rem; font-weight: 900; letter-spacing: .09em; text-align: center; }
+[data-tally="preview"] .tally, [data-tally="program"] .tally { color: #0b1017; }
+.stage .status, .cue { padding: .65rem 1rem; border-radius: .55rem; background: #121a26f5; text-align: center; }
+.cue { border: 1px solid var(--accent); max-width: 100%; max-height: 28vh; overflow: auto; }
+.pip { position: absolute; right: max(1rem, env(safe-area-inset-right)); bottom: 7rem; width: clamp(7rem, 22vw, 19rem); aspect-ratio: 16 / 9; object-fit: cover; border: 1px solid var(--line); background: #101824; border-radius: .65rem; transform: scaleX(-1); }
+.dock {
+  bottom: max(1rem, env(safe-area-inset-bottom)); display: flex; flex-wrap: wrap;
+  justify-content: center; align-items: center; gap: .4rem; width: max-content;
+  max-width: calc(100% - 1.6rem); padding: .5rem; border: 1px solid var(--line);
+  border-radius: .8rem; background: #141c28f5;
+}
+.quality { font-size: .8rem; padding: .45rem; color: var(--accent); white-space: nowrap; }
+.leave { color: #ffd1d1; }
+body[data-live] .settings {
+  position: fixed; z-index: 1; right: max(1rem, env(safe-area-inset-right)); bottom: 7.5rem;
+  width: min(25rem, calc(100% - 2rem)); max-height: calc(100dvh - 9rem); overflow: auto;
+  box-shadow: 0 1rem 3rem #0009;
+}
+@media (max-width: 45rem) {
+  .layout { grid-template-columns: 1fr; }
+  .dock button { font-size: .85rem; padding-inline: .55rem; }
+  .pip { bottom: 8rem; }
+}
+</style>
+</head>
+<body>
+<main class="shell">
+  <header id="lobby-header">
+    <span class="brand">OpenMix Call</span>
+    <button id="locale" class="locale" type="button"></button>
+  </header>
+  <div class="layout">
+    <section class="preview" id="preview">
+      <video id="local" playsinline autoplay muted></video>
+      <label class="meter"><span data-i18n="micLevel"></span><progress id="level" max="1" value="0"></progress></label>
+    </section>
+    <form class="settings" id="settings">
+      <h1 id="room"></h1>
+      <p class="slot" id="slot" hidden></p>
+      <label id="name-field"><span data-i18n="name"></span><input id="name" autocomplete="name" required></label>
+      <label><span data-i18n="camera"></span><select id="camera"></select></label>
+      <label><span data-i18n="microphone"></span><select id="microphone"></select></label>
+      <label id="speaker-field" hidden><span data-i18n="speaker"></span><select id="speaker"></select></label>
+      <button class="join" id="join" type="submit" data-i18n="join" disabled></button>
+      <button id="done" type="button" data-i18n="done" hidden></button>
+      <p id="lobby-status" class="status" role="status"></p>
+    </form>
+  </div>
+</main>
+<section id="stage" class="stage" data-tally="off" hidden>
+  <video id="return" playsinline autoplay></video>
+  <div class="frame"></div>
+  <div class="stage-top">
+    <div class="tally" id="tally" role="status"></div>
+    <div class="status" id="stage-status" role="status" hidden></div>
+    <button id="play" type="button" data-i18n="play" hidden></button>
+    <div class="cue" id="cue" role="status" hidden></div>
+  </div>
+  <video class="pip" id="pip" playsinline autoplay muted></video>
+  <div class="dock">
+    <button id="mute" type="button" aria-pressed="false"></button>
+    <button id="video" type="button" aria-pressed="false"></button>
+    <button id="devices" type="button" aria-controls="settings" aria-expanded="false" data-i18n="devices"></button>
+    <button id="live-locale" class="locale" type="button"></button>
+    <span id="quality" class="quality"></span>
+    <button id="leave" class="leave" type="button" data-i18n="leave"></button>
+  </div>
+</section>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const copy = {
+  en: {
+    lobby: 'Guest lobby', name: 'Display name', camera: 'Camera', microphone: 'Microphone',
+    speaker: 'Speakers', micLevel: 'Mic level', default: 'System default', join: 'Join call',
+    missing: 'Open an invitation link from the studio to join.', checking: 'Checking invitation…',
+    ready: 'Ready to join', unavailable: 'Camera or microphone unavailable. Check browser permissions.',
+    retryInvite: 'Could not verify the invitation. Reload the page to try again.',
+    invalid: 'This invitation is no longer valid. Ask the studio for a new link.',
+    removed: 'You were disconnected by the studio.', connecting: 'Connecting…',
+    reconnecting: 'Reconnecting…', waiting: 'Waiting for the studio…', negotiating: 'Connecting to studio…',
+    nameLong: 'Enter a display name of up to 64 characters.', play: 'Enable return audio',
+    off: 'STANDBY', preview: 'PREVIEW — STANDBY', program: 'ON AIR',
+    mute: 'Mute mic', unmute: 'Unmute mic', camOff: 'Turn camera off', camOn: 'Turn camera on',
+    devices: 'Devices', done: 'Done', leave: 'Leave', outputError: 'Could not use that audio output.',
+    loss: 'loss', rtt: 'RTT', quality: 'Connection quality',
+  },
+  pt: {
+    lobby: 'Sala de espera', name: 'Nome de exibição', camera: 'Câmera', microphone: 'Microfone',
+    speaker: 'Alto-falantes', micLevel: 'Nível do microfone', default: 'Padrão do sistema', join: 'Entrar na chamada',
+    missing: 'Abra um link de convite do estúdio para entrar.', checking: 'Verificando o convite…',
+    ready: 'Tudo pronto para entrar', unavailable: 'Câmera ou microfone indisponível. Verifique as permissões do navegador.',
+    retryInvite: 'Não foi possível verificar o convite. Recarregue a página para tentar novamente.',
+    invalid: 'Este convite perdeu a validade. Peça um novo link ao estúdio.',
+    removed: 'O estúdio encerrou a sua conexão.', connecting: 'Conectando…',
+    reconnecting: 'Reconectando…', waiting: 'Aguardando o estúdio…', negotiating: 'Conectando ao estúdio…',
+    nameLong: 'Informe um nome de até 64 caracteres.', play: 'Ativar áudio do retorno',
+    off: 'STANDBY', preview: 'PREVIEW — PREPARE-SE', program: 'NO AR',
+    mute: 'Silenciar microfone', unmute: 'Ativar microfone', camOff: 'Desligar câmera', camOn: 'Ligar câmera',
+    devices: 'Dispositivos', done: 'Concluir', leave: 'Sair', outputError: 'Não foi possível usar essa saída de áudio.',
+    loss: 'perda', rtt: 'RTT', quality: 'Qualidade da conexão',
+  },
+};
+let locale = navigator.language.toLowerCase().startsWith('pt') ? 'pt' : 'en';
+const t = key => copy[locale][key];
+const token = /^\/join\/([A-Za-z0-9_-]{22})\/?$/.exec(location.pathname)?.[1];
+const media = navigator.mediaDevices;
+const returnVideo = $('return');
+const local = new MediaStream();
+$('local').srcObject = local;
+$('pip').srcObject = local;
+let invite;
+let live = false;
+let lobbyStatus = token ? 'checking' : 'missing';
+let stageStatus = '';
+let audioMuted = false;
+let videoMuted = false;
+let socket;
+let peer;
+let slotId;
+let attempt = 0;
+let retryTimer;
+let disconnectTimer;
+let cueTimer;
+let stats = {};
+let audioContext;
+let meterSource;
+let mediaChanges = Promise.resolve();
+
+function renderLocale() {
+  document.documentElement.lang = locale === 'pt' ? 'pt-BR' : 'en';
+  document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
+  for (const id of ['locale', 'live-locale']) $(id).textContent = locale === 'pt' ? 'EN' : 'PT-BR';
+  $('room').textContent = invite?.room_label || t('lobby');
+  $('slot').textContent = invite?.slot_label || '';
+  $('slot').hidden = !invite?.slot_label || live;
+  $('lobby-status').textContent = lobbyStatus ? t(lobbyStatus) : '';
+  $('stage-status').textContent = stageStatus ? t(stageStatus) : '';
+  $('stage-status').hidden = !stageStatus;
+  $('tally').textContent = t($('stage').dataset.tally);
+  $('mute').textContent = t(audioMuted ? 'unmute' : 'mute');
+  $('video').textContent = t(videoMuted ? 'camOn' : 'camOff');
+  $('mute').setAttribute('aria-pressed', String(audioMuted));
+  $('video').setAttribute('aria-pressed', String(videoMuted));
+  $('join').disabled = !invite;
+  renderStats();
+}
+function toggleLocale() {
+  locale = locale === 'en' ? 'pt' : 'en';
+  renderLocale();
+  listDevices().catch(() => {});
+}
+function setStatus(key) {
+  if (live) stageStatus = key;
+  else lobbyStatus = key;
+  renderLocale();
+}
+function tally(state) {
+  $('stage').dataset.tally = ['off', 'preview', 'program'].includes(state) ? state : 'off';
+  $('tally').textContent = t($('stage').dataset.tally);
+}
+function showCue(text) {
+  const cue = $('cue');
+  clearTimeout(cueTimer);
+  cue.textContent = text;
+  cue.hidden = !text;
+  if (text) cueTimer = setTimeout(() => showCue(''), 8000);
+}
+
+async function listDevices() {
+  const available = await media?.enumerateDevices() || [];
+  for (const [id, kind] of [['camera', 'videoinput'], ['microphone', 'audioinput'], ['speaker', 'audiooutput']]) {
+    const select = $(id);
+    const selected = select.value;
+    select.replaceChildren(new Option(t('default'), ''));
+    for (const device of available.filter(device => device.kind === kind && device.deviceId && device.deviceId !== 'default')) {
+      select.add(new Option(device.label || `${t(id)} ${select.length}`, device.deviceId));
+    }
+    if ([...select.options].some(option => option.value === selected)) select.value = selected;
+  }
+  $('speaker-field').hidden = typeof returnVideo.setSinkId !== 'function';
+}
+function meter(track) {
+  meterSource?.disconnect();
+  meterSource = undefined;
+  $('level').value = 0;
+  const AudioContext = window.AudioContext || window.webkitAudioContext;
+  if (!track || !AudioContext) return;
+  audioContext ||= new AudioContext();
+  audioContext.resume().catch(() => {});
+  const source = audioContext.createMediaStreamSource(new MediaStream([track]));
+  const analyser = audioContext.createAnalyser();
+  source.connect(analyser);
+  meterSource = source;
+  const samples = new Float32Array(analyser.fftSize);
+  function update() {
+    if (meterSource !== source || track.readyState === 'ended') return;
+    analyser.getFloatTimeDomainData(samples);
+    $('level').value = Math.min(1, 3 * Math.sqrt(samples.reduce((sum, x) => sum + x * x, 0) / samples.length));
+    requestAnimationFrame(update);
+  }
+  update();
+}
+function selectMedia(kind, id) {
+  const selected = $(id).value ? {deviceId: {exact: $(id).value}} : {};
+  const constraints = kind === 'audio'
+    ? {...selected, echoCancellation: true, noiseSuppression: true, autoGainControl: true}
+    : selected;
+  mediaChanges = mediaChanges.then(async () => {
+    const stream = await media?.getUserMedia({[kind]: constraints});
+    if (!stream) throw new Error('Media devices unavailable');
+    const track = stream.getTracks()[0];
+    track.enabled = kind === 'audio' ? !audioMuted : !videoMuted;
+    const old = local.getTracks().find(track => track.kind === kind);
+    try {
+      await sender(peer, kind)?.replaceTrack(track);
+    } catch (error) {
+      track.stop();
+      throw error;
+    }
+    if (old) { local.removeTrack(old); old.stop(); }
+    local.addTrack(track);
+    if (kind === 'audio') meter(track);
+    await listDevices();
+  }).catch(() => setStatus('unavailable'));
+  return mediaChanges;
+}
+function sender(pc, kind) {
+  return pc?.getTransceivers().find(transceiver => transceiver.receiver.track.kind === kind)?.sender;
+}
+function setDevices(open) {
+  $('settings').hidden = live && !open;
+  $('devices').setAttribute('aria-expanded', String(live && open));
+  if (live) $(open ? 'camera' : 'devices').focus();
+}
+function showStage(active) {
+  live = active;
+  document.body.toggleAttribute('data-live', active);
+  for (const id of ['lobby-header', 'preview', 'room', 'name-field', 'join']) $(id).hidden = active;
+  $('stage').hidden = !active;
+  $('done').hidden = !active;
+  $('settings').hidden = active;
+  $('devices').setAttribute('aria-expanded', 'false');
+  if (active) $('mute').focus();
+  else $('name').focus();
+  renderLocale();
+}
+async function bootstrap() {
+  const response = await fetch('/api/v1/guest/bootstrap', {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({token}),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (response.status === 401) return null;
+  if (!response.ok) throw new Error('Bootstrap unavailable');
+  return response.json();
+}
+function send(ws, type, payload = {}) {
+  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type, ...payload}));
+}
+function mediaState() {
+  if (!slotId) return;
+  send(socket, 'media_state', {
+    slot_id: slotId, audio_muted: audioMuted || !local.getAudioTracks().length,
+    video_muted: videoMuted || !local.getVideoTracks().length,
+  });
+}
+function resetPeer() {
+  const old = peer;
+  peer = undefined;
+  old?.close();
+  clearTimeout(disconnectTimer);
+  returnVideo.srcObject = null;
+  $('play').hidden = true;
+  stats = {};
+  renderStats();
+}
+function newPeer(ws, iceServers) {
+  const pc = new RTCPeerConnection({iceServers});
+  const incoming = new MediaStream();
+  pc.ontrack = ({track}) => {
+    if (peer !== pc) return;
+    incoming.addTrack(track);
+    if (returnVideo.srcObject !== incoming) returnVideo.srcObject = incoming;
+    playReturn();
+  };
+  pc.onicecandidate = ({candidate}) => {
+    if (peer !== pc || !candidate) return;
+    send(ws, 'ice_candidate', {slot_id: slotId, candidate: candidate.candidate,
+      sdp_mid: candidate.sdpMid, sdp_mline_index: candidate.sdpMLineIndex});
+  };
+  pc.onconnectionstatechange = () => {
+    if (peer !== pc) return;
+    clearTimeout(disconnectTimer);
+    if (pc.connectionState === 'connected') setStatus('');
+    if (['disconnected', 'failed'].includes(pc.connectionState)) {
+      disconnectTimer = setTimeout(() => {
+        if (peer === pc) ws.close();
+      }, pc.connectionState === 'failed' ? 0 : 5000);
+    }
+  };
+  return pc;
+}
+function playReturn() {
+  returnVideo.play().then(() => { $('play').hidden = true; })
+    .catch(() => { $('play').hidden = !live || !returnVideo.srcObject; });
+}
+function stop(status) {
+  clearTimeout(retryTimer);
+  const old = socket;
+  socket = undefined;
+  old?.close();
+  slotId = undefined;
+  resetPeer();
+  tally('off');
+  showCue('');
+  stageStatus = '';
+  if (status === 'invalid') invite = null;
+  lobbyStatus = status;
+  showStage(false);
+}
+function connect() {
+  if (!live) return;
+  setStatus(attempt ? 'reconnecting' : 'connecting');
+  const ws = new WebSocket(invite.ws_url);
+  socket = ws;
+  let iceServers = invite.ice_servers;
+  const candidates = [];
+  let messages = Promise.resolve();
+  let pingTimer;
+  let watchdog;
+  const expectReply = () => {
+    clearTimeout(watchdog);
+    watchdog = setTimeout(() => ws.close(), 12000);
+  };
+  expectReply();
+  ws.onopen = () => send(ws, 'guest_auth', {token, display_name: $('name').value.trim()});
+  ws.onmessage = ({data}) => {
+    messages = messages.then(async () => {
+      if (socket !== ws || ws.readyState !== WebSocket.OPEN) return;
+      const msg = JSON.parse(data);
+      switch (msg.type) {
+        case 'auth_ok':
+          clearTimeout(watchdog);
+          attempt = 0;
+          slotId = msg.slot_id;
+          iceServers = msg.ice_servers;
+          setStatus(msg.studio_online ? 'negotiating' : 'waiting');
+          mediaState();
+          pingTimer = setInterval(() => {
+            send(ws, 'ping', {ts_ms: Date.now()});
+            expectReply();
+          }, 15000);
+          break;
+        case 'auth_error':
+          stop('invalid');
+          break;
+        case 'studio_presence':
+          resetPeer();
+          candidates.length = 0;
+          tally('off');
+          showCue('');
+          setStatus(msg.online ? 'negotiating' : 'waiting');
+          break;
+        case 'offer': {
+          const pc = peer ||= newPeer(ws, iceServers);
+          await pc.setRemoteDescription({type: 'offer', sdp: msg.sdp});
+          for (const candidate of candidates.splice(0)) await pc.addIceCandidate(candidate);
+          for (const track of local.getTracks()) await sender(pc, track.kind)?.replaceTrack(track);
+          await pc.setLocalDescription(await pc.createAnswer());
+          if (socket === ws && peer === pc) {
+            send(ws, 'answer', {slot_id: slotId, sdp: pc.localDescription.sdp});
+            mediaState();
+          }
+          break;
+        }
+        case 'ice_candidate': {
+          const candidate = {candidate: msg.candidate, sdpMid: msg.sdp_mid, sdpMLineIndex: msg.sdp_mline_index};
+          if (peer?.remoteDescription) await peer.addIceCandidate(candidate);
+          else if (candidates.length < 256) candidates.push(candidate);
+          break;
+        }
+        case 'tally': tally(msg.state); break;
+        case 'director_cue': showCue(msg.text); break;
+        case 'pong': clearTimeout(watchdog); break;
+      }
+    }).catch(() => { if (socket === ws) ws.close(); });
+  };
+  ws.onclose = ({code}) => {
+    clearTimeout(watchdog);
+    clearInterval(pingTimer);
+    if (socket !== ws || !live) return;
+    if (code === 4001 || code === 4003) { stop('invalid'); return; }
+    if (code === 4002) { stop('removed'); return; }
+    slotId = undefined;
+    resetPeer();
+    tally('off');
+    showCue('');
+    setStatus('reconnecting');
+    retryTimer = setTimeout(connect, Math.min(15000, 1000 * 2 ** Math.min(attempt++, 4)));
+  };
+}
+function renderStats() {
+  const {rtt, loss, width, height, fps} = stats;
+  const badge = $('quality');
+  badge.textContent = `${t('rtt')} ${rtt ?? '—'} ms · ${loss ?? '—'}% ${t('loss')} · ${width && height ? `${width}×${height}` : '—'}${fps ? ` / ${fps} fps` : ''}`;
+  badge.title = t('quality');
+}
+setInterval(async () => {
+  const pc = peer;
+  if (!pc) return;
+  const report = await pc.getStats().catch(() => null);
+  if (!report || peer !== pc) return;
+  let pickedPair;
+  let nominatedPair;
+  let received = 0;
+  let lost = 0;
+  const next = {};
+  for (const entry of report.values()) {
+    if (entry.type === 'transport' && entry.selectedCandidatePairId) pickedPair = report.get(entry.selectedCandidatePairId);
+    if (entry.type === 'candidate-pair' && entry.nominated && entry.state === 'succeeded') nominatedPair = entry;
+    if (entry.type === 'inbound-rtp') {
+      received += entry.packetsReceived || 0;
+      lost += Math.max(0, entry.packetsLost || 0);
+      if ((entry.kind || entry.mediaType) === 'video') {
+        next.width = entry.frameWidth || returnVideo.videoWidth;
+        next.height = entry.frameHeight || returnVideo.videoHeight;
+        next.fps = entry.framesPerSecond;
+      }
+    }
+  }
+  const rtt = (pickedPair || nominatedPair)?.currentRoundTripTime;
+  if (rtt != null) next.rtt = Math.round(rtt * 1000);
+  if (lost + received) next.loss = (100 * lost / (lost + received)).toFixed(1);
+  stats = next;
+  renderStats();
+}, 2000);
+
+for (const id of ['locale', 'live-locale']) $(id).addEventListener('click', toggleLocale);
+$('settings').addEventListener('submit', event => {
+  event.preventDefault();
+  if (live || !invite) return;
+  const name = $('name').value.trim();
+  if (!name || [...name].length > 64) { setStatus('nameLong'); return; }
+  lobbyStatus = '';
+  showStage(true);
+  audioContext?.resume().catch(() => {});
+  attempt = 0;
+  connect();
+});
+document.addEventListener('pointerdown', () => audioContext?.resume().catch(() => {}));
+document.addEventListener('keydown', () => audioContext?.resume().catch(() => {}));
+$('leave').addEventListener('click', () => stop(invite ? 'ready' : 'missing'));
+$('devices').addEventListener('click', () => setDevices($('settings').hidden));
+$('done').addEventListener('click', () => setDevices(false));
+$('play').addEventListener('click', playReturn);
+$('mute').addEventListener('click', () => {
+  audioMuted = !audioMuted;
+  for (const track of local.getAudioTracks()) track.enabled = !audioMuted;
+  mediaState();
+  renderLocale();
+});
+$('video').addEventListener('click', () => {
+  videoMuted = !videoMuted;
+  for (const track of local.getVideoTracks()) track.enabled = !videoMuted;
+  mediaState();
+  renderLocale();
+});
+$('camera').addEventListener('change', async () => { await selectMedia('video', 'camera'); mediaState(); });
+$('microphone').addEventListener('change', async () => { await selectMedia('audio', 'microphone'); mediaState(); });
+$('speaker').addEventListener('change', () => {
+  returnVideo.setSinkId($('speaker').value).catch(() => setStatus('outputError'));
+});
+media?.addEventListener('devicechange', () => listDevices().catch(() => {}));
+renderLocale();
+listDevices().catch(() => {});
+if (token) {
+  bootstrap().then(result => {
+    invite = result;
+    setStatus(invite ? 'ready' : 'invalid');
+    if (invite) {
+      selectMedia('video', 'camera');
+      selectMedia('audio', 'microphone');
+    }
+  }).catch(() => setStatus('retryInvite'));
+}
+</script>
+</body>
+</html>
