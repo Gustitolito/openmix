@@ -9,6 +9,12 @@
 
 OpenMix is licensed under **Apache-2.0** and developed using a strict two-room clean-room process. See [docs/CLEAN_ROOM_POLICY.md](docs/CLEAN_ROOM_POLICY.md).
 
+![OpenMix Studio — Preview, Program with Overlay 1, Input Rack, and Multibus Audio Mixer](docs/assets/01-studio-main.png)
+
+| Live T-Bar Transition (50% Fade) | Bus Audio DSP & Parametric Equalizer |
+| :---: | :---: |
+| ![OpenMix T-Bar Transition](docs/assets/02-tbar-transition.png) | ![OpenMix Audio Mixer DSP](docs/assets/03-audio-mixer-dsp.png) |
+
 ---
 
 ## Verified 1080p60 Broadcast Benchmarks (`v0.1.0`)
@@ -17,6 +23,7 @@ Measured on Windows 11 with NVIDIA RTX 3080 (`h264_nvenc` + AAC 48 kHz, 1920×10
 
 | Scenario | Result | Measured Metrics |
 | --- | --- | --- |
+| **20-Min External Soak (MKV + Remote VPS MediaMTX SRT)** | **Pass** | REC `1,200.533 s` → MKV `1,200.588 s` (**+55 ms** over 20 min), 40 switches, **`0.91 s`** SRT reconnect recovery, **`6.35%`** avg CPU, flat RSS **`375.9–377.4 MiB`** (zero leak across 608 samples) |
 | **CFR Mixed Load (3 min)** *(MKV + live SRT + looping MP4 + 60 Cut/Fade switches)* | **Pass** | REC `180.216 s` → MKV `180.221 s` (**+5 ms**), SRT `180.055 s`, max track delta `0.183 s`, flat RAM `364–367 MiB` (peak `393.6 MiB`) |
 | **ISO Recorder (3 simultaneous inputs, 30 s)** | **Pass** | Counter `30.133 s` → all 3 MKVs `30.155 s`, max video/audio delta **`0.032 s`**, native source geometry preserved |
 | **A/V Lip-Sync (90 s clapper test)** | **Pass** | MKV `90.138 s`, **`90 / 90` flashes paired (100%)**, `0.00 ms` start-to-end median delta, `−0.33 ms` linear trend over 90 s |
