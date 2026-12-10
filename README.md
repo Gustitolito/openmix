@@ -31,14 +31,14 @@ Measured on Windows 11 with NVIDIA RTX 3080 (`h264_nvenc` + AAC 48 kHz, 1920×10
 
 ---
 
-## Feature Status (`v0.1.0` vs Roadmap to `v1.0.0`)
+## Feature Status (`v0.2.0` vs Roadmap to `v1.0.0`)
 
-| Area | Shipped in `v0.1.0` | Planned ([ROADMAP.md](ROADMAP.md)) |
+| Area | Shipped in `v0.2.0` | Planned ([ROADMAP.md](ROADMAP.md)) |
 | --- | --- | --- |
-| **Switching & Compositor** | Preview/Program, Mix 2–4, 4 Overlays, 19 transitions, T-Bar, Stingers, 10-layer MultiView/PiP, Chroma/Luma Key, 3-way grading, 8 Multiview HUDs, GPU NV12 readback | Dedicated 2nd-monitor Fullscreen output, animated Titles/GC & live Data Sources |
-| **Video I/O & Outputs** | MKV/fMP4/MOV recording, 3-ch RTMP/SRT streaming, multi-input ISO Recorder, seamless `-stream_loop -1` MP4 playback, HW encoder probe/fallback | Low-latency WGC/PipeWire screen capture, field-verified USB/HDMI camera capture, Virtual Camera, Instant Replay |
-| **Audio Mixer** | Lock-free Master + Buses A–G + Headphones (PFL/AFL), 5-band RBJ EQ, Gate, Compressor, 4× True-Peak Limiter, EBU R128 LUFS, AFV, 0–500 ms delay, WASAPI/CPAL/null | Per-application audio capture, automatic Mix-Minus for remote guests |
-| **Remote Guests & Control** | HTTP/XML, JSON v1, TCP Tally/Activators (`:8099`), WebSocket (`/api/v1/ws`), Shortcuts/Triggers, MIDI/OSC, JSON/TOML presets | Built-in mobile/tablet Web Controller (`v0.2`), self-hosted **OpenMix Call** WebRTC guests (`v0.3`), PTZ control |
+| **Switching & Compositor** | Preview/Program, Mix 2–4, 4 Overlays, 19 transitions, T-Bar, Stingers, 10-layer MultiView/PiP, Chroma/Luma Key, 3-way grading, 8 Multiview HUDs, GPU NV12 readback | Dedicated 2nd-monitor Fullscreen output (`v0.3`), animated Titles/GC & live Data Sources (`v0.4`) |
+| **Video I/O & Outputs** | MKV/fMP4/MOV recording, 3-ch RTMP/SRT streaming, multi-input ISO Recorder, seamless `-stream_loop -1` MP4 playback, Windows `ddagrab` multi-monitor capture, HW encoder probe/fallback | Low-latency native WGC/PipeWire capture (`v0.3`), Virtual Camera, Instant Replay (`v0.5`) |
+| **Audio Mixer** | Lock-free Master + Buses A–G + Headphones (PFL/AFL), **automatic lock-free Mix-Minus taps** (up to 16 callers, `< -120 dBFS`), 5-band RBJ EQ, Gate, Compressor, 4× True-Peak Limiter, EBU R128 LUFS, AFV, 0–500 ms delay, WASAPI/CPAL/null | Per-application audio capture (`v0.6`) |
+| **Remote Guests & Control** | **OpenMix Call** (self-hosted WebRTC guests + embedded browser UI + `coturn` Docker stack + live Tally + Mix-Minus), HTTP/XML, JSON v1 (`/api/v1/calls*`), TCP Tally/Activators (`:8099`), WebSocket (`/api/v1/ws`), Shortcuts/Triggers, MIDI/OSC, JSON/TOML presets | Built-in mobile/tablet Web Controller (`v0.3`), PTZ control (`v0.6`) |
 
 See the full milestone plan in [ROADMAP.md](ROADMAP.md).
 
@@ -73,7 +73,10 @@ The studio boots with SMPTE color bars on Program and an animated sweep test pat
 | `--preset-dir <PATH>` | Directory sandbox for API preset file operations |
 | `--audio-null` | Use the wall-clock null audio driver |
 | `--no-default-inputs` | Start with an empty input rack when no preset is supplied |
+| `--call-server-url <URL>` | Default OpenMix Call signaling server URL (API key read from `OPENMIX_CALL_API_KEY`) |
 | `--log-level <FILTER>` | Override `RUST_LOG` tracing filter |
+
+For self-hosting remote WebRTC guests, see [deploy/openmix-call/README.md](deploy/openmix-call/README.md).
 
 ---
 
@@ -85,7 +88,8 @@ The studio boots with SMPTE color bars on Program and an animated sweep test pat
 | `openmix-api` | HTTP/XML, JSON v1, TCP tally, WebSocket control, and shortcut execution |
 | `openmix-audio` | Real-time lock-free audio graph, Master and A–G buses, DSP, and metering |
 | `openmix-compositor` | `wgpu` compositing, transitions, overlays, multiview, and GPU texture sharing |
-| `openmix-video` | Media ingest, rational `MasterClock`, recording, ISO capture, and streaming |
+| `openmix-video` | Media ingest, rational `MasterClock`, native WebRTC Call engine, recording, ISO capture, and streaming |
+| `openmix-call-server` | Self-hosted WebRTC signaling server, ephemeral TURN auth, and embedded Browser Guest Web App |
 | `openmix-ui` | Desktop Preview and Program monitors, input rack, mixer, and controls |
 | `openmix-app` | The `openmix` binary and shared desktop/headless production runtime |
 

@@ -27,15 +27,15 @@ OpenMix follows [Semantic Versioning](https://semver.org/):
 
 ---
 
-## Next — `v0.2.0` — OpenMix Call (Self-Hosted Remote Guests)
+## Shipped — `v0.2.0` — OpenMix Call (Self-Hosted Remote Guests)
 
-- [ ] **Self-Hosted WebRTC Signaling, Guest Web App & TURN Stack (`openmix-call-server`):** Lightweight Apache-2.0 Rust signaling server + embedded zero-install browser guest UI + Docker Compose (`coturn` with ephemeral HMAC credentials) deployable on any VPS behind HTTPS.
-- [ ] **Native Call Inputs in OpenMix (`openmix-core`, `openmix-video`, `openmix-ui`, `openmix-api`):** Add remote guest channels directly to the Input Rack with one-click copyable invite links, token rotation, live Preview/Program Tally sent to guests, per-caller RTT/jitter/loss/bitrate telemetry, and automatic reconnect.
-- [ ] **Automatic Lock-Free Mix-Minus Audio Routing (`openmix-audio`):** Dedicated return video (Program/Preview/Mix with single-encode fan-out) and real-time zero-allocation per-caller Mix-Minus audio taps (`Master` or `Bus A–G` minus caller's own voice) so guests hear everyone except themselves with zero echo.
+- [x] **Self-Hosted WebRTC Signaling, Guest Web App & TURN Stack (`openmix-call-server`):** Lightweight Apache-2.0 Rust signaling server + embedded zero-install browser guest UI + Docker Compose (`coturn` with ephemeral HMAC credentials) deployable on any VPS behind HTTPS (`deploy/openmix-call/`).
+- [x] **Native Call Inputs in OpenMix (`openmix-core`, `openmix-video`, `openmix-ui`, `openmix-api`):** Add remote guest channels directly to the Input Rack with one-click copyable invite links, token rotation, live Preview/Program Tally sent to guests, per-caller RTT/jitter/loss/bitrate telemetry, and automatic reconnect.
+- [x] **Automatic Lock-Free Mix-Minus Audio Routing (`openmix-audio`):** Dedicated return video (Program/Preview/Mix with single-encode fan-out) and real-time zero-allocation per-caller Mix-Minus audio taps (`Master` or `Bus A–G` minus caller's own voice, `< -120 dBFS` cancellation) so guests hear everyone except themselves with zero echo.
 
 ---
 
-## `v0.3.0` — Native Capture, Fullscreen Output & Web Controller
+## Next — `v0.3.0` — Native Capture, Fullscreen Output & Web Controller
 
 - [ ] **Low-Latency Native Screen & Window Capture:** Direct Windows Graphics Capture (WGC) / DXGI Desktop Duplication and Linux PipeWire/XDG Portal capture at 60 fps with minimal CPU copy overhead.
 - [ ] **Physical Camera & HDMI Capture Polish:** Verified DirectShow / MediaFoundation (Windows) and V4L2 (Linux) capture device selection, resolution/fps negotiation, and automatic reconnect UI indicators.

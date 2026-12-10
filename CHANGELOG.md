@@ -4,6 +4,34 @@ All notable changes to OpenMix are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-10
+
+**OpenMix Call — Self-Hosted Remote WebRTC Guests & Real-Time Automatic Mix-Minus** (Issue `#6`).
+
+### Added
+
+- **Self-Hosted Call Server & Browser Guest Web App (`openmix-call-server`, `deploy/openmix-call/`):**
+  - Pure-Rust (`#![forbid(unsafe_code)]`) signaling server with constant-time Bearer authentication (`subtle`), revocable 128-bit per-guest invite tokens, first-frame WebSocket auth (zero tokens in URL query strings), and ephemeral HMAC-SHA1 TURN credentials (`draft-uberti-behave-turn-rest`).
+  - Embedded zero-install bilingual (EN/PT-BR) Browser Guest Web App with hash-pinned CSP, camera/mic/speaker selectors, live audio level bar, full-viewport Program return video, live **Preview (green) / Program (red) Tally border**, Director Cue banner, and `getStats()` connection quality telemetry.
+  - Ready-to-deploy `deploy/openmix-call/` Docker Compose stack bundling `openmix-call-server` (loopback-only HTTP) + hardened `coturn` STUN/TURN relay (`use-auth-secret`, private/loopback `denied-peer-ip` SSRF protections).
+- **Real-Time Lock-Free Automatic Mix-Minus Audio (`openmix-audio`):**
+  - Up to 16 simultaneous lock-free, zero-allocation Mix-Minus bus taps (`AudioController::attach_mix_minus_tap`) on the real-time audio thread.
+  - Exact mathematical caller cancellation (`< -120 dBFS`) across both direct `Master`/`BusA–G` routes and sub-bus (`BusA–G -> Master`) routing, verified with `(0, 0)` RT heap allocations.
+- **Native Pure-Rust WebRTC Media Engine (`openmix-video`):**
+  - Built-in pure-Rust WebRTC peer stack (`webrtc` + pure-Rust `mousiki` 48 kHz Opus codec + Rustls WSS/HTTPS — zero OpenSSL or C++ `libwebrtc` dependencies).
+  - RFC 6184 H.264 RTP depacketizer + low-latency FFmpeg guest video decoding and shared single-encode `CallReturnEncoder` fan-out (`360p30` / `540p30` / `720p30`) with RTCP PLI/FIR keyframe handling.
+  - Live Preview/Program Tally forwarding, per-caller RTT/jitter/loss/bitrate telemetry, optional `relay_only` TURN IP-privacy mode, and live return-audio switching (`MixMinus` / `Bus` / `Muted`).
+- **Call Control API & Studio UI (`openmix-core`, `openmix-api`, `openmix-ui`, `openmix-app`):**
+  - First-class `InputKind::Call` input with ephemeral runtime status (never serialized to `.omx` presets; invite links and API keys redacted in `Debug`).
+  - REST endpoints under `/api/v1/calls*` (create/list calls, configure runtime server credentials, update return video/audio/preset/relay, rotate invites, kick guest, send director cue).
+  - **Add Input -> OpenMix Call** dialog, vector-painted live status dots & telemetry on Call cards, **1-click `Copy Link`** button, and **Call Manager** modal.
+  - Runtime `--call-server-url` (`OPENMIX_CALL_SERVER_URL`) and environment-only `OPENMIX_CALL_API_KEY` support in headless and desktop modes.
+
+### Verified
+
+- **Full Cross-Platform CI (`windows-latest` + `ubuntu-latest`):** `cargo fmt`, workspace & feature-gate Clippy (`-D warnings`), and full test suite including real bidirectional WebRTC H.264 + Opus + Tally + Invite-Rotation loopback tests.
+- **Live Self-Hosted VPS End-to-End Homologation:** Verified `openmix.exe --headless` connecting over HTTPS/WSS to a live `openmix-call-server` + `coturn` deployment, minting revocable guest links, delivering ephemeral STUN/TURN credentials, and enforcing HTTP `401` immediately upon invite rotation.
+
 ## [0.1.1] - 2026-12-09
 
 Stability, multi-monitor capture, and desktop UI polish patch following extended 20-minute external soak testing.
