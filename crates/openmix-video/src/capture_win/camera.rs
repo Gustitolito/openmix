@@ -167,11 +167,9 @@ fn formats(device_id: &str) -> windows::core::Result<Vec<CaptureFormatDescriptor
 }
 
 fn unpack_pair(value: u64) -> (u32, u32) {
-    let [a, b, c, d, e, f, g, h] = value.to_be_bytes();
-    (
-        u32::from_be_bytes([a, b, c, d]),
-        u32::from_be_bytes([e, f, g, h]),
-    )
+    let high = u32::try_from(value >> 32).expect("high 32 bits");
+    let low = u32::try_from(value & u64::from(u32::MAX)).expect("low 32 bits");
+    (high, low)
 }
 
 fn wire_encoding(id: GUID) -> Option<&'static str> {
@@ -252,8 +250,10 @@ fn directshow_devices(backend: &FfmpegCliBackend) -> Vec<DirectShowCamera> {
 }
 
 fn parse_directshow_listing(listing: &str) -> Vec<DirectShowCamera> {
+    const VIDEO_MONIKER: &str = "@device_sw_{860bb310-5d01-11d0-bd3b-00a0c911ce86}";
     let mut devices = Vec::<DirectShowCamera>::new();
     let mut last_video = false;
+    let mut inactive = None;
     for line in listing.lines() {
         let Some((label, quoted)) = line.split_once('"') else {
             continue;
@@ -264,9 +264,18 @@ fn parse_directshow_listing(listing: &str) -> Vec<DirectShowCamera> {
         if label.contains("Alternative name") {
             if last_video && let Some(device) = devices.last_mut() {
                 device.alternate = Some(name.into());
+            } else if let Some(title) = inactive.take()
+                && name.to_ascii_lowercase().starts_with(VIDEO_MONIKER)
+            {
+                // A stopped virtual camera may expose no active output pin yet.
+                devices.push(DirectShowCamera {
+                    name: title,
+                    alternate: Some(name.into()),
+                });
             }
         } else {
             last_video = kind.contains("(video)");
+            inactive = kind.contains("(none)").then(|| name.to_owned());
             if last_video {
                 devices.push(DirectShowCamera {
                     name: name.into(),
@@ -353,8 +362,9 @@ pub(crate) fn camera_modes(backend: &FfmpegCliBackend, device_id: &str) -> Camer
             by_name.next().filter(|_| by_name.next().is_none())
         });
     let selector = bridged
-        .map(|device| device.alternate.as_ref().unwrap_or(&device.name))
-        .unwrap_or(&native.display_name)
+        .map_or(&native.display_name, |device| {
+            device.alternate.as_ref().unwrap_or(&device.name)
+        })
         .clone();
     let formats = MediaFoundation::start()
         .and_then(|_platform| formats(&native.device_id))
@@ -375,9 +385,11 @@ mod tests {
 [dshow @ 000000]   Alternative name "@device_cm_{MIC}\wave"
 [dshow @ 000000] "OBS Virtual Camera" (video)
 [dshow @ 000000]   Alternative name "@device_sw_{VIRTUAL}"
+[dshow @ 000000] "Stopped Virtual Camera" (none)
+[dshow @ 000000]   Alternative name "@device_sw_{860BB310-5D01-11D0-BD3B-00A0C911CE86}\virtual"
 "#;
         let devices = parse_directshow_listing(listing);
-        assert_eq!(devices.len(), 2);
+        assert_eq!(devices.len(), 3);
         assert_eq!(devices[0].name, "Studio Camera");
         assert_eq!(
             devices[1].alternate.as_deref(),

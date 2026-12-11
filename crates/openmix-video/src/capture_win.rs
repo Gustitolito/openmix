@@ -22,7 +22,7 @@ use windows::{
         SizeInt32,
     },
     Win32::{
-        Foundation::{CloseHandle, E_FAIL, E_POINTER, HWND, LPARAM, RECT},
+        Foundation::{CloseHandle, E_FAIL, E_POINTER, HMODULE, HWND, LPARAM, RECT},
         Graphics::{
             Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN},
             Direct3D11::{
@@ -125,7 +125,7 @@ unsafe extern "system" fn collect_monitor(
 
 pub(crate) fn enumerate_displays() -> Result<Vec<DisplayCaptureDescriptor>, VideoError> {
     monitors()
-        .map_err(|err| os_error("displays", err))
+        .map_err(|err| os_error("displays", &err))
         .map(|monitors| {
             monitors
                 .into_iter()
@@ -160,7 +160,7 @@ pub(crate) fn enumerate_windows() -> Result<Vec<WindowCaptureDescriptor>, VideoE
             LPARAM(std::ptr::from_mut(&mut found) as isize),
         )
     }
-    .map_err(|err| os_error("windows", err))?;
+    .map_err(|err| os_error("windows", &err))?;
     Ok(found)
 }
 
@@ -252,7 +252,7 @@ pub(crate) fn resolve_window_target(target: &ScreenCaptureTarget) -> ScreenCaptu
             handle_hint: resolve_window(title_hint, *handle_hint)
                 .map(|hwnd| hwnd.0 as usize as u64),
         },
-        other => other.clone(),
+        ScreenCaptureTarget::Display(index) => ScreenCaptureTarget::Display(*index),
     }
 }
 
@@ -273,7 +273,7 @@ impl Drop for Apartment {
     }
 }
 
-fn os_error(context: &str, err: windows::core::Error) -> VideoError {
+fn os_error(context: &str, err: &windows::core::Error) -> VideoError {
     capture_error(context, &err.to_string())
 }
 
@@ -286,6 +286,45 @@ fn target_monitor(target: &ScreenCaptureTarget) -> windows::core::Result<HMONITO
         .nth(*index as usize)
         .map(|monitor| monitor.handle)
         .ok_or_else(|| Error::new(E_FAIL, format!("Display {index} is unavailable")))
+}
+
+pub(crate) struct FallbackDisplay {
+    pub dxgi_index: Option<u32>,
+    pub offset_x: i32,
+    pub offset_y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+pub(crate) fn fallback_display(index: u32) -> Option<FallbackDisplay> {
+    let monitor = monitors().ok()?.into_iter().nth(index as usize)?;
+    let bounds = monitor.bounds;
+    Some(FallbackDisplay {
+        dxgi_index: default_adapter_output_index(monitor.handle).ok().flatten(),
+        offset_x: bounds.left,
+        offset_y: bounds.top,
+        width: bounds.right.checked_sub(bounds.left)?,
+        height: bounds.bottom.checked_sub(bounds.top)?,
+    })
+}
+
+fn default_adapter_output_index(monitor: HMONITOR) -> windows::core::Result<Option<u32>> {
+    // SAFETY: The requested type is a DXGI factory interface and adapter zero is bounds-checked.
+    let adapter = unsafe { CreateDXGIFactory1::<IDXGIFactory1>()?.EnumAdapters1(0)? };
+    for index in 0.. {
+        // SAFETY: adapter is live and EnumOutputs bounds-checks the index.
+        let output = match unsafe { adapter.EnumOutputs(index) } {
+            Ok(output) => output,
+            Err(err) if err.code() == DXGI_ERROR_NOT_FOUND => break,
+            Err(err) => return Err(err),
+        };
+        // SAFETY: output is a live DXGI object.
+        let desc = unsafe { output.GetDesc()? };
+        if desc.AttachedToDesktop.as_bool() && desc.Monitor == monitor {
+            return Ok(Some(index));
+        }
+    }
+    Ok(None)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -307,7 +346,7 @@ pub(crate) fn open_screen_source(
     id: InputId,
     target: &ScreenCaptureTarget,
     cursor: bool,
-    pool: Arc<FrameBufferPool>,
+    pool: &Arc<FrameBufferPool>,
     rate: FrameRate,
 ) -> Result<Box<dyn VideoSource>, VideoError> {
     let ladder: &[_] = match target {
@@ -462,7 +501,7 @@ impl CaptureWriter {
         cursor: bool,
         ready: &crossbeam_channel::Sender<Result<(), VideoError>>,
     ) -> Result<(), VideoError> {
-        let context = |err| os_error(api.name(), err);
+        let context = |err| os_error(api.name(), &err);
         let _apartment = Apartment::mta().map_err(context)?;
         let mut capture = match api {
             CaptureApi::Wgc => {
@@ -632,7 +671,7 @@ impl WgcSession {
         if wake.is_err() {
             return Ok(None);
         }
-        let os = |err| os_error(WGC, err);
+        let os = |err| os_error(WGC, &err);
         let mut latest = None;
         // Every callback wakes this worker. Drain the pool because notifications may coalesce.
         for _ in 0..WGC_BUFFERS {
@@ -730,7 +769,7 @@ impl DxgiSession {
         } {
             Ok(()) => {}
             Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
-            Err(err) => return Err(os_error(DXGI, err)),
+            Err(err) => return Err(os_error(DXGI, &err)),
         }
         let _acquired = AcquiredFrame(&self.desktop);
         if info.LastPresentTime == 0 && stamp.sequence > 0 {
@@ -739,7 +778,7 @@ impl DxgiSession {
         let texture: ID3D11Texture2D = resource
             .ok_or_else(|| capture_error(DXGI, "Desktop texture is unavailable"))?
             .cast()
-            .map_err(|err| os_error(DXGI, err))?;
+            .map_err(|err| os_error(DXGI, &err))?;
         let shape = texture_description(&texture);
         self.copier
             .copy(
@@ -812,7 +851,7 @@ impl Staging {
             D3D11CreateDevice(
                 adapter,
                 driver,
-                Default::default(),
+                HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 None,
                 D3D11_SDK_VERSION,
@@ -837,7 +876,7 @@ impl Staging {
         stamp: FrameStamp,
     ) -> Result<Arc<VideoFrame>, VideoError> {
         let desc = texture_description(source);
-        let os = |err| os_error("D3D11 capture readback", err);
+        let os = |err| os_error("D3D11 capture readback", &err);
         if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM || size.0 > desc.Width || size.1 > desc.Height
         {
             return Err(capture_error(
@@ -933,7 +972,7 @@ impl MappedRead<'_> {
         let bytes = source_stride
             .checked_mul(height.saturating_sub(1))
             .and_then(|bytes| bytes.checked_add(row_bytes))
-            .filter(|&bytes| bytes <= isize::MAX as usize && row_bytes <= source_stride);
+            .filter(|&bytes| isize::try_from(bytes).is_ok() && row_bytes <= source_stride);
         let Some(bytes) = bytes.filter(|_| !self.data.pData.is_null()) else {
             return Err(capture_error(
                 "D3D11 capture readback",
