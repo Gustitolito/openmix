@@ -13,6 +13,7 @@ use crate::palette::{
     SETTINGS_LABEL, STATUS_FTB, STATUS_WARN, TALLY_PREVIEW, TALLY_PROGRAM, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY, icon, mono, overlay_color,
 };
+use crate::texture::paint_aspect_fitted;
 
 impl StudioApp {
     pub(crate) fn deck(&mut self, ui: &mut Ui, frame: &FrameData) {
@@ -178,18 +179,8 @@ impl StudioApp {
 
     pub(crate) fn paint_surface(&self, ui: &Ui, rect: Rect, target: SurfaceTarget, label: &str) {
         if let Some(surface) = self.surfaces.get(target) {
-            let [width, height] = [surface.width, surface.height];
-            #[allow(clippy::cast_precision_loss)]
-            let aspect = width.max(1) as f32 / height.max(1) as f32;
-            let width = rect.width().min(rect.height() * aspect);
-            let image = Rect::from_center_size(rect.center(), vec2(width, width / aspect));
             ui.painter().rect_filled(rect, 2.0, BG_CANVAS);
-            ui.painter().image(
-                surface.texture_id,
-                image,
-                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
+            paint_aspect_fitted(ui, rect, surface);
         } else {
             ui.painter().rect_filled(rect, 2.0, BG_CANVAS);
             let stroke = Stroke::new(1.0, BORDER_SUBTLE);
@@ -569,6 +560,13 @@ impl StudioApp {
                     }
                     if title == "STREAM" {
                         stream_health(ui, &response, &output.streaming);
+                    }
+                    if title == "FS" {
+                        response
+                            .on_hover_text(self.fullscreen_tooltip(&frame.snapshot))
+                            .context_menu(|ui| {
+                                self.fullscreen_route_controls(ui, &frame.snapshot, 1)
+                            });
                     }
                     if icon(ui, SETTINGS_LABEL, &format!("{title} settings")).clicked() {
                         self.state.open_modal = Some(ActiveModal::OutputSettings(tab));

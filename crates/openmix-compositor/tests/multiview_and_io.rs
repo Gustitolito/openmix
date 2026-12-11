@@ -9,9 +9,64 @@ use openmix_compositor::{
     CompositorContext, CompositorError, MultiviewConfig, MultiviewLayout, ReadbackFormat,
     SurfaceTarget, UiTextureShare, deadline_ns,
 };
-use openmix_core::{AudioMeterFrame, MixId, OverlayState, StereoMeterReading};
+use openmix_core::{AudioMeterFrame, MixId, OutputRoutingSource, OverlayState, StereoMeterReading};
 
 use common::{color, config, engine, near, pixel, render};
+
+#[test]
+fn fullscreen_input_resolves_directly_into_stable_full_canvas_surfaces() {
+    let _gpu = common::gpu_lock();
+    let mut studio = engine();
+    let red = color(&mut studio, 1, [255, 0, 0, 255]);
+    let blue = color(&mut studio, 2, [0, 0, 255, 255]);
+    let mut snapshot = studio.snapshot();
+    let mut ctx = CompositorContext::new_headless(openmix_compositor::CompositorConfig {
+        width: 640,
+        height: 360,
+        ..config()
+    })
+    .unwrap();
+    let surface = |ctx: &CompositorContext, index| {
+        ctx.surface_handles()
+            .iter()
+            .find(|handle| handle.target == SurfaceTarget::Fullscreen(index))
+            .cloned()
+    };
+    let first = SurfaceTarget::Fullscreen(1);
+    let second = SurfaceTarget::Fullscreen(2);
+    snapshot.outputs.fullscreen.source_1 = OutputRoutingSource::Input(red);
+    snapshot.outputs.fullscreen.source_2 = OutputRoutingSource::Input(blue);
+    render(&mut ctx, 1, &snapshot);
+    assert!(surface(&ctx, 1).is_none() && surface(&ctx, 2).is_none());
+
+    snapshot.outputs.fullscreen.active = true;
+    snapshot.outputs.fullscreen.output_2_active = true;
+    render(&mut ctx, 2, &snapshot);
+    let initial = surface(&ctx, 1).unwrap();
+    for (index, target, color) in [(1, first, [255, 0, 0, 255]), (2, second, [0, 0, 255, 255])] {
+        let handle = surface(&ctx, index).unwrap();
+        assert_eq!((handle.width, handle.height), (640, 360));
+        let image = ctx.read_surface_blocking(target).unwrap();
+        assert_eq!(image.len(), 640 * 360 * 4);
+        near(pixel(&image, 640, 320, 180), color, 1);
+    }
+
+    snapshot.outputs.fullscreen.source_1 = OutputRoutingSource::Input(blue);
+    snapshot.outputs.fullscreen.output_2_active = false;
+    render(&mut ctx, 3, &snapshot);
+    assert!(Arc::ptr_eq(&initial.view, &surface(&ctx, 1).unwrap().view));
+    let image = ctx.read_surface_blocking(first).unwrap();
+    near(pixel(&image, 640, 320, 180), [0, 0, 255, 255], 1);
+    assert!(surface(&ctx, 2).is_none() && ctx.read_surface_blocking(second).is_none());
+
+    snapshot.outputs.fullscreen.source_1 = OutputRoutingSource::Program;
+    render(&mut ctx, 4, &snapshot);
+    assert!(surface(&ctx, 1).is_none() && ctx.read_surface_blocking(first).is_none());
+
+    snapshot.outputs.fullscreen.source_1 = OutputRoutingSource::Input(red);
+    render(&mut ctx, 5, &snapshot);
+    assert!(surface(&ctx, 1).unwrap().generation > initial.generation);
+}
 
 #[test]
 fn stable_ui_surfaces_and_pinned_ring_leases_survive_rotation() {

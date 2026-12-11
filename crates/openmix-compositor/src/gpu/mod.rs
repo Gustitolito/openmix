@@ -25,7 +25,7 @@ use crate::format::{
 use crate::multiview::{ATLAS_H, ATLAS_W, HUD_CAPACITY, MultiviewConfig, build_glyph_atlas};
 use crate::plan::{
     CompositorPlan, InputResidency, OutputSlot, PlanConfig, ResidentSource, TargetRef, TexRef,
-    norm_extent,
+    fullscreen_inputs, norm_extent,
 };
 use crate::uniforms::{HudInstanceRecord, NormalizeUniforms, source_mode};
 
@@ -61,6 +61,7 @@ struct ResourcePool {
     bus_preview: [Option<GpuTexture>; 4],
     multiview: GpuTexture,
     rings: [Option<OutputRing>; OutputSlot::COUNT],
+    fullscreen: [Option<GpuTexture>; 2],
     nv12: Option<(GpuTexture, GpuTexture)>,
     transparent: GpuTexture,
     black: GpuTexture,
@@ -107,6 +108,12 @@ impl UniformBuffers {
 }
 
 impl ResourcePool {
+    fn fullscreen(&self, index: u8) -> Option<&GpuTexture> {
+        self.fullscreen
+            .get(usize::from(index.checked_sub(1)?))?
+            .as_ref()
+    }
+
     fn tex(&self, r: TexRef) -> &GpuTexture {
         let entry_tex = |handle: u32, f: fn(&resources::PoolEntry) -> Option<&GpuTexture>| {
             self.inputs
@@ -151,6 +158,7 @@ impl ResourcePool {
             TargetRef::Output(slot) => self.rings[slot.index()]
                 .as_ref()
                 .and_then(OutputRing::write_texture),
+            TargetRef::Fullscreen(index) => self.fullscreen(index),
             TargetRef::Nv12Luma => self.nv12.as_ref().map(|n| &n.0),
             TargetRef::Nv12Chroma => self.nv12.as_ref().map(|n| &n.1),
         }
@@ -468,6 +476,7 @@ impl CompositorContext {
             bus_preview: MixId::ALL.map(|m| bus(enabled(m), "openmix.bus_preview")),
             multiview: GpuTexture::linear(device, "openmix.multiview_canvas", w, h),
             rings,
+            fullscreen: [None, None],
             nv12,
             transparent,
             black,
@@ -570,6 +579,7 @@ impl CompositorContext {
         self.retire_missing_inputs(snapshot);
         outcome.uploaded_inputs = self.upload_staged(deadline, snapshot);
         self.reconcile(snapshot);
+        self.reconcile_fullscreen(snapshot);
 
         // Phases 2-6 are planned allocation-free.
         let stats = self.plan.prepare_tick(snapshot, meters);
@@ -989,6 +999,23 @@ impl CompositorContext {
         }
     }
 
+    fn reconcile_fullscreen(&mut self, snapshot: &StudioSnapshot) {
+        for (index, input) in fullscreen_inputs(&snapshot.outputs.fullscreen) {
+            let surface = &mut self.resources.fullscreen[usize::from(index - 1)];
+            if surface.is_some() != input.is_some() {
+                *surface = input.map(|_| {
+                    GpuTexture::output(
+                        &self.device,
+                        "openmix.fullscreen",
+                        self.config.width,
+                        self.config.height,
+                    )
+                });
+                self.surfaces_dirty = true;
+            }
+        }
+    }
+
     fn rebuild_surfaces(&mut self) {
         let mut handles = Vec::new();
         for mix in MixId::ALL {
@@ -1007,6 +1034,15 @@ impl CompositorContext {
                 ring.generation,
                 &ring.stable,
             ));
+        }
+        for index in [1, 2] {
+            if let Some(texture) = self.resources.fullscreen(index) {
+                handles.push(stable_handle(
+                    SurfaceTarget::Fullscreen(index),
+                    texture.id,
+                    texture,
+                ));
+            }
         }
         for (_, entry) in self.resources.inputs.entries() {
             handles.push(stable_handle(
@@ -1185,6 +1221,7 @@ impl CompositorContext {
                     .as_ref()?
                     .stable
             }
+            SurfaceTarget::Fullscreen(index) => self.resources.fullscreen(index)?,
             SurfaceTarget::InputThumbnail(id) => {
                 let entry = self
                     .resources

@@ -17,8 +17,8 @@ use openmix_api::{
 };
 use openmix_core::{
     AudioMeterFrame, CallConnectionState, CallRuntimeStatus, CoreCommand as C, InputCategory,
-    InputId, InputSourceConfig as Source, InputState, InputTarget, MixId, ProductionSettings,
-    SourceHealth, StudioEngine, StudioEvent, StudioSnapshot,
+    InputId, InputSourceConfig as Source, InputState, InputTarget, MixId, OutputRoutingSource,
+    ProductionSettings, SourceHealth, StudioEngine, StudioEvent, StudioSnapshot,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -825,6 +825,44 @@ async fn api_05_multi_mix() {
     })
     .await;
     assert_eq!(function(&server, "FadeToBlack&Mix=1").await.status(), 500);
+    f.finish(server).await;
+}
+
+#[tokio::test]
+async fn fullscreen_functions_route_both_outputs_and_publish_native_state() {
+    let f = Fixture::new(ApiConfig::default(), 256).await;
+    let server = f.start().await;
+    for (value, mix) in [
+        ("Mix2", MixId::Mix2),
+        ("MIX3", MixId::Mix3),
+        ("mix4", MixId::Mix4),
+    ] {
+        success(&server, &format!("SetOutputFullscreen2&Value={value}")).await;
+        assert_eq!(
+            f.sink.snapshot().outputs.fullscreen.source_2,
+            OutputRoutingSource::Mix(mix)
+        );
+    }
+    success(&server, "SetOutputFullscreen&Value=Mix3").await;
+    success(&server, "Fullscreen2On").await;
+    let state = get(&server, "/api/v1/state").await.json();
+    let fullscreen = &state["outputs"]["fullscreen"];
+    assert_eq!(fullscreen["active"], false);
+    assert_eq!(fullscreen["output_2_active"], true);
+    assert_eq!(
+        f.sink.snapshot().outputs.fullscreen.source_1,
+        OutputRoutingSource::Mix(MixId::Mix3)
+    );
+    let xml = get(&server, "/api").await.body;
+    assert!(xml.contains("<fullscreen>False</fullscreen>"));
+    assert!(!xml.contains("<fullscreen2>"));
+
+    success(&server, "Fullscreen2").await;
+    assert!(!f.sink.snapshot().outputs.fullscreen.output_2_active);
+    success(&server, "Fullscreen2").await;
+    assert!(f.sink.snapshot().outputs.fullscreen.output_2_active);
+    success(&server, "Fullscreen2Off").await;
+    assert!(!f.sink.snapshot().outputs.fullscreen.output_2_active);
     f.finish(server).await;
 }
 

@@ -336,6 +336,7 @@ fn ui_04_focus_guard() {
         (Key::Enter, Modifiers::NONE),
         (Key::M, Modifiers::CTRL),
         (Key::R, Modifiers::CTRL),
+        (Key::F11, Modifiers::NONE),
     ] {
         h.key(key, mods);
     }
@@ -344,6 +345,235 @@ fn ui_04_focus_guard() {
     h.key(Key::Escape, Modifiers::NONE);
     h.key(Key::Space, Modifiers::NONE);
     assert_eq!(h.take(), [CoreCommand::Cut { mix: MixId::Main }]);
+}
+
+fn test_monitors(count: usize) -> Vec<MonitorDescriptor> {
+    (0..count)
+        .map(|index| MonitorDescriptor {
+            index,
+            name: format!("Display {}", index + 1),
+            width_px: 1920,
+            height_px: 1080,
+            scale_factor: 1.0,
+            is_primary: index == 0,
+        })
+        .collect()
+}
+
+#[test]
+fn fullscreen_monitor_resolution_with_zero_to_three_monitors() {
+    let monitors = test_monitors(3);
+    for (count, output_1, output_2) in [
+        (0, None, None),
+        (1, Some(0), Some(0)),
+        (2, Some(1), Some(0)),
+        (3, Some(1), Some(2)),
+    ] {
+        assert_eq!(resolve_monitor_index(None, 1, &monitors[..count]), output_1);
+        assert_eq!(resolve_monitor_index(None, 2, &monitors[..count]), output_2);
+    }
+    assert_eq!(resolve_monitor_index(Some(0), 1, &monitors), Some(0));
+    assert_eq!(resolve_monitor_index(Some(1), 2, &monitors), Some(1));
+    assert_eq!(resolve_monitor_index(Some(5), 1, &monitors), Some(1));
+}
+
+#[test]
+fn fullscreen_footer_and_f11_toggle_output_1() {
+    let mut h = Harness::new(0);
+    h.click_text("FS");
+    assert_eq!(
+        h.take(),
+        [CoreCommand::SetFullscreen {
+            output_index: 1,
+            active: true
+        }]
+    );
+    h.backend.snapshot.lock().unwrap().outputs.fullscreen.active = true;
+    h.idle();
+    h.text_pos("FS ON");
+    h.key(Key::F11, Modifiers::NONE);
+    assert_eq!(
+        h.take(),
+        [CoreCommand::SetFullscreen {
+            output_index: 1,
+            active: false
+        }]
+    );
+
+    let pos = h.text_pos("FS ON");
+    for pressed in [true, false] {
+        h.frame(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+    }
+    h.idle();
+    h.text_pos("Target Monitor");
+    h.text_pos("Source");
+    assert!(h.take().is_empty());
+}
+
+#[test]
+fn fullscreen_settings_dispatch_monitor_source_and_active_for_output_2() {
+    let mut h = Harness::new(1);
+    h.app.set_monitors(test_monitors(2));
+    h.backend
+        .snapshot
+        .lock()
+        .unwrap()
+        .outputs
+        .fullscreen
+        .source_2 = OutputRoutingSource::Multiview;
+    h.app.state.open_modal = Some(ActiveModal::OutputSettings(
+        OutputSettingsTab::ExternalFullscreen,
+    ));
+    h.idle();
+    h.text_pos("Fullscreen Display 1");
+    h.text_pos("Fullscreen Display 2");
+    let last_matching = |h: &Harness, label: &str| {
+        h.texts()
+            .into_iter()
+            .rfind(|(text, _)| text == label)
+            .unwrap()
+            .1
+    };
+    h.click(last_matching(&h, "Auto (Secondary)"));
+    h.idle();
+    h.click_text("Monitor 2 · 1920x1080");
+    assert_eq!(
+        h.take(),
+        [CoreCommand::SetFullscreenMonitor {
+            output_index: 2,
+            monitor_index: Some(1)
+        }]
+    );
+    h.click_text("Multiview");
+    h.idle();
+    h.click_text("#1 Camera 1");
+    assert_eq!(
+        h.take(),
+        [CoreCommand::SetFullscreenSource {
+            output_index: 2,
+            source: OutputRoutingSource::Input(h.id(1))
+        }]
+    );
+    h.click(last_matching(&h, "Activate"));
+    assert_eq!(
+        h.take(),
+        [CoreCommand::SetFullscreen {
+            output_index: 2,
+            active: true
+        }]
+    );
+}
+
+#[test]
+fn fullscreen_viewports_resolve_registered_routes_and_handle_close() {
+    let mut h = Harness::new(1);
+    let input = h.id(1);
+    let routes = [
+        (
+            OutputRoutingSource::Program,
+            SurfaceTarget::Program(MixId::Main),
+        ),
+        (
+            OutputRoutingSource::Preview,
+            SurfaceTarget::Preview(MixId::Main),
+        ),
+        (OutputRoutingSource::Multiview, SurfaceTarget::Multiview),
+        (
+            OutputRoutingSource::Mix(MixId::Mix2),
+            SurfaceTarget::Program(MixId::Mix2),
+        ),
+        (
+            OutputRoutingSource::Mix(MixId::Mix3),
+            SurfaceTarget::Program(MixId::Mix3),
+        ),
+        (
+            OutputRoutingSource::Mix(MixId::Mix4),
+            SurfaceTarget::Program(MixId::Mix4),
+        ),
+        (
+            OutputRoutingSource::Input(input),
+            SurfaceTarget::Fullscreen(1),
+        ),
+        (
+            OutputRoutingSource::Input(input),
+            SurfaceTarget::Fullscreen(2),
+        ),
+        (
+            OutputRoutingSource::Input(input),
+            SurfaceTarget::InputThumbnail(input),
+        ),
+    ];
+    h.app.surfaces.sync_mock(
+        &routes.map(|(_, target)| SurfaceInfo {
+            target,
+            generation: 1,
+            width: 1920,
+            height: 1080,
+        }),
+        &mut h.textures,
+    );
+    h.app.set_monitors(test_monitors(2));
+    h.ctx.set_embed_viewports(false);
+    let first = crate::fullscreen::fullscreen_viewport_id(1);
+    let second = crate::fullscreen::fullscreen_viewport_id(2);
+    for (source, target) in routes.into_iter().take(7) {
+        {
+            let mut snapshot = h.backend.snapshot.lock().unwrap();
+            let fullscreen = &mut snapshot.outputs.fullscreen;
+            fullscreen.active = true;
+            fullscreen.output_2_active = true;
+            fullscreen.source_1 = source;
+            fullscreen.source_2 = OutputRoutingSource::Input(input);
+            fullscreen.monitor_1 = Some(0);
+        }
+        h.output = h
+            .ctx
+            .run_ui(RawInput::default(), |ui| h.app.show_registered(ui));
+        let first_window = &h.output.viewport_output[&first];
+        assert_eq!(first_window.builder.decorations, Some(false));
+        assert_eq!(first_window.builder.fullscreen, Some(true));
+        assert_eq!(first_window.builder.monitor, Some(0));
+        assert_eq!(h.output.viewport_output[&second].builder.monitor, Some(1));
+        assert_eq!(
+            *h.app.fullscreen_viewports[0].surface.read().unwrap(),
+            h.app.surfaces.get(target)
+        );
+        assert_eq!(
+            *h.app.fullscreen_viewports[1].surface.read().unwrap(),
+            h.app.surfaces.get(SurfaceTarget::Fullscreen(2))
+        );
+    }
+    let callback = h.output.viewport_output[&second]
+        .viewport_ui_cb
+        .as_ref()
+        .unwrap();
+    let mut raw = RawInput {
+        viewport_id: second,
+        ..RawInput::default()
+    };
+    raw.viewports.insert(
+        second,
+        egui::ViewportInfo {
+            events: vec![egui::ViewportEvent::Close],
+            ..egui::ViewportInfo::default()
+        },
+    );
+    let _ = h.ctx.run_ui(raw, |ui| callback(ui));
+    assert_eq!(
+        h.take(),
+        [CoreCommand::SetFullscreen {
+            output_index: 2,
+            active: false
+        }]
+    );
 }
 
 #[test]

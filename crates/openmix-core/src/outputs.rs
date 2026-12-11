@@ -166,6 +166,12 @@ pub struct FullscreenState {
     pub source_1: OutputRoutingSource,
     /// Persisted.
     pub source_2: OutputRoutingSource,
+    /// Zero-based OS monitor index, or automatic selection.
+    #[serde(default)]
+    pub monitor_1: Option<usize>,
+    /// Zero-based OS monitor index, or automatic selection.
+    #[serde(default)]
+    pub monitor_2: Option<usize>,
 }
 
 /// Studio-level playlist session.

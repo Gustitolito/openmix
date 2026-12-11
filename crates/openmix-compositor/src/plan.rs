@@ -9,8 +9,8 @@ use std::collections::HashMap;
 
 use bytemuck::Pod;
 use openmix_core::{
-    AspectFitMode, AudioMeterFrame, InputId, InputRecord, InputSourceConfig, MixId,
-    OutputRoutingSource, OverlayChannelState, OverlayState, StudioSnapshot, TestPatternKind,
+    AspectFitMode, AudioMeterFrame, FullscreenState, InputId, InputRecord, InputSourceConfig,
+    MixId, OutputRoutingSource, OverlayChannelState, OverlayState, StudioSnapshot, TestPatternKind,
     TransitionKind,
 };
 
@@ -50,6 +50,20 @@ const TALLY_PREVIEW: u8 = 2;
 
 const TRANSPARENT: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
 const OPAQUE_BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+pub(crate) fn fullscreen_inputs(state: &FullscreenState) -> [(u8, Option<InputId>); 2] {
+    [
+        (1, state.active, state.source_1),
+        (2, state.output_2_active, state.source_2),
+    ]
+    .map(|(index, active, source)| {
+        let input = match (active, source) {
+            (true, OutputRoutingSource::Input(id)) => Some(id),
+            _ => None,
+        };
+        (index, input)
+    })
+}
 
 /// Ring-buffered output surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -148,6 +162,8 @@ pub enum TargetRef {
     BusPreview(MixId),
     Multiview,
     Output(OutputSlot),
+    /// Stable fullscreen texture, which has no ring or readback consumer.
+    Fullscreen(u8),
     Nv12Luma,
     Nv12Chroma,
 }
@@ -503,6 +519,11 @@ impl CompositorPlan {
                     TexRef::BusPreview(mix),
                     0.0,
                 );
+            }
+        }
+        for (index, input) in fullscreen_inputs(&snapshot.outputs.fullscreen) {
+            if let Some(id) = input {
+                self.emit_resolve(TargetRef::Fullscreen(index), self.canvas_tex(Some(id)), 0.0);
             }
         }
         // Phase 6: Multiview + external route.

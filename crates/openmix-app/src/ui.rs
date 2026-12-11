@@ -17,7 +17,7 @@ use openmix_core::{AudioMeterFrame, CoreCommand, InputTarget, StudioEvent, Studi
 use openmix_ui::{
     ActivatorEvent, CaptureDeviceOption, FileDialogRequest, FileDialogResult, RuleTrigger,
     ShortcutEdit, ShortcutHandled, ShortcutRule, TelemetrySnapshot, UiBackend, UiDispatchError,
-    UiKeyEvent, UiNotice, desktop::spawn_file_dialog,
+    UiKeyEvent, UiNotice, desktop::spawn_file_dialog, request_fullscreen_repaint,
 };
 use openmix_video::{
     CallServerConfig, OutputSinkConfig, StreamStats, VideoCommand, VideoTelemetrySnapshot,
@@ -97,7 +97,8 @@ impl AppUiBackend {
 
     pub(crate) fn repaint(&self) {
         if let Some(ctx) = self.context.lock().clone() {
-            ctx.request_repaint();
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+            request_fullscreen_repaint(&ctx, &self.gateway.snapshot().outputs.fullscreen);
         }
     }
 

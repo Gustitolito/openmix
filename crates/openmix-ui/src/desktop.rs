@@ -3,7 +3,8 @@
 use std::sync::{Arc, mpsc};
 
 use crate::{
-    FileDialogKind, FileDialogRequest, FileDialogResult, StudioApp, UiBackend, WgpuTextureRegistry,
+    FileDialogKind, FileDialogRequest, FileDialogResult, MonitorDescriptor, StudioApp, UiBackend,
+    WgpuTextureRegistry, fullscreen::fullscreen_viewport_id,
 };
 
 struct DesktopApp {
@@ -12,7 +13,53 @@ struct DesktopApp {
 }
 
 impl eframe::App for DesktopApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|input| input.viewport().visible() == Some(false)) {
+            let snapshot = self.studio.backend.snapshot();
+            let fullscreen = &snapshot.outputs.fullscreen;
+            let needs_window = ctx.input(|input| {
+                [(1, fullscreen.active), (2, fullscreen.output_2_active)]
+                    .into_iter()
+                    .any(|(index, active)| {
+                        active
+                            && !input
+                                .raw
+                                .viewports
+                                .contains_key(&fullscreen_viewport_id(index))
+                    })
+            });
+            if needs_window {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if let Some(window) = frame.winit_window() {
+            let primary = window.primary_monitor();
+            self.studio.set_monitors(
+                window
+                    .available_monitors()
+                    .enumerate()
+                    .map(|(index, monitor)| {
+                        let size = monitor.size();
+                        #[allow(clippy::cast_possible_truncation)]
+                        let scale_factor = monitor.scale_factor() as f32;
+                        MonitorDescriptor {
+                            index,
+                            name: monitor
+                                .name()
+                                .unwrap_or_else(|| format!("Monitor {}", index + 1)),
+                            width_px: size.width,
+                            height_px: size.height,
+                            scale_factor,
+                            is_primary: primary.as_ref() == Some(&monitor),
+                        }
+                    })
+                    .collect(),
+            );
+        }
         self.studio.show(ui, &mut self.textures);
     }
 }
