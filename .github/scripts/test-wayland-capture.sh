@@ -47,4 +47,3 @@ portal="$(dpkg -L xdg-desktop-portal | awk '/\/xdg-desktop-portal$/ && /\/(libex
 pids+=("$!")
 gdbus wait --session --timeout 20 org.freedesktop.portal.Desktop
 cargo test --locked -p openmix-video --lib live_wayland_portal_delivers_bgra -- --ignored --nocapture
-
