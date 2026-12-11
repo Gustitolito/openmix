@@ -43,7 +43,7 @@ Extend `OutputsConfigPreset` (`crates/openmix-core/src/preset.rs`) with `#[serde
 ### 1.2 API & Shortcut Extensions (`openmix-api`)
 - Support `Fullscreen2`, `Fullscreen2On`, `Fullscreen2Off` in `openmix-api` function catalog & dispatcher (`output_index: 2`).
 - Extend `SetOutputFullscreen` / `SetOutputFullscreen2` `Value` parsing to accept `"Mix2"`, `"Mix3"`, `"Mix4"` (case-insensitive) in addition to `"Output"`, `"Preview"`, `"Multiview"`, `"Input"`.
-- The legacy XML `<fullscreen>` element reports output 1. `GET /api/v1/state` reports both outputs under `outputs.fullscreen`: `active` and `output_2_active`, `source_1` and `source_2`, and `monitor_1` and `monitor_2` (`null` selects a monitor automatically).
+- The legacy XML `<fullscreen>` element reports output 1. `GET /api/v1/state` reports both activation flags (`active` and `output_2_active`), sources (`source_1` and `source_2`), and monitor targets (`monitor_1` and `monitor_2`) under `outputs.fullscreen`. A `null` monitor target selects a monitor automatically.
 
 ---
 
