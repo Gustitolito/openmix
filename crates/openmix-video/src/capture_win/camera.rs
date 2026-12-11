@@ -1,6 +1,7 @@
 use std::{io::Read, process::Stdio, sync::atomic::AtomicBool, time::Duration};
 
 use openmix_core::FrameRate;
+use parking_lot::Mutex;
 use windows::{
     Win32::{
         Foundation::E_POINTER,
@@ -25,6 +26,7 @@ use crate::{
 };
 
 const SYMBOLIC_LINK: GUID = MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK;
+static MODE_PROBE: Mutex<()> = Mutex::new(());
 
 struct MediaFoundation {
     _apartment: Apartment,
@@ -334,6 +336,46 @@ pub(crate) fn enumerate_cameras(backend: &FfmpegCliBackend) -> Vec<CaptureDevice
 }
 
 pub(crate) fn camera_modes(backend: &FfmpegCliBackend, device_id: &str) -> CameraModeList {
+    let (result, modes) = crossbeam_channel::bounded(1);
+    let backend = backend.clone();
+    let id = device_id.to_owned();
+    let worker = std::thread::Builder::new()
+        .name("openmix-camera-mode-probe".into())
+        .spawn(move || {
+            if let Some(_probe) = MODE_PROBE.try_lock() {
+                let _ = result.send(query_camera_modes(&backend, &id));
+            }
+        });
+    if let Ok(worker) = worker {
+        match modes.recv_timeout(Duration::from_secs(3)) {
+            Ok(modes) => {
+                let _ = worker.join();
+                return modes;
+            }
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                let _ = worker.join();
+            }
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                // The driver call owns the probe lock until it returns.
+            }
+        }
+    }
+    default_camera_modes(device_id)
+}
+
+fn default_camera_modes(device_id: &str) -> CameraModeList {
+    let selector = if device_id.starts_with(r"\\?\") {
+        format!("@device_pnp_{device_id}")
+    } else {
+        device_id.into()
+    };
+    CameraModeList {
+        selector,
+        formats: Vec::new(),
+    }
+}
+
+fn query_camera_modes(backend: &FfmpegCliBackend, device_id: &str) -> CameraModeList {
     let devices = media_foundation_devices(false).unwrap_or_default();
     let native = devices.iter().find(|device| {
         device.device_id.eq_ignore_ascii_case(device_id)
@@ -346,10 +388,7 @@ pub(crate) fn camera_modes(backend: &FfmpegCliBackend, device_id: &str) -> Camer
         by_name.next().filter(|_| by_name.next().is_none())
     });
     let Some(native) = native else {
-        return CameraModeList {
-            selector: device_id.into(),
-            formats: Vec::new(),
-        };
+        return default_camera_modes(device_id);
     };
     let directshow = directshow_devices(backend);
     let bridged = directshow
