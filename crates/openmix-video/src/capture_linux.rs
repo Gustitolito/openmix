@@ -349,15 +349,18 @@ pub(crate) fn open_screen_source(
     };
     let target = target.clone();
     let ffmpeg = ffmpeg.clone();
+    let (finished, completion) = crossbeam_channel::bounded(1);
     runtime.spawn(async move {
         if let Err(e) = job.run(target, cursor, ffmpeg).await {
             *job.state.lock() = PortalState::Failed(e.to_string());
         }
+        let _ = finished.send(());
     });
     Ok(Box::new(PortalSource {
         id,
         state,
         cancel,
+        completion: Some(completion),
         fallback: None,
         fps: production.frame_rate,
     }))
@@ -419,7 +422,11 @@ impl ScreenJob {
             *self.state.lock() = PortalState::Fallback(Some(source));
             return Ok(());
         };
-        let session = proxy.create_session().await.map_err(error)?;
+        let session =
+            tokio::time::timeout(std::time::Duration::from_secs(2), proxy.create_session())
+                .await
+                .map_err(error)?
+                .map_err(error)?;
         let adapter = DesktopPortal {
             proxy: &proxy,
             session: &session,
@@ -609,6 +616,7 @@ struct PortalSource {
     fps: FrameRate,
     state: Arc<parking_lot::Mutex<PortalState>>,
     cancel: CancellationToken,
+    completion: Option<crossbeam_channel::Receiver<()>>,
     fallback: Option<Box<dyn VideoSource>>,
 }
 impl VideoSource for PortalSource {
@@ -661,6 +669,10 @@ impl VideoSource for PortalSource {
     }
     fn shutdown(&mut self) {
         self.cancel.cancel();
+        if let Some(done) = self.completion.take() {
+            // The source worker performs shutdown; never wait indefinitely for the desktop service.
+            let _ = done.recv_timeout(std::time::Duration::from_secs(3));
+        }
         if let Some(mut f) = self.fallback.take() {
             f.shutdown();
         }
@@ -689,6 +701,36 @@ mod tests {
             self.0.fetch_add(1, Ordering::Relaxed);
             std::future::ready(Err(error("Screen sharing declined")))
         }
+    }
+
+    struct Waiting;
+    impl ScreenPortalAdapter for Waiting {
+        async fn negotiate(
+            &self,
+            _: &ScreenCaptureTarget,
+            _: bool,
+        ) -> Result<PipeWireStreamSpec, VideoError> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn removing_an_input_cancels_the_pending_picker() {
+        let job = job();
+        let capture = job.capture(&Waiting, &ScreenCaptureTarget::Display(0), false);
+        tokio::pin!(capture);
+        tokio::select! {
+            biased;
+            _ = &mut capture => panic!("The picker should wait for consent"),
+            () = tokio::task::yield_now() => {}
+        }
+        job.cancel.cancel();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), capture)
+                .await
+                .unwrap()
+                .is_ok()
+        );
     }
 
     fn job() -> ScreenJob {
