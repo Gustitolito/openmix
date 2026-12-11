@@ -266,20 +266,15 @@ impl StudioApp {
             ],
         );
         let fullscreen = &snapshot.outputs.fullscreen;
-        for (output_index, mut source, active) in [
-            (1, fullscreen.source_1, fullscreen.active),
-            (2, fullscreen.source_2, fullscreen.output_2_active),
-        ] {
+        for (output_index, active) in [(1, fullscreen.active), (2, fullscreen.output_2_active)] {
             ui.push_id(output_index, |ui| {
                 ui.separator();
-                ui.heading(format!("Fullscreen display {output_index}"));
-                if route_choice(ui, "Source", snapshot, &mut source) {
-                    self.core(CoreCommand::SetFullscreenSource {
-                        output_index,
-                        source,
-                    });
-                }
-                if ui.selectable_label(active, "Fullscreen active").clicked() {
+                ui.heading(format!("Fullscreen Display {output_index}"));
+                self.fullscreen_route_controls(ui, snapshot, output_index);
+                if ui
+                    .button(if active { "Deactivate" } else { "Activate" })
+                    .clicked()
+                {
                     self.core(CoreCommand::SetFullscreen {
                         output_index,
                         active: !active,
@@ -342,7 +337,7 @@ fn encode_fields(ui: &mut Ui, video: &mut VideoEncodeSettings) {
     }
 }
 
-fn route_choice(
+pub(crate) fn route_choice(
     ui: &mut Ui,
     label: &str,
     snapshot: &StudioSnapshot,
@@ -373,7 +368,7 @@ fn route_choice(
     original != *source
 }
 
-fn route_name(snapshot: &StudioSnapshot, source: OutputRoutingSource) -> String {
+pub(crate) fn route_name(snapshot: &StudioSnapshot, source: OutputRoutingSource) -> String {
     match source {
         OutputRoutingSource::Input(id) => super::input_name(snapshot, Some(id)),
         OutputRoutingSource::Mix(mix) => format!("Mix {}", mix.index() + 1),

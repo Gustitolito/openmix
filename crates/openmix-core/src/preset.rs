@@ -147,6 +147,10 @@ pub struct OutputsConfigPreset {
     pub iso_recorder_inputs: Vec<InputId>,
     pub fullscreen_source_1: OutputRoutingSource,
     pub fullscreen_source_2: OutputRoutingSource,
+    #[serde(default)]
+    pub fullscreen_monitor_1: Option<usize>,
+    #[serde(default)]
+    pub fullscreen_monitor_2: Option<usize>,
 }
 
 /// Complete persisted studio production.
@@ -223,6 +227,8 @@ impl StudioPreset {
                 iso_recorder_inputs: outputs.iso_recorder.selected_inputs.clone(),
                 fullscreen_source_1: outputs.fullscreen.source_1,
                 fullscreen_source_2: outputs.fullscreen.source_2,
+                fullscreen_monitor_1: outputs.fullscreen.monitor_1,
+                fullscreen_monitor_2: outputs.fullscreen.monitor_2,
             },
         }
     }
@@ -670,6 +676,8 @@ pub(crate) fn build_state(preset: StudioPreset) -> Result<StudioSnapshot, CoreEr
     outputs.iso_recorder.selected_inputs = config.iso_recorder_inputs;
     outputs.fullscreen.source_1 = config.fullscreen_source_1;
     outputs.fullscreen.source_2 = config.fullscreen_source_2;
+    outputs.fullscreen.monitor_1 = config.fullscreen_monitor_1;
+    outputs.fullscreen.monitor_2 = config.fullscreen_monitor_2;
     state.outputs = outputs;
     Ok(state)
 }

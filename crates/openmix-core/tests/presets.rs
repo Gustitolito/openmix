@@ -19,6 +19,58 @@ use openmix_core::{
 
 const FORMATS: [PresetFormat; 2] = [PresetFormat::Json, PresetFormat::Toml];
 
+#[test]
+fn fullscreen_monitor_settings_round_trip_and_default_in_older_presets() {
+    let mut studio = common::engine();
+    for (output_index, monitor) in [(1, 2), (2, 0)] {
+        apply(
+            &mut studio,
+            CoreCommand::SetFullscreenMonitor {
+                output_index,
+                monitor_index: Some(monitor),
+            },
+        );
+    }
+    let preset = studio.export_preset("Fullscreen", "");
+    for format in FORMATS {
+        let serialized = serialize_preset(&preset, format).unwrap();
+        let round_trip = deserialize_preset(&serialized, format).unwrap();
+        let mut loaded = common::engine();
+        apply(
+            &mut loaded,
+            CoreCommand::LoadPreset {
+                preset: Box::new(round_trip),
+            },
+        );
+        let state = &loaded.state().outputs.fullscreen;
+        assert_eq!((state.monitor_1, state.monitor_2), (Some(2), Some(0)));
+
+        let older = match format {
+            PresetFormat::Json => {
+                let mut value: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+                let outputs = value["outputs_config"].as_object_mut().unwrap();
+                outputs.remove("fullscreen_monitor_1");
+                outputs.remove("fullscreen_monitor_2");
+                value.to_string()
+            }
+            PresetFormat::Toml => serialized
+                .lines()
+                .filter(|line| !line.starts_with("fullscreen_monitor_"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        };
+        let older = deserialize_preset(&older, format).unwrap();
+        apply(
+            &mut loaded,
+            CoreCommand::LoadPreset {
+                preset: Box::new(older),
+            },
+        );
+        let state = &loaded.state().outputs.fullscreen;
+        assert_eq!((state.monitor_1, state.monitor_2), (None, None));
+    }
+}
+
 fn apply_all(engine: &mut StudioEngine, commands: Vec<CoreCommand>) {
     for cmd in commands {
         apply(engine, cmd);

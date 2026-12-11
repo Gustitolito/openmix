@@ -18,6 +18,7 @@ use crate::backend::{
     ToastMessage, ToastSeverity, UiBackend, UiDispatchError, UiKeyEvent, UiNotice,
 };
 use crate::dialogs::{AddInputDraft, ShortcutDraft};
+use crate::fullscreen::{FullscreenViewportState, MonitorDescriptor};
 use crate::palette::{BORDER_SUBTLE, STATUS_WARN, TALLY_PROGRAM, TEXT_PRIMARY, icon, install};
 use crate::{SurfaceCache, TextureRegistry};
 
@@ -56,6 +57,8 @@ pub struct StudioApp {
     pub surfaces: SurfaceCache,
     pub breakpoint: Breakpoint,
     pub monitor_rects: [Rect; 2],
+    pub(crate) monitors: Vec<MonitorDescriptor>,
+    pub(crate) fullscreen_viewports: [Arc<FullscreenViewportState>; 2],
     pub(crate) backend: Arc<dyn UiBackend>,
     pub(crate) added: AddInputDraft,
     pub(crate) call_server: CallServerConfig,
@@ -89,6 +92,8 @@ impl StudioApp {
             surfaces: SurfaceCache::default(),
             breakpoint: Breakpoint::Standard,
             monitor_rects: [Rect::NOTHING; 2],
+            monitors: Vec::new(),
+            fullscreen_viewports: std::array::from_fn(|_| Arc::default()),
             backend,
             added: AddInputDraft::default(),
             call_server,
@@ -137,6 +142,7 @@ impl StudioApp {
             telemetry: self.backend.telemetry(),
         };
         self.poll(&ctx, &frame.snapshot);
+        self.show_fullscreen(&ctx, &frame.snapshot.outputs.fullscreen);
         let keyboard_was_focused = ctx.egui_wants_keyboard_input();
         self.breakpoint = Breakpoint::for_width(ctx.content_rect().width());
 
@@ -721,7 +727,12 @@ impl StudioApp {
                 Key::F4 => Some(TransitionSlotIndex::Slot4),
                 _ => None,
             };
-            if let Some(slot) = slot {
+            if key == Key::F11 {
+                self.core(CoreCommand::SetFullscreen {
+                    output_index: 1,
+                    active: !snapshot.outputs.fullscreen.active,
+                });
+            } else if let Some(slot) = slot {
                 self.trigger_slot(slot, snapshot);
             } else if let Some(input) = digit(key)
                 .and_then(|n| SlotNumber::new(if n == 0 { 10 } else { n }))

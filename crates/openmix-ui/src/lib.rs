@@ -6,6 +6,7 @@ mod app;
 mod backend;
 mod deck;
 mod dialogs;
+mod fullscreen;
 mod inputs;
 mod mixer;
 mod palette;
@@ -16,6 +17,7 @@ pub mod desktop;
 
 pub use app::{Breakpoint, StudioApp};
 pub use backend::*;
+pub use fullscreen::{MonitorDescriptor, request_fullscreen_repaint, resolve_monitor_index};
 pub use palette::*;
 pub use texture::*;
 

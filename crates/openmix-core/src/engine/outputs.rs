@@ -157,6 +157,22 @@ impl StudioEngine {
                     tx.dirty();
                 }
             }
+            CoreCommand::SetFullscreenMonitor {
+                output_index,
+                monitor_index,
+            } => {
+                validate_channel(output_index, &FULLSCREEN_OUTPUT_RANGE)?;
+                let fullscreen = &mut self.state.outputs.fullscreen;
+                let monitor = if output_index == 1 {
+                    &mut fullscreen.monitor_1
+                } else {
+                    &mut fullscreen.monitor_2
+                };
+                if *monitor != monitor_index {
+                    *monitor = monitor_index;
+                    tx.dirty();
+                }
+            }
             CoreCommand::SetPlaylistActive {
                 active,
                 playlist_name,

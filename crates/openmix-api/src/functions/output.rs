@@ -1,7 +1,7 @@
 use super::{ApiDispatcher, Resolve, integer};
 use crate::{ApiError, auth::validate_sandboxed_path};
 use openmix_core::{
-    CoreCommand as C, OutputRoutingSource, PresetFormat, StudioPreset, deserialize_preset,
+    CoreCommand as C, MixId, OutputRoutingSource, PresetFormat, StudioPreset, deserialize_preset,
     serialize_preset,
 };
 use std::{io::Write, path::Path};
@@ -60,17 +60,24 @@ pub(super) fn commands(r: &Resolve<'_>) -> Result<Vec<C>, ApiError> {
             output_index: 1,
             active: super::on_off(name, state.fullscreen.active),
         },
+        "Fullscreen2" | "Fullscreen2On" | "Fullscreen2Off" => C::SetFullscreen {
+            output_index: 2,
+            active: super::on_off(name, state.fullscreen.output_2_active),
+        },
         "SetOutputFullscreen" | "SetOutputFullscreen2" => {
             let output_index = if name.ends_with('2') { 2 } else { 1 };
-            let source = match r.value.to_ascii_lowercase().as_str() {
+            let source = match r.value.trim().to_ascii_lowercase().as_str() {
                 "output" => OutputRoutingSource::Program,
                 "preview" => OutputRoutingSource::Preview,
                 "multiview" => OutputRoutingSource::Multiview,
+                "mix2" => OutputRoutingSource::Mix(MixId::Mix2),
+                "mix3" => OutputRoutingSource::Mix(MixId::Mix3),
+                "mix4" => OutputRoutingSource::Mix(MixId::Mix4),
                 "input" => OutputRoutingSource::Input(r.id()?),
                 _ => {
                     return Err(ApiError::invalid(
                         "Value",
-                        "expected Output, Preview, MultiView or Input",
+                        "expected Output, Preview, Multiview, Mix2, Mix3, Mix4 or Input",
                     ));
                 }
             };

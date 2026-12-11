@@ -337,6 +337,14 @@ fn fullscreen_outputs_route_and_validate() {
             },
             &expected,
         );
+        assert_rejected(
+            &mut engine,
+            CoreCommand::SetFullscreenMonitor {
+                output_index,
+                monitor_index: Some(0),
+            },
+            &expected,
+        );
     }
     apply(
         &mut engine,
@@ -372,6 +380,33 @@ fn fullscreen_outputs_route_and_validate() {
         },
         &CoreError::InputNotFound(id(99)),
     );
+}
+
+#[test]
+fn fullscreen_monitors_update_independently_and_dirty_the_preset() {
+    let mut engine = engine();
+    for (output_index, monitor_index) in [(1, Some(1)), (2, Some(3))] {
+        let command = CoreCommand::SetFullscreenMonitor {
+            output_index,
+            monitor_index,
+        };
+        apply(&mut engine, command.clone());
+        assert!(engine.state().preset_dirty);
+        apply(&mut engine, CoreCommand::MarkPresetSaved);
+        assert_noop(&mut engine, command);
+    }
+    let state = &engine.state().outputs.fullscreen;
+    assert_eq!((state.monitor_1, state.monitor_2), (Some(1), Some(3)));
+    apply(
+        &mut engine,
+        CoreCommand::SetFullscreenMonitor {
+            output_index: 1,
+            monitor_index: None,
+        },
+    );
+    let state = &engine.state().outputs.fullscreen;
+    assert_eq!((state.monitor_1, state.monitor_2), (None, Some(3)));
+    assert!(engine.state().preset_dirty);
 }
 
 #[test]

@@ -132,6 +132,8 @@ pub enum SurfaceTarget {
     Preview(MixId),
     Multiview,
     InputThumbnail(InputId),
+    /// Full-canvas resolved input for fullscreen output 1 or 2.
+    Fullscreen(u8),
 }
 
 /// Stable GPU display handle for zero-copy `egui_wgpu` sampling.

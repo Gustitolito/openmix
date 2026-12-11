@@ -431,6 +431,10 @@ pub enum CoreCommand {
         output_index: u8,
         source: OutputRoutingSource,
     },
+    SetFullscreenMonitor {
+        output_index: u8,
+        monitor_index: Option<usize>,
+    },
     SetPlaylistActive {
         active: bool,
         playlist_name: Option<String>,

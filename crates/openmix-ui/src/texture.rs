@@ -12,6 +12,19 @@ pub struct RegisteredSurface {
     pub texture_id: TextureId,
 }
 
+pub(crate) fn paint_aspect_fitted(ui: &egui::Ui, rect: egui::Rect, surface: RegisteredSurface) {
+    #[allow(clippy::cast_precision_loss)]
+    let aspect = surface.width.max(1) as f32 / surface.height.max(1) as f32;
+    let width = rect.width().min(rect.height() * aspect);
+    let image = egui::Rect::from_center_size(rect.center(), egui::vec2(width, width / aspect));
+    ui.painter().image(
+        surface.texture_id,
+        image,
+        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+        egui::Color32::WHITE,
+    );
+}
+
 pub trait TextureRegistry: std::fmt::Debug {
     fn register(&mut self, handle: &SharedTextureHandle) -> TextureId;
     fn update(&mut self, texture_id: TextureId, handle: &SharedTextureHandle);
