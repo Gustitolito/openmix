@@ -759,6 +759,52 @@ mod tests {
         assert_eq!(adapter.0.load(Ordering::Relaxed), 1);
     }
 
+    #[test]
+    #[ignore = "needs a Wayland compositor, ScreenCast portal, and an operator or CI output picker"]
+    fn live_wayland_portal_delivers_bgra() {
+        assert!(wayland());
+        let job = job();
+        let settings = ProductionSettings {
+            width: 320,
+            height: 180,
+            ..job.production
+        };
+        let mut source = open_screen_source(
+            job.id,
+            &ScreenCaptureTarget::Display(0),
+            false,
+            job.pool,
+            &FfmpegCliBackend::new(crate::FfmpegPaths::default()),
+            &settings,
+        )
+        .unwrap();
+        let start = Instant::now();
+        loop {
+            let tick = ClockTick {
+                tick_index: 0,
+                pts: RationalTimestamp::from_micros(0),
+                dt_us: 16_667,
+                missed_ticks: 0,
+            };
+            if let Some(frame) = source.poll_frame(tick) {
+                assert_eq!(
+                    (frame.width, frame.height, frame.format),
+                    (320, 180, PixelFormat::Bgra8)
+                );
+                assert_eq!(frame.source_id, Some(job.id));
+                break;
+            }
+            let health = source.telemetry().health;
+            assert!(!matches!(health, SourceHealth::Error(_)), "{health:?}");
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(30),
+                "Portal timed out: {health:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        source.shutdown();
+    }
+
     #[tokio::test]
     async fn portal_frames_preserve_bgra_and_use_bounded_pool() {
         let job = job();

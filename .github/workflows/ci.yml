@@ -27,7 +27,7 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Install Linux audio, desktop, Vulkan (Lavapipe), and FFmpeg packages
         if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config mesa-vulkan-drivers libvulkan1 ffmpeg libxkbcommon-dev libwayland-dev libx11-dev libdbus-1-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config mesa-vulkan-drivers libvulkan1 ffmpeg libxkbcommon-dev libwayland-dev libx11-dev libdbus-1-dev sway swaybg xdg-desktop-portal-wlr pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-base
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run clippy (openmix-audio WASAPI backend)
@@ -39,3 +39,7 @@ jobs:
         run: cargo clippy -p openmix-ui --all-targets --features desktop -- -D warnings
       - name: Run tests
         run: cargo test --workspace
+
+      - name: Capture a Wayland output through the desktop portal
+        if: matrix.os == 'ubuntu-latest'
+        run: dbus-run-session -- bash .github/scripts/test-wayland-capture.sh
