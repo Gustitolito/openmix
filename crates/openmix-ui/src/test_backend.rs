@@ -18,6 +18,8 @@ use crate::{
 #[derive(Debug)]
 pub struct MockUiBackend {
     pub snapshot: Mutex<StudioSnapshot>,
+    pub screens: Mutex<Arc<crate::ScreenSources>>,
+    pub devices: Mutex<Vec<crate::CaptureDeviceOption>>,
     pub meters: Mutex<AudioMeterFrame>,
     pub telemetry: Mutex<TelemetrySnapshot>,
     pub commands: Mutex<Vec<CoreCommand>>,
@@ -57,6 +59,8 @@ impl MockUiBackend {
         }
         Self {
             snapshot: Mutex::new(engine.snapshot()),
+            screens: Mutex::default(),
+            devices: Mutex::default(),
             meters: Mutex::new(AudioMeterFrame::default()),
             telemetry: Mutex::new(TelemetrySnapshot::default()),
             commands: Mutex::new(Vec::new()),
@@ -75,6 +79,14 @@ impl MockUiBackend {
 }
 
 impl UiBackend for MockUiBackend {
+    fn screen_sources(&self) -> Arc<crate::ScreenSources> {
+        self.screens.lock().unwrap().clone()
+    }
+
+    fn capture_devices(&self) -> Vec<crate::CaptureDeviceOption> {
+        self.devices.lock().unwrap().clone()
+    }
+
     fn snapshot(&self) -> Arc<StudioSnapshot> {
         Arc::new(self.snapshot.lock().unwrap().clone())
     }

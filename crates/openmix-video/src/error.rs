@@ -1,4 +1,7 @@
-use crate::{CaptureDeviceDescriptor, DiscoveredNetworkSource, HwCapabilities, PixelFormat};
+use crate::{
+    CaptureDeviceDescriptor, DiscoveredNetworkSource, DisplayCaptureDescriptor, HwCapabilities,
+    PixelFormat, WindowCaptureDescriptor,
+};
 use openmix_core::{InputId, StreamProtocol};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -67,6 +70,10 @@ pub enum VideoError {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum VideoEvent {
+    ScreenSourcesEnumerated {
+        displays: Vec<DisplayCaptureDescriptor>,
+        windows: Vec<WindowCaptureDescriptor>,
+    },
     DevicesEnumerated {
         capture_devices: Vec<CaptureDeviceDescriptor>,
         discovered_network: Vec<DiscoveredNetworkSource>,

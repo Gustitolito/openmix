@@ -116,6 +116,14 @@ pub trait UiBackend: Send + Sync + std::fmt::Debug {
     fn free_record_bytes(&self) -> Option<u64> {
         None
     }
+    fn screen_sources(&self) -> std::sync::Arc<ScreenSources> {
+        std::sync::Arc::default()
+    }
+
+    fn capture_device_list(&self) -> std::sync::Arc<Vec<CaptureDeviceOption>> {
+        std::sync::Arc::new(self.capture_devices())
+    }
+
     fn capture_devices(&self) -> Vec<CaptureDeviceOption> {
         Vec::new()
     }
@@ -283,6 +291,13 @@ pub struct CaptureDeviceOption {
     pub id: String,
     pub label: String,
     pub audio: bool,
+    pub formats: Vec<openmix_video::CaptureFormatDescriptor>,
+}
+
+#[derive(Debug, Default)]
+pub struct ScreenSources {
+    pub displays: Vec<openmix_video::DisplayCaptureDescriptor>,
+    pub windows: Vec<openmix_video::WindowCaptureDescriptor>,
 }
 
 /// Application-owned event binding exposed through the UI boundary.

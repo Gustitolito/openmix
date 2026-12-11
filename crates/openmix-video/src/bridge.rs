@@ -255,7 +255,50 @@ impl CompositorOutputFrame {
     }
 }
 
+// The serde adapter interns these fixed backend names rather than borrowing them.
+type ScreenBackendName = &'static str;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayCaptureDescriptor {
+    pub index: u32,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub is_primary: bool,
+    #[serde(deserialize_with = "deserialize_screen_backend")]
+    pub backend: ScreenBackendName,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowCaptureDescriptor {
+    pub title: String,
+    pub handle: u64,
+    pub app_name: String,
+    #[serde(deserialize_with = "deserialize_screen_backend")]
+    pub backend: ScreenBackendName,
+}
+
+fn deserialize_screen_backend<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<&'static str, D::Error> {
+    const BACKENDS: &[&str] = &["dxgi-duplication", "wgc", "x11", "pipewire", "mock"];
+    let backend = String::deserialize(deserializer)?;
+    BACKENDS
+        .iter()
+        .copied()
+        .find(|name| *name == backend)
+        .ok_or_else(|| serde::de::Error::unknown_variant(&backend, BACKENDS))
+}
+
 pub trait ScreenCaptureBackend: Send + Sync + std::fmt::Debug {
+    fn enumerate_displays(&self) -> Result<Vec<DisplayCaptureDescriptor>, VideoError> {
+        Ok(Vec::new())
+    }
+
+    fn enumerate_windows(&self) -> Result<Vec<WindowCaptureDescriptor>, VideoError> {
+        Ok(Vec::new())
+    }
+
     fn open_screen_source(
         &self,
         input_id: InputId,

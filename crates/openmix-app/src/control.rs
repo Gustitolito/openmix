@@ -221,9 +221,14 @@ impl Actor {
                         id: device.device_id,
                         label: device.display_name,
                         audio: false,
+                        formats: device.formats,
                     })
                     .collect();
                 self.ui.devices.store(Arc::new(devices));
+            } else if let VideoEvent::ScreenSourcesEnumerated { displays, windows } = event {
+                self.ui
+                    .screens
+                    .store(Arc::new(openmix_ui::ScreenSources { displays, windows }));
             } else {
                 tracing::debug!(?event, "Video engine event");
             }

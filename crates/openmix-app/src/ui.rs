@@ -41,6 +41,7 @@ pub struct AppUiBackend {
     pub(crate) video: Arc<VideoBridge>,
     pub(crate) outputs: ArcSwap<OutputSinkConfig>,
     pub(crate) stats: ArcSwap<VideoTelemetrySnapshot>,
+    pub(crate) screens: ArcSwap<openmix_ui::ScreenSources>,
     pub(crate) devices: ArcSwap<Vec<CaptureDeviceOption>>,
     shortcuts: ShortcutEngine,
     shortcut_ids: Mutex<Vec<Uuid>>,
@@ -82,6 +83,7 @@ impl AppUiBackend {
             initial_call_server: config.call_server.clone(),
             outputs: ArcSwap::from_pointee(config.outputs.clone()),
             stats: ArcSwap::default(),
+            screens: ArcSwap::default(),
             devices: ArcSwap::default(),
             notices: Mutex::new(notices),
             shortcut_ids: Mutex::default(),
@@ -227,6 +229,14 @@ impl UiBackend for AppUiBackend {
             .get(usize::from(channel.checked_sub(1)?))
             .cloned()
     }
+    fn screen_sources(&self) -> Arc<openmix_ui::ScreenSources> {
+        self.screens.load_full()
+    }
+
+    fn capture_device_list(&self) -> Arc<Vec<CaptureDeviceOption>> {
+        self.devices.load_full()
+    }
+
     fn capture_devices(&self) -> Vec<CaptureDeviceOption> {
         (**self.devices.load()).clone()
     }

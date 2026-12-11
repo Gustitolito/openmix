@@ -210,7 +210,10 @@ impl StudioApp {
                     {
                         self.added.group = group;
                         self.added.change_mode(group.modes()[0]);
-                        refresh = matches!(group, SourceGroup::Audio | SourceGroup::Capture);
+                        refresh = matches!(
+                            group,
+                            SourceGroup::Audio | SourceGroup::Capture | SourceGroup::Screen
+                        );
                     }
                 }
             });
@@ -232,9 +235,9 @@ impl StudioApp {
                     self.added.mode,
                     SourceMode::Capture | SourceMode::AudioDevice
                 ) {
-                    self.backend.capture_devices()
+                    Some(self.backend.capture_device_list())
                 } else {
-                    Vec::new()
+                    None
                 };
                 let (browse, enumerate) =
                     if let InputSourceConfig::Call(call) = &mut self.added.source {
@@ -243,7 +246,13 @@ impl StudioApp {
                         return_fields(ui, call);
                         (None, false)
                     } else {
-                        source_form(ui, &mut self.added, snapshot, &devices)
+                        source_form(
+                            ui,
+                            &mut self.added,
+                            snapshot,
+                            devices.as_deref().map_or(&[], Vec::as_slice),
+                            &self.backend.screen_sources(),
+                        )
                     };
                 picker = browse;
                 refresh |= enumerate;
@@ -418,6 +427,7 @@ fn source_form(
     draft: &mut AddInputDraft,
     snapshot: &StudioSnapshot,
     devices: &[CaptureDeviceOption],
+    screens: &crate::ScreenSources,
 ) -> (Option<FileDialogKind>, bool) {
     let mut browse = None;
     let mut refresh = false;
@@ -484,7 +494,53 @@ fn source_form(
             fps,
             pixel_format,
         } => {
+            let previous_device = device_id.clone();
             refresh = device_field(ui, devices, device_id, false);
+            if *device_id != previous_device {
+                (*width, *height, *fps, *pixel_format) = (None, None, None, None);
+            }
+            if let Some(device) = devices
+                .iter()
+                .find(|d| d.id == *device_id && !d.formats.is_empty())
+            {
+                let selected = device.formats.iter().position(|f| {
+                    *width == Some(f.width)
+                        && *height == Some(f.height)
+                        && *fps == Some(f.fps)
+                        && pixel_format.as_ref() == Some(&f.wire_encoding)
+                });
+                let label = |f: &openmix_video::CaptureFormatDescriptor| {
+                    format!(
+                        "{} × {} @ {}/{} fps ({})",
+                        f.width, f.height, f.fps.num, f.fps.den, f.wire_encoding
+                    )
+                };
+                let auto =
+                    width.is_none() && height.is_none() && fps.is_none() && pixel_format.is_none();
+                egui::ComboBox::from_label("Format")
+                    .selected_text(selected.map_or_else(
+                        || if auto { "Auto" } else { "Custom" }.into(),
+                        |i| label(&device.formats[i]),
+                    ))
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(auto, "Auto").clicked() {
+                            (*width, *height, *fps, *pixel_format) = (None, None, None, None);
+                        }
+                        for (i, mode) in device.formats.iter().enumerate() {
+                            if ui
+                                .selectable_label(selected == Some(i), label(mode))
+                                .clicked()
+                            {
+                                (*width, *height, *fps, *pixel_format) = (
+                                    Some(mode.width),
+                                    Some(mode.height),
+                                    Some(mode.fps),
+                                    Some(mode.wire_encoding.clone()),
+                                );
+                            }
+                        }
+                    });
+            }
             optional_number(ui, "Width", width, 1..=7680);
             optional_number(ui, "Height", height, 1..=4320);
             let mut custom = fps.is_some();
@@ -516,12 +572,62 @@ fn source_form(
             }
             match target {
                 ScreenCaptureTarget::Display(index) => {
+                    if !screens.displays.is_empty() {
+                        egui::ComboBox::from_label("Display source")
+                            .selected_text(
+                                screens
+                                    .displays
+                                    .iter()
+                                    .find(|d| d.index == *index)
+                                    .map_or("Select display", |d| d.name.as_str()),
+                            )
+                            .show_ui(ui, |ui| {
+                                for d in &screens.displays {
+                                    ui.selectable_value(
+                                        index,
+                                        d.index,
+                                        format!(
+                                            "{} · {}×{}{}",
+                                            d.name,
+                                            d.width,
+                                            d.height,
+                                            if d.is_primary { " (Primary)" } else { "" }
+                                        ),
+                                    );
+                                }
+                            });
+                    }
                     ui.add(egui::DragValue::new(index).prefix("Display "));
                 }
-                ScreenCaptureTarget::Window { title_hint, .. } => {
-                    text(ui, "Window title", title_hint);
+                ScreenCaptureTarget::Window {
+                    title_hint,
+                    handle_hint,
+                } => {
+                    if !screens.windows.is_empty() {
+                        egui::ComboBox::from_label("Window source")
+                            .selected_text(if title_hint.is_empty() {
+                                "Select window"
+                            } else {
+                                title_hint.as_str()
+                            })
+                            .show_ui(ui, |ui| {
+                                for w in &screens.windows {
+                                    if ui
+                                        .selectable_label(*handle_hint == Some(w.handle), &w.title)
+                                        .clicked()
+                                    {
+                                        title_hint.clone_from(&w.title);
+                                        *handle_hint = Some(w.handle);
+                                    }
+                                }
+                            });
+                    }
+                    if text(ui, "Window title", title_hint) {
+                        *handle_hint = None;
+                    }
                 }
             }
+            refresh = ui.button("Refresh sources").clicked();
             ui.checkbox(capture_cursor, "Capture cursor");
         }
         InputSourceConfig::NetworkStream {

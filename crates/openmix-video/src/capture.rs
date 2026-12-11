@@ -5,13 +5,15 @@ use std::{
 };
 
 use openmix_core::{
-    InputId, InputSourceConfig, InputState, ProductionSettings, ScreenCaptureTarget, SourceHealth,
+    FrameRate, InputId, InputSourceConfig, InputState, ProductionSettings, ScreenCaptureTarget,
+    SourceHealth,
 };
 
 use crate::{
-    AudioIngestStream, CaptureDeviceBackend, CaptureDeviceDescriptor, ClockTick, FfmpegCliBackend,
-    FrameBufferPool, MediaFileSource, ScreenCaptureBackend, SourceCapabilities, SourceControl,
-    SourceTelemetry, VideoError, VideoFrame, VideoSource,
+    AudioIngestStream, CaptureDeviceBackend, CaptureDeviceDescriptor, CaptureFormatDescriptor,
+    ClockTick, DisplayCaptureDescriptor, FfmpegCliBackend, FrameBufferPool, MediaFileSource,
+    ScreenCaptureBackend, SourceCapabilities, SourceControl, SourceTelemetry, VideoError,
+    VideoFrame, VideoSource, WindowCaptureDescriptor,
 };
 
 #[derive(Debug, Clone)]
@@ -52,42 +54,58 @@ impl CaptureDeviceBackend for PlatformCaptureBackend {
                 op: "camera configuration",
             });
         };
+        if let Some(fps) = fps {
+            crate::clock::validate_rate(*fps)?;
+        }
+        let camera = platform_camera(&self.ffmpeg, device_id);
+        let mode = select_camera_format(
+            &camera.formats,
+            *width,
+            *height,
+            *fps,
+            pixel_format.as_deref(),
+        );
+        let requested_size = width.is_some() || height.is_some();
         let mut production = self.production.clone();
-        production.width = width.unwrap_or(production.width);
-        production.height = height.unwrap_or(production.height);
-        production.frame_rate = fps.unwrap_or(production.frame_rate);
+        production.width = mode.map(|f| f.width).or(*width).unwrap_or(production.width);
+        production.height = mode
+            .map(|f| f.height)
+            .or(*height)
+            .unwrap_or(production.height);
+        production.frame_rate = mode
+            .map(|f| f.fps)
+            .or(*fps)
+            .unwrap_or(production.frame_rate);
         crate::clock::validate_rate(production.frame_rate)?;
         let rate = production.frame_rate;
         let mut options = args(&["-f", if cfg!(windows) { "dshow" } else { "v4l2" }]);
-        if width.is_some() || height.is_some() {
+        if mode.is_some() || requested_size {
             options.extend(args(&[
                 "-video_size",
                 &format!("{}x{}", production.width, production.height),
             ]));
         }
-        if fps.is_some() {
+        if mode.is_some() || fps.is_some() {
             options.extend(args(&["-framerate", &format!("{}/{}", rate.num, rate.den)]));
         }
-        if let Some(pixel_format) = pixel_format {
-            let value = match pixel_format.to_ascii_lowercase().as_str() {
-                "yuy2" | "yuyv" => "yuyv422".into(),
-                "uyvy" => "uyvy422".into(),
-                "mjpg" => "mjpeg".into(),
-                value => value.to_owned(),
+        if let Some(pixel_format) = mode
+            .map(|f| f.wire_encoding.as_str())
+            .or(pixel_format.as_deref())
+        {
+            let value = ffmpeg_camera_encoding(pixel_format);
+            let option = if cfg!(windows) && matches!(value.as_str(), "mjpeg" | "h264") {
+                "-vcodec"
+            } else if cfg!(windows) {
+                "-pixel_format"
+            } else {
+                "-input_format"
             };
-            options.extend(args(&[
-                if cfg!(windows) {
-                    "-pixel_format"
-                } else {
-                    "-input_format"
-                },
-                &value,
-            ]));
+            options.extend(args(&[option, &value]));
         }
         let destination = if cfg!(windows) {
-            format!("video={device_id}")
+            format!("video={}", camera.selector)
         } else {
-            device_id.clone()
+            camera.selector
         };
         if !cfg!(any(windows, target_os = "linux")) {
             return Err(capture_error(device_id, "camera adapter unavailable"));
@@ -104,6 +122,25 @@ impl CaptureDeviceBackend for PlatformCaptureBackend {
 }
 
 impl ScreenCaptureBackend for PlatformCaptureBackend {
+    fn enumerate_displays(&self) -> Result<Vec<DisplayCaptureDescriptor>, VideoError> {
+        #[cfg(windows)]
+        return crate::capture_win::enumerate_displays();
+        #[cfg(target_os = "linux")]
+        return crate::capture_linux::enumerate_displays();
+        #[cfg(not(any(windows, target_os = "linux")))]
+        Ok(Vec::new())
+    }
+
+    fn enumerate_windows(&self) -> Result<Vec<WindowCaptureDescriptor>, VideoError> {
+        #[cfg(windows)]
+        return crate::capture_win::enumerate_windows();
+        #[cfg(target_os = "linux")]
+        return crate::capture_linux::enumerate_windows();
+        #[cfg(not(any(windows, target_os = "linux")))]
+        Ok(Vec::new())
+    }
+
+    #[cfg(windows)]
     fn open_screen_source(
         &self,
         id: InputId,
@@ -111,38 +148,22 @@ impl ScreenCaptureBackend for PlatformCaptureBackend {
         capture_cursor: bool,
         pool: Arc<FrameBufferPool>,
     ) -> Result<Box<dyn VideoSource>, VideoError> {
+        if let Ok(source) = crate::capture_win::open_screen_source(
+            id,
+            target,
+            capture_cursor,
+            pool.clone(),
+            self.production.frame_rate,
+        ) {
+            return Ok(source);
+        }
         let cursor = if capture_cursor { "1" } else { "0" };
         let rate = self.production.frame_rate;
         let fps = format!("{}/{}", rate.num, rate.den);
-        let (destination, options) = if cfg!(windows) {
-            let has_ddagrab =
-                matches!(target, ScreenCaptureTarget::Display(_)) && self.ffmpeg.supports_ddagrab();
-            windows_screen_input(target, &fps, cursor, has_ddagrab)?
-        } else if cfg!(target_os = "linux") {
-            let display = std::env::var("DISPLAY")
-                .map_err(|_| capture_error("display", "X11 display unavailable"))?;
-            let mut options = args(&["-f", "x11grab", "-draw_mouse", cursor, "-framerate", &fps]);
-            let destination = match target {
-                ScreenCaptureTarget::Display(index) => format!(
-                    "{}.{}",
-                    display.split('.').next().unwrap_or(&display),
-                    index
-                ),
-                ScreenCaptureTarget::Window {
-                    handle_hint: Some(handle),
-                    ..
-                } => {
-                    options.extend(args(&["-window_id", &handle.to_string()]));
-                    display
-                }
-                ScreenCaptureTarget::Window { .. } => {
-                    return Err(capture_error("window", "X11 window ID required"));
-                }
-            };
-            (destination, options)
-        } else {
-            return Err(capture_error("display", "screen adapter unavailable"));
-        };
+        let target = crate::capture_win::resolve_window_target(target);
+        let has_ddagrab =
+            matches!(target, ScreenCaptureTarget::Display(_)) && self.ffmpeg.supports_ddagrab();
+        let (destination, options) = windows_screen_input(&target, &fps, cursor, has_ddagrab)?;
         Ok(Box::new(MediaFileSource::capture_input(
             id,
             destination,
@@ -152,8 +173,38 @@ impl ScreenCaptureBackend for PlatformCaptureBackend {
             pool,
         )))
     }
+
+    #[cfg(target_os = "linux")]
+    fn open_screen_source(
+        &self,
+        id: InputId,
+        target: &ScreenCaptureTarget,
+        capture_cursor: bool,
+        pool: Arc<FrameBufferPool>,
+    ) -> Result<Box<dyn VideoSource>, VideoError> {
+        crate::capture_linux::open_screen_source(
+            id,
+            target,
+            capture_cursor,
+            pool,
+            &self.ffmpeg,
+            &self.production,
+        )
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    fn open_screen_source(
+        &self,
+        _id: InputId,
+        _target: &ScreenCaptureTarget,
+        _capture_cursor: bool,
+        _pool: Arc<FrameBufferPool>,
+    ) -> Result<Box<dyn VideoSource>, VideoError> {
+        Err(capture_error("display", "screen adapter unavailable"))
+    }
 }
 
+#[cfg(any(windows, test))]
 fn windows_screen_input(
     target: &ScreenCaptureTarget,
     fps: &str,
@@ -190,11 +241,11 @@ fn windows_screen_input(
     ))
 }
 
-fn args(values: &[&str]) -> Vec<OsString> {
+pub(crate) fn args(values: &[&str]) -> Vec<OsString> {
     values.iter().map(OsString::from).collect()
 }
 
-fn capture_error(device: &str, detail: &str) -> VideoError {
+pub(crate) fn capture_error(device: &str, detail: &str) -> VideoError {
     VideoError::DeviceOpenFailed {
         device_id: crate::redact_media_url(device),
         detail: detail.into(),
@@ -203,79 +254,96 @@ fn capture_error(device: &str, detail: &str) -> VideoError {
 
 #[cfg(target_os = "linux")]
 fn platform_devices(_: &FfmpegCliBackend) -> Vec<CaptureDeviceDescriptor> {
-    let mut devices = std::fs::read_dir("/dev")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let name = name.to_str()?;
-            name.strip_prefix("video")?.parse::<u32>().ok()?;
-            let sysfs = std::path::Path::new("/sys/class/video4linux")
-                .join(name)
-                .join("name");
-            let display_name =
-                std::fs::read_to_string(sysfs).map_or_else(|_| name.into(), |s| s.trim().into());
-            Some(CaptureDeviceDescriptor {
-                device_id: entry.path().display().to_string(),
-                display_name,
-                backend: "v4l2",
-                formats: Vec::new(),
-            })
-        })
-        .collect::<Vec<_>>();
-    devices.sort_by(|a, b| a.device_id.cmp(&b.device_id));
-    devices
+    crate::capture_linux::enumerate_devices()
 }
 
 #[cfg(windows)]
 fn platform_devices(backend: &FfmpegCliBackend) -> Vec<CaptureDeviceDescriptor> {
-    use std::{io::Read, process::Stdio, sync::atomic::AtomicBool};
-    let mut cmd = backend.ffmpeg();
-    cmd.args([
-        "-hide_banner",
-        "-list_devices",
-        "true",
-        "-f",
-        "dshow",
-        "-i",
-        "dummy",
-    ])
-    .stderr(Stdio::piped());
-    let Ok(mut child) = cmd.spawn() else {
-        return Vec::new();
-    };
-    let stderr = child.stderr.take().expect("piped dshow");
-    let reader = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stderr.take(512 * 1024).read_to_string(&mut text);
-        text
-    });
-    let _ = crate::ffmpeg::wait_child(
-        &mut child,
-        Duration::from_millis(2000),
-        &AtomicBool::new(false),
-    );
-    reader
-        .join()
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| {
-            let (_, quoted) = line.split_once('"')?;
-            let (name, kind) = quoted.split_once('"')?;
-            kind.contains("(video)").then(|| CaptureDeviceDescriptor {
-                device_id: name.into(),
-                display_name: name.into(),
-                backend: "directshow-bridge",
-                formats: Vec::new(),
-            })
-        })
-        .collect()
+    crate::capture_win::enumerate_cameras(backend)
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
 fn platform_devices(_: &FfmpegCliBackend) -> Vec<CaptureDeviceDescriptor> {
     Vec::new()
+}
+
+pub(crate) struct CameraModeList {
+    pub selector: String,
+    pub formats: Vec<CaptureFormatDescriptor>,
+}
+
+#[cfg(windows)]
+fn platform_camera(backend: &FfmpegCliBackend, device_id: &str) -> CameraModeList {
+    crate::capture_win::camera_modes(backend, device_id)
+}
+
+#[cfg(target_os = "linux")]
+fn platform_camera(_: &FfmpegCliBackend, device_id: &str) -> CameraModeList {
+    CameraModeList {
+        selector: device_id.into(),
+        formats: crate::capture_linux::camera_formats(device_id).unwrap_or_default(),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn platform_camera(_: &FfmpegCliBackend, device_id: &str) -> CameraModeList {
+    CameraModeList {
+        selector: device_id.into(),
+        formats: Vec::new(),
+    }
+}
+
+fn ffmpeg_camera_encoding(encoding: &str) -> String {
+    match encoding.to_ascii_lowercase().as_str() {
+        "yuy2" | "yuyv" => "yuyv422".into(),
+        "uyvy" => "uyvy422".into(),
+        "mjpg" | "jpeg" => "mjpeg".into(),
+        "bgr3" => "bgr24".into(),
+        "rgb3" => "rgb24".into(),
+        "rgb32" => "bgra".into(),
+        value => value.to_owned(),
+    }
+}
+
+fn select_camera_format<'a>(
+    formats: &'a [CaptureFormatDescriptor],
+    width: Option<u32>,
+    height: Option<u32>,
+    fps: Option<FrameRate>,
+    encoding: Option<&str>,
+) -> Option<&'a CaptureFormatDescriptor> {
+    let milli_hz = |rate: FrameRate| u64::from(rate.num) * 1_000 / u64::from(rate.den.max(1));
+    let desired_encoding = encoding.map(ffmpeg_camera_encoding);
+    let desired_rate = fps.map_or(30_000, milli_hz);
+    let encoding_rank = |candidate: &str| match candidate {
+        "nv12" => 0,
+        "yuyv422" => 1,
+        "mjpeg" => 2,
+        _ => 3,
+    };
+    formats
+        .iter()
+        .filter(|mode| mode.width > 0 && mode.height > 0 && mode.fps.num > 0 && mode.fps.den > 0)
+        .min_by_key(|mode| {
+            let rate = milli_hz(mode.fps);
+            let encoding = ffmpeg_camera_encoding(&mode.wire_encoding);
+            let explicit_size_distance = u64::from(width.map_or(0, |w| mode.width.abs_diff(w)))
+                + u64::from(height.map_or(0, |h| mode.height.abs_diff(h)));
+            let typical_size_distance = u64::from(width.map_or(mode.width.abs_diff(1920), |_| 0))
+                + u64::from(height.map_or(mode.height.abs_diff(1080), |_| 0));
+            (
+                explicit_size_distance,
+                fps.is_some() && rate != desired_rate,
+                desired_encoding
+                    .as_ref()
+                    .is_some_and(|desired| *desired != encoding),
+                fps.map_or(0, |_| desired_rate.abs_diff(rate)),
+                fps.is_none() && rate < 29_970,
+                typical_size_distance,
+                encoding_rank(&encoding),
+                desired_rate.abs_diff(rate),
+            )
+        })
 }
 
 pub(crate) type LiveOpen = Box<dyn FnMut() -> Result<Box<dyn VideoSource>, VideoError> + Send>;
@@ -357,17 +425,19 @@ impl VideoSource for ResilientCapture {
         if let Some(inner) = &mut self.inner {
             let frame = inner.poll_frame(tick);
             self.telemetry = inner.telemetry();
-            let reconnect = matches!(
+            let failed = matches!(
                 self.telemetry.health,
                 SourceHealth::Disconnected | SourceHealth::Error(_)
-            ) || (frame.is_none()
-                && now.duration_since(self.new_frame_at) > Duration::from_millis(1_500));
-            if reconnect {
+            );
+            let stalled = frame.is_none()
+                && self.telemetry.health != SourceHealth::Connecting
+                && now.duration_since(self.new_frame_at) > Duration::from_millis(1_500);
+            if (failed || stalled) && inner.reconnect_on_failure() {
                 inner.shutdown();
                 self.inner = None;
                 self.telemetry.health = SourceHealth::Disconnected;
                 self.retry = now + Duration::from_secs(2);
-            } else if let Some(frame) = frame {
+            } else if !failed && let Some(frame) = frame {
                 self.telemetry.health = SourceHealth::Ready;
                 self.new_frame_at = now;
                 self.last = Some(frame);
@@ -390,6 +460,213 @@ impl VideoSource for ResilientCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{AlphaMode, ClockMode, Colorimetry, FrameInfo, MasterClock, PixelFormat, Rational};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const RATE: FrameRate = FrameRate { num: 60, den: 1 };
+
+    #[test]
+    fn camera_modes_match_explicit_requests_then_choose_the_nearest() {
+        let mode = |width, height, num, encoding: &str| CaptureFormatDescriptor {
+            width,
+            height,
+            fps: FrameRate { num, den: 1 },
+            wire_encoding: encoding.into(),
+        };
+        let formats = [
+            mode(3840, 2160, 15, "NV12"),
+            mode(1920, 1080, 30, "NV12"),
+            mode(1280, 720, 60, "MJPG"),
+            mode(1280, 720, 60, "YUY2"),
+        ];
+        assert_eq!(
+            select_camera_format(&formats, Some(1280), Some(720), Some(RATE), Some("mjpeg")),
+            Some(&formats[2])
+        );
+        assert_eq!(
+            select_camera_format(&formats, Some(1280), None, Some(RATE), None),
+            Some(&formats[3])
+        );
+        assert_eq!(
+            select_camera_format(&formats, Some(1900), Some(1080), Some(RATE), Some("NV12")),
+            Some(&formats[1])
+        );
+        assert_eq!(
+            select_camera_format(&formats, None, None, None, None),
+            Some(&formats[1])
+        );
+        assert_eq!(select_camera_format(&[], None, None, None, None), None);
+    }
+
+    #[derive(Debug, Clone, Default)]
+    struct MockScreen {
+        disconnected: Arc<AtomicBool>,
+    }
+
+    impl ScreenCaptureBackend for MockScreen {
+        fn enumerate_displays(&self) -> Result<Vec<DisplayCaptureDescriptor>, VideoError> {
+            Ok(vec![DisplayCaptureDescriptor {
+                index: 0,
+                name: "Studio display".into(),
+                width: 8,
+                height: 4,
+                is_primary: true,
+                backend: "mock",
+            }])
+        }
+
+        fn enumerate_windows(&self) -> Result<Vec<WindowCaptureDescriptor>, VideoError> {
+            Ok(vec![WindowCaptureDescriptor {
+                title: "Studio window".into(),
+                handle: 42,
+                app_name: "Studio".into(),
+                backend: "mock",
+            }])
+        }
+
+        fn open_screen_source(
+            &self,
+            id: InputId,
+            target: &ScreenCaptureTarget,
+            _cursor: bool,
+            pool: Arc<FrameBufferPool>,
+        ) -> Result<Box<dyn VideoSource>, VideoError> {
+            if self.disconnected.load(Ordering::Relaxed)
+                || !matches!(
+                    target,
+                    ScreenCaptureTarget::Display(0)
+                        | ScreenCaptureTarget::Window {
+                            handle_hint: Some(42),
+                            ..
+                        }
+                )
+            {
+                return Err(capture_error("mock", "Target unavailable"));
+            }
+            Ok(Box::new(MockScreenSource {
+                id,
+                pool,
+                disconnected: self.disconnected.clone(),
+            }))
+        }
+    }
+
+    #[derive(Debug)]
+    struct MockScreenSource {
+        id: InputId,
+        pool: Arc<FrameBufferPool>,
+        disconnected: Arc<AtomicBool>,
+    }
+
+    impl VideoSource for MockScreenSource {
+        fn id(&self) -> InputId {
+            self.id
+        }
+
+        fn capabilities(&self) -> SourceCapabilities {
+            SourceCapabilities::still(false, true)
+        }
+
+        fn control(&mut self, _: SourceControl) -> Result<(), VideoError> {
+            Err(self.unsupported("transport"))
+        }
+
+        fn poll_frame(&mut self, tick: ClockTick) -> Option<Arc<VideoFrame>> {
+            if self.disconnected.load(Ordering::Relaxed) {
+                return None;
+            }
+            self.pool
+                .render_frame(
+                    FrameInfo {
+                        source_id: Some(self.id),
+                        sequence: tick.tick_index,
+                        pts: tick.pts,
+                        duration: Rational::frame_period(RATE),
+                        width: 8,
+                        height: 4,
+                        format: PixelFormat::Bgra8,
+                        colorimetry: Colorimetry::SRGB_FULL,
+                        alpha: AlphaMode::Opaque,
+                    },
+                    |planes| {
+                        planes.plane_bytes_mut(0).unwrap().fill(45);
+                        Ok(())
+                    },
+                )
+                .ok()
+        }
+
+        fn telemetry(&self) -> SourceTelemetry {
+            SourceTelemetry {
+                health: if self.disconnected.load(Ordering::Relaxed) {
+                    SourceHealth::Disconnected
+                } else {
+                    SourceHealth::Ready
+                },
+                ..SourceTelemetry::default()
+            }
+        }
+
+        fn shutdown(&mut self) {}
+    }
+
+    #[test]
+    fn mock_screen_reconnects_and_recycles_bgra_at_production_cadence() {
+        let backend = MockScreen::default();
+        let display = backend.enumerate_displays().unwrap().pop().unwrap();
+        let window = backend.enumerate_windows().unwrap().pop().unwrap();
+        let serialized_display = serde_json::to_string(&display).unwrap();
+        let deserialized_display: DisplayCaptureDescriptor =
+            serde_json::from_str(&serialized_display).unwrap();
+        assert_eq!(display, deserialized_display);
+        for target in [
+            ScreenCaptureTarget::Display(display.index),
+            ScreenCaptureTarget::Window {
+                title_hint: window.title,
+                handle_hint: Some(window.handle),
+            },
+        ] {
+            let pool = Arc::new(FrameBufferPool::default());
+            let mock = backend.clone();
+            let buffers = pool.clone();
+            let id = InputId::new();
+            let mut source = ResilientCapture::new(id, move || {
+                mock.open_screen_source(id, &target, true, buffers.clone())
+            });
+            let mut clock = MasterClock::new(RATE, ClockMode::ManualStep);
+            for _ in 0..4 {
+                source.poll_frame(clock.advance_tick()).unwrap();
+            }
+            let allocated = pool.allocated_bytes();
+            let first_idx = clock.current_tick() + 1;
+            for index in first_idx..first_idx + 120 {
+                let frame = source.poll_frame(clock.advance_tick()).unwrap();
+                assert_eq!(frame.sequence, index);
+                assert_eq!(frame.format, PixelFormat::Bgra8);
+                assert_eq!(
+                    frame
+                        .cpu_planes()
+                        .unwrap()
+                        .plane_layout(0)
+                        .unwrap()
+                        .stride_bytes,
+                    256
+                );
+            }
+            assert_eq!(pool.allocated_bytes(), allocated);
+            backend.disconnected.store(true, Ordering::Relaxed);
+            assert_eq!(
+                source.poll_frame(clock.advance_tick()).unwrap().sequence,
+                first_idx + 119
+            );
+            assert_eq!(source.telemetry().health, SourceHealth::Disconnected);
+            backend.disconnected.store(false, Ordering::Relaxed);
+            source.retry = Instant::now();
+            let tick = clock.advance_tick();
+            assert_eq!(source.poll_frame(tick).unwrap().sequence, tick.tick_index);
+            assert_eq!(source.telemetry().health, SourceHealth::Ready);
+        }
+    }
 
     #[test]
     fn windows_displays_use_ddagrab() {
