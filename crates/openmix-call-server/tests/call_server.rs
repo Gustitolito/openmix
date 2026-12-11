@@ -580,3 +580,15 @@ fn signaling_debug_redacts_payload_credentials_and_invite_urls() {
         assert!(!format!("{message:?}").contains("fixture-credential"));
     }
 }
+
+#[tokio::test]
+async fn guest_html_sets_sendrecv_direction_before_answering() {
+    let server = Server::start(&[]).await;
+    let (status, _, body) = server.request(Method::GET, "/", None, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let html = std::str::from_utf8(&body).unwrap();
+    let (_, answer) = html.split_once("case 'offer':").unwrap();
+    let (setup, _) = answer.split_once("pc.createAnswer()").unwrap();
+    assert!(setup.contains("target.direction = 'sendrecv';"));
+    assert!(setup.contains("if (track) await target.sender.replaceTrack(track);"));
+}

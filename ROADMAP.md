@@ -35,6 +35,12 @@ OpenMix follows [Semantic Versioning](https://semver.org/):
 
 ---
 
+## Shipped — `v0.2.1` — OpenMix Call field fixes
+
+- [x] Copy guest invitations to the operating system clipboard and receive camera and microphone tracks from Chromium guests.
+
+---
+
 ## Next — `v0.3.0` — Native Capture, Fullscreen Output & Web Controller
 
 - [ ] **Low-Latency Native Screen & Window Capture:** Direct Windows Graphics Capture (WGC) / DXGI Desktop Duplication and Linux PipeWire/XDG Portal capture at 60 fps with minimal CPU copy overhead.

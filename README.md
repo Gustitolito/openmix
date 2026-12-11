@@ -9,6 +9,8 @@
 
 OpenMix is licensed under **Apache-2.0** and developed using a strict two-room clean-room process. See [docs/CLEAN_ROOM_POLICY.md](docs/CLEAN_ROOM_POLICY.md).
 
+**Download and install:** extract the Windows ZIP and open `openmix.exe`, or extract the Linux x86-64 tarball and run `./openmix`. Install FFmpeg for media and video calls. For v0.2.1, choose the **bundle** to get both Studio and the optional Call Server. [Downloads](https://github.com/Gustitolito/openmix/releases/latest) · [Guia de instalação em português](INSTALAR.md)
+
 ![OpenMix Studio — Preview, Program with Overlay 1, Input Rack, and Multibus Audio Mixer](docs/assets/01-studio-main.png)
 
 | Live T-Bar Transition (50% Fade) | Bus Audio DSP & Parametric Equalizer |
@@ -31,9 +33,9 @@ Measured on Windows 11 with NVIDIA RTX 3080 (`h264_nvenc` + AAC 48 kHz, 1920×10
 
 ---
 
-## Feature Status (`v0.2.0` vs Roadmap to `v1.0.0`)
+## Feature Status (`v0.2.1` vs Roadmap to `v1.0.0`)
 
-| Area | Shipped in `v0.2.0` | Planned ([ROADMAP.md](ROADMAP.md)) |
+| Area | Shipped in `v0.2.1` | Planned ([ROADMAP.md](ROADMAP.md)) |
 | --- | --- | --- |
 | **Switching & Compositor** | Preview/Program, Mix 2–4, 4 Overlays, 19 transitions, T-Bar, Stingers, 10-layer MultiView/PiP, Chroma/Luma Key, 3-way grading, 8 Multiview HUDs, GPU NV12 readback | Dedicated 2nd-monitor Fullscreen output (`v0.3`), animated Titles/GC & live Data Sources (`v0.4`) |
 | **Video I/O & Outputs** | MKV/fMP4/MOV recording, 3-ch RTMP/SRT streaming, multi-input ISO Recorder, seamless `-stream_loop -1` MP4 playback, Windows `ddagrab` multi-monitor capture, HW encoder probe/fallback | Low-latency native WGC/PipeWire capture (`v0.3`), Virtual Camera, Instant Replay (`v0.5`) |

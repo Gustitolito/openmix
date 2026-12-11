@@ -177,10 +177,7 @@ impl GuestDecoder {
         depacketizer: &mut Depacketizer,
         parameter_sets: &mut [Vec<u8>; 2],
     ) -> Option<Vec<u8>> {
-        let mut pli = tokio::time::interval_at(
-            tokio::time::Instant::now() + Duration::from_secs(1),
-            Duration::from_secs(1),
-        );
+        let mut pli = tokio::time::interval_at(tokio::time::Instant::now(), Duration::from_secs(1));
         pli.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             let (packet, _) = tokio::select! {

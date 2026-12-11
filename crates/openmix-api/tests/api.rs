@@ -1339,7 +1339,7 @@ async fn api_05_multi_mix() {
 
 #[tokio::test]
 async fn api_06_native_json_and_presets() {
-    let sandbox = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let sandbox = tempfile::tempdir().unwrap();
     // Keep the snapshot revision stable between conditional HTTP requests.
     let f = Fixture::with_cadence(
         ApiConfig {
