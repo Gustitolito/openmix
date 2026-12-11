@@ -11,8 +11,8 @@ use openmix_ui as crate_api;
 mod test_backend;
 
 use crate_api::{
-    FileDialogRequest, FileDialogResult, ShortcutHandled, TelemetrySnapshot, UiBackend,
-    UiDispatchError, UiKeyEvent, UiNotice,
+    CaptureDeviceOption, FileDialogRequest, FileDialogResult, ScreenSources, ShortcutHandled,
+    TelemetrySnapshot, UiBackend, UiDispatchError, UiKeyEvent, UiNotice,
 };
 
 fn studio_frame(c: &mut Criterion) {
