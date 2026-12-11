@@ -493,13 +493,12 @@ impl VideoSource for NativeCapture {
     fn shutdown(&mut self) {
         self.stop.store(true, Ordering::Release);
         self.frames.close();
-        if let Some(worker) = self.worker.take() {
-            if worker.is_finished()
+        if let Some(worker) = self.worker.take()
+            && (worker.is_finished()
                 || self.done.recv_timeout(Duration::from_secs(1))
-                    == Err(crossbeam_channel::RecvTimeoutError::Disconnected)
-            {
-                let _ = worker.join();
-            }
+                    == Err(crossbeam_channel::RecvTimeoutError::Disconnected))
+        {
+            let _ = worker.join();
         }
         self.frames.clear();
         self.held = None;
