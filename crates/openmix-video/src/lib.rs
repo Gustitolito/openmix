@@ -1,9 +1,15 @@
 //! Video ingest, production timing, encoding and media outputs.
-#![forbid(unsafe_code)]
+#![cfg_attr(windows, deny(unsafe_code))]
+#![cfg_attr(not(windows), forbid(unsafe_code))]
 
 pub mod bridge;
 mod call;
 pub mod capture;
+#[cfg(target_os = "linux")]
+mod capture_linux;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod capture_win;
 pub mod clock;
 pub mod config;
 pub mod engine;

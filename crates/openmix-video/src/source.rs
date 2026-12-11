@@ -76,6 +76,10 @@ pub trait VideoSource: Send + std::fmt::Debug {
     /// Applies `FramePacer` cadence/drop/hold logic and returns the `VideoFrame` for `tick`.
     fn poll_frame(&mut self, tick: ClockTick) -> Option<Arc<VideoFrame>>;
     fn telemetry(&self) -> SourceTelemetry;
+    /// Whether a failed live source can be reopened without operator interaction.
+    fn reconnect_on_failure(&self) -> bool {
+        true
+    }
     fn shutdown(&mut self);
 }
 

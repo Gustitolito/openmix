@@ -1006,6 +1006,11 @@ impl Coordinator {
         self.device_job = Some((
             cancel,
             thread::spawn(move || {
+                let displays = context.screen.enumerate_displays().unwrap_or_default();
+                let windows = context.screen.enumerate_windows().unwrap_or_default();
+                let _ = context
+                    .events
+                    .try_send(VideoEvent::ScreenSourcesEnumerated { displays, windows });
                 let capture_devices = context.capture.enumerate_devices().unwrap_or_default();
                 let discovered_network = context
                     .plugins
