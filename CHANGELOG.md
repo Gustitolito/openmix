@@ -4,6 +4,13 @@ All notable changes to OpenMix are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-10
+
+### Fixed
+
+- The desktop Studio copies guest invites to the system clipboard from both the input card and Call Manager.
+- The browser guest page negotiates outbound camera and microphone tracks with the Studio. Self-hosted operators should update the call server along with the Studio to receive the guest-page fix.
+
 ## [0.2.0] - 2026-12-10
 
 **OpenMix Call — Self-Hosted Remote WebRTC Guests & Real-Time Automatic Mix-Minus** (Issue `#6`).

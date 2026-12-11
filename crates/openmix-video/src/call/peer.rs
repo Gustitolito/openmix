@@ -121,9 +121,15 @@ impl Peer {
         let mut engine = MediaEngine::default();
         let audio_codec = codec(RTPCodecType::Audio);
         let video_codec = codec(RTPCodecType::Video);
+        let baseline_video = RTCRtpCodecCapability {
+            sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f"
+                .into(),
+            ..video_codec.clone()
+        };
         for (kind, codec, payload_type) in [
             (RTPCodecType::Audio, &audio_codec, 111),
             (RTPCodecType::Video, &video_codec, 102),
+            (RTPCodecType::Video, &baseline_video, 104),
         ] {
             engine.register_codec(
                 RTCRtpCodecParameters {

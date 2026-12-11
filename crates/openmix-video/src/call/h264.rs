@@ -12,6 +12,7 @@ pub(super) struct Depacketizer {
     unit: Vec<u8>,
     timestamp: Option<u32>,
     next_sequence: Option<u16>,
+    gap_before_media: bool,
     fragment: Option<u8>,
     damaged: bool,
 }
@@ -26,13 +27,20 @@ impl Depacketizer {
             return None;
         }
         self.next_sequence = Some(header.sequence_number.wrapping_add(1));
+        if header.padding && packet.payload.is_empty() {
+            // Padding consumes a sequence number. A gap before it may still belong
+            // to the access unit we are assembling, even if its timestamp differs.
+            self.gap_before_media |= ahead != 0;
+            return None;
+        }
         if self.timestamp != Some(header.timestamp) {
             self.timestamp = Some(header.timestamp);
             self.unit.clear();
             self.fragment = None;
             self.damaged = false;
         }
-        self.damaged |= ahead != 0
+        self.damaged |= std::mem::take(&mut self.gap_before_media)
+            || ahead != 0
             || self.unit.len().saturating_add(packet.payload.len() * 3) > MAX_UNIT
             || (!self.damaged && !self.payload(&packet.payload));
         if !header.marker {
@@ -259,6 +267,58 @@ mod tests {
                 .is_none()
         );
         assert!(depacketizer.push(&packet(8, true, &[0x65, 5])).is_some());
+    }
+
+    #[test]
+    fn gap_on_padding_discards_ambiguous_idr_and_recovers() {
+        let mut depacketizer = Depacketizer::default();
+        let mut frame1 = packet(10, false, &[0x41, 1]);
+        frame1.header.timestamp = 90_000;
+        assert!(depacketizer.push(&frame1).is_none());
+
+        // Sequence gap from dropped packet 11 on frame 1 + empty RFC 3550 padding packet 12.
+        let mut padding = packet(12, false, &[]);
+        padding.header.padding = true;
+        padding.header.timestamp = 90_000;
+        assert!(depacketizer.push(&padding).is_none());
+
+        // Padding alone cannot tell which access unit owned the missing packet.
+        let mut idr = packet(13, true, &[0x65, 9]);
+        idr.header.timestamp = 93_000;
+        assert!(depacketizer.push(&idr).is_none());
+        idr.header.sequence_number += 1;
+        idr.header.timestamp += 3_000;
+        assert_eq!(depacketizer.push(&idr).unwrap(), [0, 0, 0, 1, 0x65, 9]);
+    }
+
+    #[test]
+    fn gap_at_frame_boundary_discards_potentially_incomplete_access_unit() {
+        let mut depacketizer = Depacketizer::default();
+        assert!(depacketizer.push(&packet(10, true, &[0x41, 1])).is_some());
+        let mut tail = packet(12, true, &[0x65, 2]);
+        tail.header.timestamp = 3_000;
+        assert!(depacketizer.push(&tail).is_none());
+        let mut next = packet(13, true, &[0x65, 3]);
+        next.header.timestamp = 6_000;
+        assert!(depacketizer.push(&next).is_some());
+    }
+
+    #[test]
+    fn padding_between_fragments_preserves_gap_detection() {
+        for (padding_sequence, complete) in [(11, true), (12, false)] {
+            let mut depacketizer = Depacketizer::default();
+            assert!(
+                depacketizer
+                    .push(&packet(10, false, &[0x7c, 0x85, 1]))
+                    .is_none()
+            );
+            let mut padding = packet(padding_sequence, true, &[]);
+            padding.header.padding = true;
+            padding.header.timestamp = 9_000;
+            assert!(depacketizer.push(&padding).is_none());
+            let end = packet(padding_sequence + 1, true, &[0x7c, 0x45, 3]);
+            assert_eq!(depacketizer.push(&end).is_some(), complete);
+        }
     }
 
     #[test]

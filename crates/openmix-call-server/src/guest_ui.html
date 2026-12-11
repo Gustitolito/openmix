@@ -261,25 +261,30 @@ function selectMedia(kind, id) {
     : selected;
   mediaChanges = mediaChanges.then(async () => {
     const stream = await media?.getUserMedia({[kind]: constraints});
-    if (!stream) throw new Error('Media devices unavailable');
-    const track = stream.getTracks()[0];
+    const track = stream?.getTracks()[0];
+    if (!track) throw new Error('Media devices unavailable');
     track.enabled = kind === 'audio' ? !audioMuted : !videoMuted;
     const old = local.getTracks().find(track => track.kind === kind);
-    try {
-      await sender(peer, kind)?.replaceTrack(track);
-    } catch (error) {
-      track.stop();
-      throw error;
-    }
-    if (old) { local.removeTrack(old); old.stop(); }
+    if (old) local.removeTrack(old);
     local.addTrack(track);
+    const pc = peer;
+    const target = pc?.getTransceivers().find(item => item.receiver.track.kind === kind);
+    try {
+      await target?.sender.replaceTrack(track);
+    } catch (error) {
+      if (peer === pc) {
+        local.removeTrack(track);
+        if (old) local.addTrack(old);
+        track.stop();
+        throw error;
+      }
+    }
+    old?.stop();
+    mediaState();
     if (kind === 'audio') meter(track);
     await listDevices();
   }).catch(() => setStatus('unavailable'));
   return mediaChanges;
-}
-function sender(pc, kind) {
-  return pc?.getTransceivers().find(transceiver => transceiver.receiver.track.kind === kind)?.sender;
 }
 function setDevices(open) {
   $('settings').hidden = live && !open;
@@ -418,7 +423,13 @@ function connect() {
           const pc = peer ||= newPeer(ws, iceServers);
           await pc.setRemoteDescription({type: 'offer', sdp: msg.sdp});
           for (const candidate of candidates.splice(0)) await pc.addIceCandidate(candidate);
-          for (const track of local.getTracks()) await sender(pc, track.kind)?.replaceTrack(track);
+          // Chromium creates recvonly transceivers for a remote offer. Negotiate
+          // sending now so a camera or mic granted after the answer can join.
+          await Promise.all(pc.getTransceivers().map(async target => {
+            target.direction = 'sendrecv';
+            const track = local.getTracks().find(track => track.kind === target.receiver.track.kind);
+            if (track) await target.sender.replaceTrack(track);
+          }));
           await pc.setLocalDescription(await pc.createAnswer());
           if (socket === ws && peer === pc) {
             send(ws, 'answer', {slot_id: slotId, sdp: pc.localDescription.sdp});
@@ -518,8 +529,8 @@ $('video').addEventListener('click', () => {
   mediaState();
   renderLocale();
 });
-$('camera').addEventListener('change', async () => { await selectMedia('video', 'camera'); mediaState(); });
-$('microphone').addEventListener('change', async () => { await selectMedia('audio', 'microphone'); mediaState(); });
+$('camera').addEventListener('change', () => selectMedia('video', 'camera'));
+$('microphone').addEventListener('change', () => selectMedia('audio', 'microphone'));
 $('speaker').addEventListener('change', () => {
   returnVideo.setSinkId($('speaker').value).catch(() => setStatus('outputError'));
 });
