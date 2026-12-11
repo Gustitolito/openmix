@@ -41,12 +41,12 @@ OpenMix follows [Semantic Versioning](https://semver.org/):
 
 ---
 
-## Next — `v0.3.0` — Native Capture, Fullscreen Output & Web Controller
+## Shipped — `v0.3.0` — Native Capture, Fullscreen Output & Web Controller
 
-- [ ] **Low-Latency Native Screen & Window Capture:** Direct Windows Graphics Capture (WGC) / DXGI Desktop Duplication and Linux PipeWire/XDG Portal capture at 60 fps with minimal CPU copy overhead.
-- [ ] **Physical Camera & HDMI Capture Polish:** Verified DirectShow / MediaFoundation (Windows) and V4L2 (Linux) capture device selection, resolution/fps negotiation, and automatic reconnect UI indicators.
-- [ ] **Dedicated Fullscreen Output (2nd Monitor):** Hardware-accelerated borderless fullscreen window routing Program, Preview, Multiview, or Mix 2–4 to any secondary display.
-- [ ] **Built-in Web Controller:** Responsive mobile/tablet web UI served directly by `openmix-api` for live switching, overlay toggling, audio faders, and tally over LAN.
+- [x] **Low-Latency Native Screen & Window Capture:** Direct Windows Graphics Capture (WGC) / DXGI Desktop Duplication and Linux PipeWire/XDG Portal capture with pooled BGRA frames and production-rate pacing.
+- [x] **Physical Camera & HDMI Capture Polish:** DirectShow / MediaFoundation (Windows) and V4L2 (Linux) capture device selection, resolution/fps negotiation, and automatic reconnect UI indicators.
+- [x] **Dedicated Fullscreen Output (2nd Monitor):** Hardware-accelerated borderless fullscreen window routing Program, Preview, Multiview, or Mix 2–4 to any secondary display.
+- [x] **Built-in Web Controller:** Responsive mobile/tablet web UI served directly by `openmix-api` for live switching, overlay toggling, audio faders, and tally over LAN.
 
 ---
 
