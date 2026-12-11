@@ -36,6 +36,7 @@ pub(super) async fn upgrade(
     ws.max_message_size(state.config.max_http_body_bytes)
         .max_frame_size(state.config.max_http_body_bytes)
         .max_write_buffer_size(1_048_576)
+        .protocols(["openmix-v1"])
         .on_upgrade(move |socket| async move {
             let tasks = state.sessions.clone();
             let task = tasks.spawn(async move {

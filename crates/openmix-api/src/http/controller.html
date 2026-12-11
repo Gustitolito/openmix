@@ -1,0 +1,913 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenMix Controller</title>
+<style>
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  --bg: #121316; --panel: #1A1C20; --card: #22252B;
+  --red: #E53935; --green: #2E7D32; --amber: #FFB300;
+  --line: #3b4049; --text: #f4f5f7; --muted: #b6bdc9;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); }
+button, select, input, progress { font: inherit; }
+button, select {
+  min-width: 44px; min-height: 44px; padding: .5rem .75rem;
+  border: 1px solid var(--line); border-radius: .5rem;
+  background: var(--card); color: inherit; cursor: pointer; touch-action: manipulation;
+}
+button:disabled { cursor: default; opacity: .48; }
+button:focus-visible, select:focus-visible, input:focus-visible {
+  outline: 2px solid #ffcf6a; outline-offset: 2px;
+}
+@media (hover: hover) {
+  button:not(:disabled):hover { border-color: var(--muted); }
+}
+button[aria-pressed="true"] { border-color: var(--amber); background: #473618; color: #ffe2a1; }
+.top { background: var(--panel); border-bottom: 1px solid var(--line); }
+.bar, main { max-width: 94rem; margin: auto; padding: .85rem clamp(.65rem, 2vw, 1.6rem); }
+.bar, .row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.brand { font-size: 1.3rem; font-weight: 800; letter-spacing: -.045em; }
+.spacer { flex: 1; }
+.status, .tally { border-radius: 1rem; padding: .25rem .6rem; font-size: .72rem; font-weight: 750; }
+.status { background: #343941; }
+.status[data-state="live"] { background: var(--green); }
+.status[data-state="retry"] { background: #503711; color: #ffd47c; }
+.outputs { flex-basis: 100%; }
+.outputs button { flex: 1; font-weight: 700; font-size: .83rem; }
+.outputs button[aria-pressed="true"], #ftb[aria-pressed="true"] {
+  border-color: var(--red); background: #572223; color: #fff0ee;
+}
+#ftb[aria-pressed="true"] { animation: pulse 1.5s ease-in-out infinite alternate; }
+@keyframes pulse { to { box-shadow: inset 0 0 0 2px var(--red); } }
+@media (prefers-reduced-motion: reduce) { #ftb { animation: none !important; } }
+main { display: grid; gap: .85rem; align-items: start; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: .7rem; padding: .8rem; min-width: 0; }
+.section-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .7rem; }
+h1, h2, p { margin: 0; }
+h2 { font-size: 1rem; }
+.buses, .deck, .overlay-deck, .input-grid { display: grid; gap: .5rem; }
+.buses { grid-template-columns: 1fr 1fr; margin-bottom: .7rem; }
+.bus-monitor { border-radius: .45rem; padding: .55rem .65rem; min-width: 0; background: var(--card); border-left: 4px solid; }
+.bus-monitor:first-child { border-color: var(--green); }
+.bus-monitor:last-child { border-color: var(--red); }
+.bus-monitor span { display: block; color: var(--muted); font-size: .71rem; }
+.bus-monitor strong { display: block; overflow-wrap: anywhere; margin-top: .2rem; }
+.deck { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.deck button { min-height: 59px; display: grid; align-content: center; gap: .17rem; overflow-wrap: anywhere; }
+#cut { background: #9d2928; border-color: var(--red); font-weight: 800; }
+.deck small { color: var(--muted); font-size: .7rem; }
+#transition-progress { width: 100%; height: .5rem; display: block; margin: .55rem 0; accent-color: var(--green); }
+.overlay-deck { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: .8rem; }
+.overlay-deck button { min-height: 48px; padding: .25rem; border-top: 3px solid var(--channel); font-size: .75rem; }
+.overlay-deck button[data-state="air"] { background: var(--channel); color: #121316; font-weight: 800; }
+.overlay-deck button[data-state="preview"] { background: #463618; color: #ffda81; }
+.overlay-deck button:nth-child(1) { --channel: var(--amber); }
+.overlay-deck button:nth-child(2) { --channel: #84adff; }
+.overlay-deck button:nth-child(3) { --channel: #66d9e4; }
+.overlay-deck button:nth-child(4) { --channel: #c5a2ff; }
+.input-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 8rem), 1fr)); }
+.input { min-height: 96px; display: grid; text-align: left; align-content: start; gap: .35rem; min-width: 0; }
+.input strong, .strip-name { overflow-wrap: anywhere; }
+.input[data-tally="program"] { border-color: var(--red); background: #462426; }
+.input[data-tally="preview"] { border-color: #549958; background: #243c29; }
+.input[data-tally="overlay"] { border-color: var(--amber); }
+.input-meta { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; color: var(--muted); font-size: .73rem; }
+.tally { margin-left: auto; color: var(--text); padding: .1rem .3rem; }
+.dot { width: .55rem; height: .55rem; border-radius: 50%; background: var(--muted); }
+.dot[data-color="Red"] { background: var(--red); }
+.dot[data-color="Orange"] { background: #ff973a; }
+.dot[data-color="Yellow"] { background: #efd35c; }
+.dot[data-color="Green"] { background: #73c87a; }
+.dot[data-color="Cyan"] { background: #66d9e4; }
+.dot[data-color="Blue"] { background: #84adff; }
+.dot[data-color="Purple"] { background: #c5a2ff; }
+.dot[data-color="Pink"] { background: #ff91be; }
+.meters { display: grid; gap: 2px; }
+.meters progress { width: 100%; height: .34rem; appearance: none; border: 0; background: #101114; }
+.meters progress::-webkit-progress-bar { background: #101114; }
+.meters progress::-webkit-progress-value { background: #78c87e; }
+.meters progress::-moz-progress-bar { background: #78c87e; }
+.meters[data-clip="true"] progress::-webkit-progress-value { background: var(--red); }
+.meters[data-clip="true"] progress::-moz-progress-bar { background: var(--red); }
+.strip { display: grid; gap: .35rem; padding: .65rem; background: var(--card); border-radius: .45rem; }
+.strip + .strip { margin-top: .45rem; }
+.strip-heading { display: flex; justify-content: space-between; gap: .45rem; }
+.strip output { white-space: nowrap; color: var(--muted); font: .78rem ui-monospace, monospace; }
+.strip-controls { display: flex; gap: .3rem; align-items: center; }
+.strip-controls button { padding: .3rem; font-size: .78rem; }
+.fader { flex: 1; min-width: 44px; height: 44px; margin: 0 .35rem 0 0; accent-color: #a4bef7; touch-action: none; }
+.empty { color: var(--muted); }
+.notice { padding: .55rem .75rem; border: 1px solid var(--red); border-radius: .5rem; overflow-wrap: anywhere; }
+.tabs { display: flex; gap: .5rem; }
+.tabs button { flex: 1; }
+dialog { width: min(26rem, calc(100% - 2rem)); padding: 1.25rem; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: .75rem; }
+dialog::backdrop { background: #0009; }
+dialog form, dialog label { display: grid; gap: .5rem; }
+dialog form { gap: .85rem; }
+dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: .4rem; }
+@media (max-width: 699px) {
+  main[data-view="audio"] #switcher, main[data-view="switcher"] #audio { display: none; }
+}
+@media (min-width: 700px) {
+  main { grid-template-columns: minmax(0, 1.45fr) minmax(17rem, 1fr); }
+  .tabs { display: none; }
+  #notice { grid-column: 1 / -1; }
+}
+@media (min-width: 1050px) {
+  .deck { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .outputs { flex-basis: auto; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <h1 class="brand">OpenMix</h1>
+    <span class="status" id="connection" role="status"></span>
+    <span class="spacer"></span>
+    <label for="mix" data-text="mix">Active mix</label>
+    <select id="mix"><option value="0">M1</option><option value="1">M2</option><option value="2">M3</option><option value="3">M4</option></select>
+    <button type="button" id="language">PT / EN</button>
+    <button type="button" id="lock"></button>
+    <div class="outputs row" id="outputs"></div>
+  </div>
+</header>
+<main id="controller" data-view="switcher">
+  <p class="notice" id="notice" role="alert" hidden></p>
+  <nav class="tabs" id="views">
+    <button type="button" data-view="switcher" data-text="switcher" aria-controls="switcher" aria-pressed="true">Switcher</button>
+    <button type="button" data-view="audio" data-text="audio" aria-controls="audio" aria-pressed="false">Audio mixer</button>
+  </nav>
+  <section class="panel" id="switcher" aria-labelledby="switcher-title">
+    <div class="section-head">
+      <h2 id="switcher-title" data-text="switcher">Switcher</h2>
+      <button type="button" id="direct" data-text="direct" aria-pressed="false">Direct Cut</button>
+    </div>
+    <div class="buses">
+      <div class="bus-monitor"><span data-text="preview">Preview</span><strong id="preview">—</strong></div>
+      <div class="bus-monitor"><span data-text="program">Program</span><strong id="program">—</strong></div>
+    </div>
+    <div class="deck" id="transitions">
+      <button type="button" id="cut" data-text="cut" disabled>CUT</button>
+    </div>
+    <progress id="transition-progress" max="1" value="0"></progress>
+    <div class="overlay-deck" id="overlays"></div>
+    <p class="empty" id="empty" data-text="empty" hidden>No inputs</p>
+    <div class="input-grid" id="inputs"></div>
+  </section>
+  <section class="panel" id="audio" aria-labelledby="audio-title">
+    <div class="section-head"><h2 id="audio-title" data-text="audio">Audio mixer</h2></div>
+    <div id="strips"></div>
+  </section>
+</main>
+<dialog id="login" aria-labelledby="login-title">
+  <form id="credentials" method="dialog">
+    <h2 id="login-title" data-text="login">Sign in</h2>
+    <label id="user-field"><span data-text="user">Username</span><input id="user" autocomplete="username"></label>
+    <label><span id="secret-label">Password</span><input id="secret" type="password" required></label>
+    <p id="login-error" class="notice" role="alert" hidden></p>
+    <div class="row">
+      <button type="submit" id="sign-in" data-text="login">Sign in</button>
+      <button type="button" id="cancel-login" data-text="cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+<script>
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const labels = {
+  en: {
+    mix: 'Active mix', switcher: 'Switcher', audio: 'Audio mixer', direct: 'Direct Cut',
+    preview: 'Preview', program: 'Program', cut: 'CUT', empty: 'No inputs',
+    live: 'LIVE', retry: 'RECONNECTING', offline: 'OFFLINE', lock: 'Lock', connect: 'Connect',
+    login: 'Sign in', cancel: 'Cancel', user: 'Username', password: 'Password', token: 'Bearer token',
+    denied: 'Credentials were rejected.', unavailable: 'Unable to reach the studio.',
+    air: 'ON AIR', prv: 'PRV', ovr: 'OVR', off: 'OFF', overlay: 'Overlay', progress: 'Transition progress',
+    record: 'Recording', stream: 'Streaming', iso: 'ISO recording', external: 'External output',
+    fullscreen: 'Fullscreen', black: 'Fade to black', mute: 'Mute', solo: 'Solo',
+    afv: 'Audio follows video', level: 'Fader level', left: 'Left peak', right: 'Right peak',
+  },
+  pt: {
+    mix: 'Mix ativo', switcher: 'Corte', audio: 'Mixer de áudio', direct: 'Corte direto',
+    preview: 'Prévia', program: 'Programa', cut: 'CORTE', empty: 'Nenhuma entrada',
+    live: 'AO VIVO', retry: 'RECONECTANDO', offline: 'DESCONECTADO', lock: 'Bloquear', connect: 'Conectar',
+    login: 'Entrar', cancel: 'Cancelar', user: 'Usuário', password: 'Senha', token: 'Token Bearer',
+    denied: 'Credenciais recusadas.', unavailable: 'Não foi possível conectar ao estúdio.',
+    air: 'NO AR', prv: 'PRV', ovr: 'SOB', off: 'OFF', overlay: 'Sobreposição', progress: 'Progresso da transição',
+    record: 'Gravação', stream: 'Transmissão', iso: 'Gravação ISO', external: 'Saída externa',
+    fullscreen: 'Tela cheia', black: 'Esmaecer para preto', mute: 'Silenciar', solo: 'Solo',
+    afv: 'Áudio segue vídeo', level: 'Nível do fader', left: 'Pico esquerdo', right: 'Pico direito',
+  },
+};
+
+function readStorage(area, key) {
+  try { return window[area].getItem(key); } catch { return null; }
+}
+function writeStorage(area, key, value) {
+  try {
+    if (value === null) window[area].removeItem(key);
+    else window[area].setItem(key, value);
+  } catch { /* The controller still works if browser storage is disabled. */ }
+}
+const languageKey = 'openmix_ctrl_lang';
+const authKey = 'openmix_ctrl_auth';
+const storedLang = readStorage('localStorage', languageKey);
+let lang = storedLang === 'pt' || storedLang === 'en'
+  ? storedLang : navigator.language.toLowerCase().startsWith('pt') ? 'pt' : 'en';
+const t = (key) => labels[lang][key];
+const mixIds = ['Main', 'Mix2', 'Mix3', 'Mix4'];
+const overlayIds = ['Channel1', 'Channel2', 'Channel3', 'Channel4'];
+const busIds = ['Master', 'BusA', 'BusB', 'BusC', 'BusD', 'BusE', 'BusF', 'BusG'];
+const inputCards = new Map();
+const strips = new Map();
+const pending = new Map();
+let studio;
+let meters;
+let inputs = new Map();
+let mix = 0;
+let lastTap;
+let direct = false;
+let baseline = -1;
+let revision = -1;
+let tallyRevision = -1;
+let tally = '';
+let socket;
+let epoch = 0;
+let enabled = false;
+let scheme;
+let authorization;
+let connection = 'offline';
+let loginProblem;
+let retryTimer;
+let refreshTimer;
+let refreshing = false;
+let refreshNeeded = false;
+let retryDelay = 500;
+let nextId = 0;
+let noticeCommandId = 0;
+
+function node(tag, className, text) {
+  const item = document.createElement(tag);
+  if (className) item.className = className;
+  if (text !== undefined) item.textContent = text;
+  return item;
+}
+function button(text, action) {
+  const item = node('button', '', text);
+  item.type = 'button';
+  item.onclick = action;
+  return item;
+}
+function label(item, text) {
+  item.setAttribute('aria-label', text);
+  item.title = text;
+}
+function pressed(item, active) { item.setAttribute('aria-pressed', String(active)); }
+function online() { return connection === 'live' && socket?.readyState === WebSocket.OPEN; }
+function showNotice(text, commandId = 0) {
+  noticeCommandId = commandId;
+  $('notice').textContent = text || '';
+  $('notice').hidden = !text;
+}
+
+function send(frame, onResult) {
+  if (!online()) return false;
+  const id = String(++nextId);
+  socket.send(JSON.stringify({ ...frame, id }));
+  if (onResult) pending.set(id, onResult);
+  return true;
+}
+function run(name, params = {}, onResult) {
+  return send({ type: 'function', function: name, params }, onResult);
+}
+
+const transports = [
+  ['REC', 'record', 'StartStopRecording', (s) => s.recording.active],
+  ['STREAM', 'stream', 'StartStopStreaming', (s) => s.streaming.channels.some(({ status }) =>
+    status === 'Live' || status === 'Connecting' || Boolean(status?.Reconnecting))],
+  ['ISO', 'iso', 'StartStopIsoRecord', (s) => s.iso_recorder.active],
+  ['EXT', 'external', 'StartStopExternal', (s) => s.external.active],
+  ['FS', 'fullscreen', 'Fullscreen', (s) => s.fullscreen.active],
+].map(([name, description, command, active]) => {
+  const control = button(name, () => run(command));
+  $('outputs').append(control);
+  return { control, description, active };
+});
+const quickTransitions = Array.from({ length: 4 }, (_, index) => {
+  const control = button('', () => run('Transition' + (index + 1), { Mix: mix }));
+  const detail = node('small');
+  control.append(node('strong', '', 'T' + (index + 1)), detail);
+  $('transitions').append(control);
+  return { control, detail };
+});
+const ftb = button('FTB', () => run('FadeToBlack'));
+ftb.id = 'ftb';
+$('transitions').append(ftb);
+const overlayButtons = overlayIds.map((_, index) => {
+  const control = button('', () => {
+    const overlay = studio.overlays[index];
+    const input = overlay.input ?? studio.mixes[mix].preview;
+    if (input) run('OverlayInput' + (index + 1), { Input: input });
+  });
+  $('overlays').append(control);
+  return control;
+});
+
+function renderStatus() {
+  $('connection').textContent = t(connection);
+  $('connection').dataset.state = connection;
+  $('lock').textContent = t(enabled ? 'lock' : 'connect');
+}
+function renderOutputs() {
+  for (const { control, active } of transports) {
+    control.disabled = !online();
+    pressed(control, Boolean(studio && active(studio.outputs)));
+  }
+}
+function renderSwitcher() {
+  const activeMix = studio?.mixes[mix];
+  const ready = online() && Boolean(activeMix);
+  const transition = activeMix?.active_transition;
+  const active = Boolean(studio?.mixes[0].fade_to_black.active);
+  $('direct').disabled = !ready;
+  $('preview').textContent = inputs.get(activeMix?.preview)?.title ?? '—';
+  $('program').textContent = inputs.get(activeMix?.program)?.title ?? '—';
+  $('cut').disabled = !ready || !activeMix.preview;
+  $('transition-progress').value = transition?.progress ?? 0;
+  ftb.disabled = !ready;
+  pressed(ftb, active);
+  for (const [index, { control, detail }] of quickTransitions.entries()) {
+    const slot = studio?.transitions.slots[index];
+    control.disabled = !ready || !activeMix.preview || Boolean(transition);
+    detail.textContent = slot ? slot.effect + ' · ' + slot.duration_ms + ' ms' : '—';
+  }
+  for (const [index, control] of overlayButtons.entries()) {
+    const overlay = studio?.overlays[index];
+    const state = !overlay || overlay.state === 'Off' ? 'off' : overlay.state === 'Previewing' ? 'preview' : 'air';
+    control.dataset.state = state;
+    control.textContent = (index + 1) + ' · ' + t(state === 'preview' ? 'prv' : state);
+    control.disabled = !ready || !(overlay.input ?? activeMix.preview);
+    label(control, t('overlay') + ' ' + control.textContent);
+  }
+  for (const [id, card] of inputCards) {
+    const record = inputs.get(id);
+    const overlay = studio.overlays.some((channel) => channel.input === id && channel.state !== 'Off');
+    const digit = mix === 0 ? tally[record.slot - 1] : '0';
+    const state = activeMix.program === id || transition?.from === id || transition?.to === id ? 'program'
+      : overlay ? 'overlay' : activeMix.preview === id ? 'preview'
+      : digit === '1' ? 'program' : digit === '2' ? 'preview' : '';
+    card.control.dataset.tally = state;
+    card.control.disabled = !ready;
+    card.badge.textContent = state ? t({ program: 'air', overlay: 'ovr', preview: 'prv' }[state]) : '';
+  }
+}
+
+function stereo() {
+  const group = node('div', 'meters');
+  group.left = node('progress');
+  group.right = node('progress');
+  group.append(group.left, group.right);
+  for (const meter of [group.left, group.right]) { meter.max = 1; meter.value = 0; }
+  return group;
+}
+function paintPeaks(group, reading) {
+  group.left.value = Math.max(0, Math.min(1, reading?.peak_left ?? 0));
+  group.right.value = Math.max(0, Math.min(1, reading?.peak_right ?? 0));
+  group.dataset.clip = Boolean(reading?.clip);
+}
+function renderMeters() {
+  for (const [id, card] of inputCards) paintPeaks(card.peaks, meters?.inputs[id]);
+  for (const [id, strip] of strips) {
+    paintPeaks(strip.peaks, strip.bus ? meters?.buses[busIds.indexOf(id)] : meters?.inputs[id]);
+  }
+}
+
+function selectInput(event, id) {
+  const now = performance.now();
+  const doubleTap = event.detail > 0 && lastTap?.id === id && lastTap.mix === mix && now - lastTap.time <= 320;
+  if (direct || doubleTap) {
+    lastTap = null;
+    run('CutDirect', { Input: id, Mix: mix });
+  } else if (run('PreviewInput', { Input: id, Mix: mix }) && event.detail > 0) {
+    lastTap = { id, mix, time: now };
+  }
+}
+function makeInput(id) {
+  const control = button('', (event) => selectInput(event, id));
+  control.className = 'input';
+  const meta = node('span', 'input-meta');
+  const dot = node('span', 'dot');
+  const slot = node('span');
+  const badge = node('span', 'tally');
+  const title = node('strong');
+  const peaks = stereo();
+  meta.append(dot, slot, badge);
+  control.append(meta, title, peaks);
+  return { control, dot, slot, badge, title, peaks };
+}
+
+function makeStrip(id, bus) {
+  const root = node('div', 'strip');
+  const heading = node('div', 'strip-heading');
+  const name = node('strong', 'strip-name');
+  const db = node('output');
+  const peaks = stereo();
+  const controls = node('div', 'strip-controls');
+  const fader = node('input', 'fader');
+  fader.type = 'range';
+  fader.min = '0';
+  fader.max = '100';
+  fader.step = '0.1';
+  const strip = { root, name, db, peaks, fader, bus, dragging: null, lastSend: -Infinity, committing: null };
+  const target = bus ? { Value: id === 'Master' ? 'M' : id.slice(3) } : { Input: id };
+  const mute = button('M', () => run(bus ? 'BusXAudio' : 'Audio', target));
+  const solo = id === 'Master' ? null : button('S', () =>
+    run(bus ? 'BusXSolo' : 'Solo', target, bus ? undefined : requestRefresh));
+  const afv = bus ? null : button('AFV', () => run('AudioAuto', target, requestRefresh));
+  const volumeCommand = bus ? 'Set' + id + 'Volume' : 'SetVolume';
+  let releasedValue;
+  function commit(final) {
+    const now = performance.now();
+    if (!final && now - strip.lastSend < 40) return;
+    const value = Number(fader.value);
+    const onResult = final ? (ok) => {
+      if (strip.committing !== onResult) return;
+      strip.committing = null;
+      const audio = strip.state;
+      if (ok && audio) audio.volume = value;
+      updateStrip(strip);
+    } : undefined;
+    strip.lastSend = now;
+    const sent = run(volumeCommand, { ...target, Value: value }, onResult);
+    if (final) strip.committing = sent ? onResult : null;
+  }
+  fader.addEventListener('pointerdown', (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    strip.dragging = event.pointerId;
+    releasedValue = undefined;
+    try { fader.setPointerCapture(event.pointerId); } catch {}
+  });
+  fader.addEventListener('input', () => {
+    renderDb(strip);
+    if (strip.dragging !== null) commit(false);
+  });
+  fader.addEventListener('change', () => {
+    if (strip.dragging === null && fader.value !== releasedValue) commit(true);
+    releasedValue = undefined;
+  });
+  const release = (event) => {
+    if (strip.dragging !== event.pointerId) return;
+    strip.dragging = null;
+    releasedValue = fader.value;
+    commit(true);
+  };
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) fader.addEventListener(type, release);
+  heading.append(name, db);
+  controls.append(fader, mute, ...[solo, afv].filter(Boolean));
+  root.append(heading, peaks, controls);
+  return Object.assign(strip, { mute, solo, afv });
+}
+function renderDb(strip) {
+  const value = Number(strip.fader.value);
+  const db = value === 0 ? '−∞' : (80 * Math.log10(value / 100)).toFixed(1);
+  strip.db.textContent = db + ' dB';
+  strip.fader.setAttribute('aria-valuetext', strip.db.textContent);
+}
+function updateStrip(strip) {
+  if (strip.dragging === null && !strip.committing) strip.fader.value = strip.state.volume;
+  renderDb(strip);
+  for (const [control, key] of [[strip.mute, 'muted'], [strip.solo, 'solo'], [strip.afv, 'auto_mix']]) {
+    if (!control) continue;
+    pressed(control, Boolean(strip.state[key]));
+    control.disabled = !online();
+  }
+  strip.fader.disabled = !online();
+}
+function localizeStrip(strip) {
+  const name = strip.name.textContent;
+  label(strip.fader, name + ' · ' + t('level'));
+  label(strip.mute, name + ' · ' + t('mute'));
+  if (strip.solo) label(strip.solo, name + ' · ' + t('solo'));
+  if (strip.afv) label(strip.afv, name + ' · ' + t('afv'));
+  localizeMeter(strip.peaks);
+}
+function localizeMeter(peaks) {
+  label(peaks.left, t('left'));
+  label(peaks.right, t('right'));
+}
+
+function reconcile(parent, views, ids, create, update, element) {
+  const keep = new Set(ids);
+  for (const [id, view] of views) {
+    if (!keep.has(id)) {
+      element(view).remove();
+      views.delete(id);
+    }
+  }
+  let cursor = parent.firstElementChild;
+  for (const id of ids) {
+    if (!views.has(id)) views.set(id, create(id));
+    const view = views.get(id);
+    update(view, id);
+    const child = element(view);
+    if (child !== cursor) parent.insertBefore(child, cursor);
+    cursor = child.nextElementSibling;
+  }
+}
+function renderSnapshot() {
+  inputs = new Map((studio?.inputs ?? []).map((record) => [record.id, record]));
+  const ordered = [...inputs.values()].sort((a, b) => a.slot - b.slot);
+  reconcile($('inputs'), inputCards, ordered.map(({ id }) => id), makeInput, (card, id) => {
+    const record = inputs.get(id);
+    card.slot.textContent = '#' + record.slot;
+    card.dot.dataset.color = record.category;
+    card.title.textContent = record.title;
+    card.peaks.hidden = !record.audio.has_audio;
+    localizeMeter(card.peaks);
+  }, (card) => card.control);
+  const audioIds = ordered.filter(({ audio }) => audio.has_audio).map(({ id }) => id);
+  reconcile($('strips'), strips, studio ? [...busIds, ...audioIds] : [],
+    (id) => makeStrip(id, busIds.includes(id)), (strip, id) => {
+      const record = inputs.get(id);
+      strip.state = strip.bus ? studio.audio.buses[busIds.indexOf(id)] : record.audio;
+      strip.name.textContent = strip.bus ? strip.state.name : record.title;
+      updateStrip(strip);
+      localizeStrip(strip);
+    }, (strip) => strip.root);
+  $('empty').hidden = !studio || ordered.length > 0;
+  renderOutputs();
+  renderSwitcher();
+  renderMeters();
+}
+
+function snapshotTally(snapshot) {
+  const main = snapshot.mixes[0];
+  const program = new Set();
+  const preview = new Set([main.preview]);
+  const roots = [main.program, main.active_transition?.from, main.active_transition?.to];
+  const rack = new Map(snapshot.inputs.map((record) => [record.id, record]));
+  for (const overlay of snapshot.overlays) {
+    if (overlay.state === 'Previewing') preview.add(overlay.input);
+    else if (overlay.state !== 'Off') roots.push(overlay.input);
+  }
+  while (roots.length) {
+    const id = roots.pop();
+    if (!id || program.has(id)) continue;
+    program.add(id);
+    if (snapshot.production.tally_includes_layers) {
+      for (const layer of Object.values(rack.get(id)?.layers.slots ?? {})) {
+        if (layer?.visible) roots.push(layer.source);
+      }
+    }
+  }
+  return snapshot.inputs.map(({ id }) => program.has(id) ? '1' : preview.has(id) ? '2' : '0').join('');
+}
+function applySnapshot(snapshot, readings) {
+  studio = snapshot;
+  meters = readings;
+  baseline = revision = tallyRevision = snapshot.revision;
+  tally = snapshotTally(snapshot);
+  renderSnapshot();
+}
+function applyTally(data, frameRevision, index) {
+  if (index === 0) {
+    if (frameRevision < tallyRevision) return;
+    tallyRevision = frameRevision;
+    tally = data.tally_string;
+  }
+  Object.assign(studio.mixes[index], { program: data.program, preview: data.preview });
+  renderSwitcher();
+}
+function applyEvent(event, frameRevision) {
+  const [kind, data] = typeof event === 'string' ? [event] : Object.entries(event)[0];
+  const bus = studio.mixes[mixIds.indexOf(data?.mix)];
+  switch (kind) {
+    case 'TallyChanged':
+      applyTally(data, frameRevision, mixIds.indexOf(data.mix));
+      break;
+    case 'TransitionStarted':
+      bus.active_transition = { ...data, progress: 0 };
+      renderSwitcher();
+      break;
+    case 'TransitionProgress':
+      if (bus.active_transition) bus.active_transition.progress = data.progress;
+      if (data.mix === mixIds[mix]) $('transition-progress').value = data.progress;
+      break;
+    case 'TransitionCompleted':
+      bus.program = data.new_program;
+      bus.active_transition = null;
+      renderSwitcher();
+      break;
+    case 'TransitionCancelled':
+      bus.active_transition = null;
+      renderSwitcher();
+      break;
+    case 'FadeToBlackChanged':
+      Object.assign(studio.mixes[0].fade_to_black, data);
+      renderSwitcher();
+      break;
+    case 'OverlayStateChanged':
+      Object.assign(studio.overlays[overlayIds.indexOf(data.channel)], data);
+      renderSwitcher();
+      break;
+    case 'OutputStateChanged': {
+      const [output, state] = Object.entries(data.output)[0];
+      const outputs = studio.outputs;
+      switch (output) {
+        case 'Recording': Object.assign(outputs.recording, state); break;
+        case 'Streaming': outputs.streaming.channels[state.channel - 1].status = state.status; break;
+        case 'External': outputs.external.active = state.active; break;
+        case 'IsoRecorder': outputs.iso_recorder.active = state.active; break;
+        case 'Fullscreen': if (state.output_index === 1) outputs.fullscreen.active = state.active; break;
+      }
+      renderOutputs();
+      break;
+    }
+    case 'InputAudioChanged': {
+      const record = inputs.get(data.id);
+      if (!record) { requestRefresh(); break; }
+      const state = record.audio;
+      const strip = strips.get(data.id);
+      // The delta omits has_audio, solo and AFV. Refresh if a strip might
+      // need to be created or no visible field explains the change.
+      if (!strip || (state.volume === data.volume && state.muted === data.muted &&
+        state.effective_on_air === data.effective_on_air && state.buses === data.buses)) requestRefresh();
+      Object.assign(state, data);
+      if (strip) updateStrip(strip);
+      break;
+    }
+    case 'AudioBusChanged': {
+      const strip = strips.get(data.bus);
+      if (strip) {
+        Object.assign(strip.state, data);
+        updateStrip(strip);
+      }
+      break;
+    }
+    case 'InputAdded': case 'InputRemoved': case 'InputReordered': case 'InputUpdated':
+    case 'ProductionSettingsChanged': case 'PresetLoaded': case 'StudioReset': case 'PresetDirtyChanged':
+      requestRefresh();
+      break;
+  }
+}
+
+async function api(path, method = 'GET', credential = authorization) {
+  return fetch(path, {
+    method, cache: 'no-store', credentials: 'omit',
+    headers: credential ? { Authorization: credential } : {},
+    signal: AbortSignal.timeout?.(8000),
+  });
+}
+function requestRefresh() {
+  if (!online()) return;
+  refreshNeeded = true;
+  if (refreshing || refreshTimer) return;
+  refreshTimer = setTimeout(refresh, 100);
+}
+async function refresh() {
+  refreshTimer = null;
+  const current = epoch;
+  const currentSocket = socket;
+  refreshing = true;
+  refreshNeeded = false;
+  try {
+    const response = await api('/api/v1/state?meters=true');
+    if (!response.ok) throw new Error();
+    const frame = await response.json();
+    if (current !== epoch || socket !== currentSocket || !online()) return;
+    if (frame.snapshot.revision >= Math.max(revision, tallyRevision)) {
+      applySnapshot(frame.snapshot, frame.meters);
+      showNotice('');
+    } else refreshNeeded = true;
+  } catch {
+    if (current === epoch && socket === currentSocket && online()) showNotice(t('unavailable'));
+  } finally {
+    if (current === epoch && socket === currentSocket) {
+      refreshing = false;
+      if (refreshNeeded) requestRefresh();
+    }
+  }
+}
+// Reconcile fields that have no dedicated event, including transition slot
+// configuration and input audio flags edited by another operator.
+setInterval(requestRefresh, 15000);
+
+function receive(frame) {
+  switch (frame.type) {
+    case 'snapshot':
+      if (!studio || frame.revision >= revision) {
+        connection = 'live';
+        retryDelay = 500;
+        renderStatus();
+        showNotice('');
+        applySnapshot(frame.snapshot, frame.meters);
+      }
+      break;
+    case 'event':
+      if (studio && frame.revision > baseline && frame.revision >= revision) {
+        revision = frame.revision;
+        applyEvent(frame.event, frame.revision);
+      }
+      break;
+    case 'tally':
+      if (studio && frame.revision > baseline) applyTally(frame, frame.revision, 0);
+      break;
+    case 'meters':
+      meters = frame.meters;
+      renderMeters();
+      break;
+    case 'ack': case 'error': {
+      const callback = pending.get(frame.id);
+      pending.delete(frame.id);
+      callback?.(frame.type === 'ack');
+      if (frame.type === 'error') {
+        showNotice(frame.message, Math.max(noticeCommandId, Number(frame.id ?? nextId)));
+      } else if (Number(frame.id) > noticeCommandId) showNotice('');
+      break;
+    }
+  }
+}
+
+function openLogin(problem) {
+  loginProblem = problem;
+  const basic = scheme === 'basic';
+  $('user-field').hidden = !basic;
+  $('user').required = basic;
+  $('secret').autocomplete = basic ? 'current-password' : 'off';
+  $('secret').value = '';
+  localize();
+  if (!$('login').open) $('login').showModal();
+}
+function stop() {
+  enabled = false;
+  ++epoch;
+  clearTimeout(retryTimer);
+  clearTimeout(refreshTimer);
+  refreshTimer = null;
+  refreshing = refreshNeeded = false;
+  const oldSocket = socket;
+  socket = undefined;
+  oldSocket?.close();
+  pending.clear();
+  studio = meters = lastTap = undefined;
+  direct = false;
+  pressed($('direct'), direct);
+  connection = 'offline';
+  renderStatus();
+  renderSnapshot();
+  showNotice('');
+}
+function lock() {
+  stop();
+  authorization = undefined;
+  writeStorage('sessionStorage', authKey, null);
+  $('credentials').reset();
+}
+function retry(current) {
+  if (!enabled || current !== epoch) return;
+  connection = 'retry';
+  direct = false;
+  pressed($('direct'), false);
+  renderStatus();
+  renderOutputs();
+  renderSwitcher();
+  for (const strip of strips.values()) {
+    strip.dragging = null;
+    strip.committing = null;
+    updateStrip(strip);
+  }
+  lastTap = null;
+  retryTimer = setTimeout(() => connect(current), retryDelay);
+  retryDelay = Math.min(retryDelay * 2, 5000);
+}
+async function connect(current) {
+  try {
+    if (!scheme) {
+      const response = await api('/api/v1/controller/auth-info', 'GET', null);
+      if (!response.ok) throw new Error();
+      const info = await response.json();
+      if (current !== epoch) return;
+      scheme = info.auth_required ? info.scheme : 'none';
+      const stored = readStorage('sessionStorage', authKey);
+      if (scheme !== 'none' && stored?.toLowerCase().startsWith(scheme + ' ')) authorization = stored;
+    }
+    const protocols = ['openmix-v1'];
+    if (scheme !== 'none') {
+      if (!authorization) {
+        stop();
+        openLogin();
+        return;
+      }
+      const response = await api('/api/v1/ws-ticket', 'POST');
+      if (current !== epoch) return;
+      if (response.status === 401) {
+        lock();
+        openLogin('denied');
+        return;
+      }
+      if (!response.ok) throw new Error();
+      const { ticket } = await response.json();
+      if (current !== epoch) return;
+      protocols.push('openmix-ticket.' + ticket);
+      writeStorage('sessionStorage', authKey, authorization);
+    }
+    const url = new URL('/api/v1/ws', location.href);
+    url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const client = new WebSocket(url, protocols);
+    socket = client;
+    const deadline = setTimeout(() => client.close(), 8000);
+    client.onopen = () => {
+      if (socket !== client) return;
+      client.send(JSON.stringify({ type: 'subscribe', streams: ['events', 'tally', 'meters'], meter_interval_ms: 50 }));
+    };
+    client.onmessage = ({ data }) => {
+      if (socket !== client) return;
+      const frame = JSON.parse(data);
+      if (frame.type === 'snapshot') {
+        clearTimeout(deadline);
+        if (connection !== 'live') studio = undefined;
+      }
+      receive(frame);
+    };
+    client.onclose = () => {
+      clearTimeout(deadline);
+      if (socket !== client) return;
+      socket = undefined;
+      pending.clear();
+      clearTimeout(refreshTimer);
+      refreshTimer = null;
+      refreshing = refreshNeeded = false;
+      retry(current);
+    };
+  } catch {
+    retry(current);
+  }
+}
+function start() {
+  enabled = true;
+  retryDelay = 500;
+  connection = 'retry';
+  renderStatus();
+  connect(++epoch);
+}
+
+function localize() {
+  document.documentElement.lang = lang === 'pt' ? 'pt-BR' : 'en';
+  for (const item of document.querySelectorAll('[data-text]')) item.textContent = t(item.dataset.text);
+  for (const { control, description } of transports) label(control, t(description));
+  label(ftb, t('black'));
+  label($('transition-progress'), t('progress'));
+  $('secret-label').textContent = t(scheme === 'basic' ? 'password' : 'token');
+  $('login-error').textContent = loginProblem ? t(loginProblem) : '';
+  $('login-error').hidden = !loginProblem;
+  renderStatus();
+  renderSwitcher();
+  for (const strip of strips.values()) localizeStrip(strip);
+  for (const card of inputCards.values()) localizeMeter(card.peaks);
+}
+$('language').onclick = () => {
+  lang = lang === 'pt' ? 'en' : 'pt';
+  writeStorage('localStorage', languageKey, lang);
+  localize();
+};
+$('mix').onchange = (event) => { mix = Number(event.target.value); lastTap = null; renderSwitcher(); };
+$('direct').onclick = () => { direct = !direct; lastTap = null; pressed($('direct'), direct); };
+$('cut').onclick = () => run('Cut', { Mix: mix });
+$('lock').onclick = () => {
+  if (enabled) lock();
+  else if (scheme && scheme !== 'none') openLogin();
+  else start();
+};
+$('cancel-login').onclick = () => $('login').close();
+$('login').addEventListener('close', () => $('credentials').reset());
+$('credentials').onsubmit = (event) => {
+  event.preventDefault();
+  const secret = $('secret').value;
+  if (scheme === 'basic') {
+    const bytes = new TextEncoder().encode($('user').value + ':' + secret);
+    authorization = 'Basic ' + btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''));
+  } else {
+    authorization = 'Bearer ' + secret.trim();
+  }
+  $('login').close();
+  start();
+};
+for (const tab of $('views').querySelectorAll('button')) {
+  tab.onclick = () => {
+    $('controller').dataset.view = tab.dataset.view;
+    for (const item of $('views').querySelectorAll('button')) pressed(item, item === tab);
+  };
+}
+localize();
+renderOutputs();
+start();
+</script>
+</body>
+</html>

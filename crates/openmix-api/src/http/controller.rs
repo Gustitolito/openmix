@@ -1,0 +1,160 @@
+use std::{
+    collections::VecDeque,
+    sync::{Arc, LazyLock, Mutex},
+    time::Duration,
+};
+
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{Html, IntoResponse, Redirect, Response},
+};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+use tokio::time::Instant;
+use uuid::Uuid;
+
+use crate::{AuthMode, server::ServerState};
+
+const SHELL: &str = include_str!("controller.html");
+const TICKET_TTL: Duration = Duration::from_secs(30);
+const MAX_TICKETS: usize = 64;
+const NO_STORE: [(header::HeaderName, &str); 1] = [(header::CACHE_CONTROL, "no-store")];
+
+static INLINE_HASHES: LazyLock<(String, String)> =
+    LazyLock::new(|| (inline_hash("script"), inline_hash("style")));
+
+fn inline_hash(tag: &str) -> String {
+    let (_, rest) = SHELL
+        .split_once(&format!("<{tag}>"))
+        .expect("inline element");
+    let (content, _) = rest
+        .split_once(&format!("</{tag}>"))
+        .expect("closing element");
+    let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
+    STANDARD.encode(Sha256::digest(normalized))
+}
+
+pub(super) async fn redirect() -> Redirect {
+    Redirect::temporary("/controller")
+}
+
+pub(super) async fn shell(headers: HeaderMap) -> Response {
+    // Request policy has already checked this authority. Restrict its spelling
+    // to host-source syntax before interpolating it into a CSP directive.
+    let Some(host) = super::host_header(&headers).filter(|authority| {
+        let host = authority.host();
+        super::host_ip(host).is_some()
+            || host
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+    }) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let (script, style) = &*INLINE_HASHES;
+    let csp = format!(
+        "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; \
+         script-src 'sha256-{script}'; style-src 'sha256-{style}'; \
+         connect-src 'self' ws://{host} wss://{host}; img-src 'self' data:"
+    );
+    (
+        [
+            (
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_str(&csp).expect("ASCII policy"),
+            ),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+            (
+                header::REFERRER_POLICY,
+                HeaderValue::from_static("no-referrer"),
+            ),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        ],
+        Html(SHELL),
+    )
+        .into_response()
+}
+
+pub(super) async fn auth_info(State(state): State<Arc<ServerState>>) -> impl IntoResponse {
+    let scheme = match state.config.auth.mode {
+        AuthMode::None => "none",
+        AuthMode::BearerToken { .. } => "bearer",
+        AuthMode::Basic { .. } => "basic",
+    };
+    (
+        NO_STORE,
+        Json(json!({"auth_required": scheme != "none", "scheme": scheme})),
+    )
+}
+
+pub(super) async fn issue_ticket(State(state): State<Arc<ServerState>>) -> impl IntoResponse {
+    let ticket = state.tickets.issue();
+    (
+        NO_STORE,
+        Json(json!({"ticket": ticket, "expires_in_secs": TICKET_TTL.as_secs()})),
+    )
+}
+
+pub(super) fn consume_ticket(state: &ServerState, headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .filter_map(|protocol| protocol.trim().strip_prefix("openmix-ticket."))
+        .any(|ticket| state.tickets.consume(ticket))
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct TicketCache(Mutex<VecDeque<Ticket>>);
+
+#[derive(Debug)]
+struct Ticket {
+    digest: [u8; 32],
+    expires: Instant,
+}
+
+impl TicketCache {
+    fn issue(&self) -> String {
+        let mut random = [0; 32];
+        // Select eight fully random octets from each v4 UUID, skipping
+        // the version and variant octets.
+        for chunk in random.as_chunks_mut::<8>().0 {
+            let uuid = Uuid::new_v4();
+            chunk[..6].copy_from_slice(&uuid.as_bytes()[..6]);
+            chunk[6..].copy_from_slice(&uuid.as_bytes()[9..11]);
+        }
+        let ticket = URL_SAFE_NO_PAD.encode(random);
+        let mut entries = self.0.lock().expect("ticket cache");
+        let now = Instant::now();
+        entries.retain(|entry| entry.expires > now);
+        if entries.len() == MAX_TICKETS {
+            entries.pop_front();
+        }
+        entries.push_back(Ticket {
+            digest: Sha256::digest(ticket.as_bytes()).into(),
+            expires: now + TICKET_TTL,
+        });
+        ticket
+    }
+
+    fn consume(&self, ticket: &str) -> bool {
+        let digest: [u8; 32] = Sha256::digest(ticket.as_bytes()).into();
+        let mut entries = self.0.lock().expect("ticket cache");
+        let now = Instant::now();
+        entries.retain(|entry| entry.expires > now);
+        let index = entries
+            .iter()
+            .position(|entry| bool::from(entry.digest.ct_eq(&digest)));
+        index.and_then(|index| entries.remove(index)).is_some()
+    }
+}

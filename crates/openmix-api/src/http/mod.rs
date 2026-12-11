@@ -1,7 +1,10 @@
 //! Compatibility HTTP endpoints and native v1 REST.
 mod calls;
+mod controller;
 pub mod query;
 mod websocket;
+
+pub(crate) use controller::TicketCache;
 
 use std::{
     net::IpAddr,
@@ -27,7 +30,7 @@ use crate::{
     ApiError, HttpErrorMode,
     auth::{verify_http_authorization, www_authenticate_header_value},
     functions::function_catalog,
-    server::ServerState,
+    server::{LocalSocketIp, ServerState},
     shortcuts::{ShortcutRule, TriggerSource},
 };
 use query::{CaseInsensitiveParams, FunctionParams, extract_function_params};
@@ -58,7 +61,13 @@ pub(crate) fn router(state: &Arc<ServerState>) -> Result<Router, ApiError> {
         .route("/api/v1/shortcuts", get(list_rules).post(upsert_rule))
         .route("/api/v1/shortcuts/{id}", delete(delete_rule))
         .route("/api/v1/ws", get(websocket::upgrade))
+        .route("/api/v1/ws-ticket", post(controller::issue_ticket))
         .route_layer(middleware::from_fn_with_state(state.clone(), authorize))
+        .route("/", get(controller::redirect))
+        .route("/controller", get(controller::shell))
+        .route("/controller/", get(controller::shell))
+        .route("/web", get(controller::shell))
+        .route("/api/v1/controller/auth-info", get(controller::auth_info))
         .layer(
             CorsLayer::new()
                 .allow_origin(cors)
@@ -76,6 +85,7 @@ pub(crate) fn router(state: &Arc<ServerState>) -> Result<Router, ApiError> {
 
 struct RequestPolicy {
     bind_ip: IpAddr,
+    allow_local_interface: bool,
     hosts: Vec<Authority>,
     origins: Vec<HeaderValue>,
 }
@@ -101,15 +111,18 @@ impl RequestPolicy {
             .collect::<Result<_, _>>()?;
         Ok(Self {
             bind_ip: config.effective_http_bind().ip(),
+            allow_local_interface: config.http_bind.ip().is_unspecified() && config.allow_lan_bind,
             hosts,
             origins,
         })
     }
 
-    fn allows_host(&self, authority: &Authority) -> bool {
+    fn allows_host(&self, authority: &Authority, local: Option<&LocalSocketIp>) -> bool {
         let host = authority.host();
         is_loopback_host(host)
             || (!self.bind_ip.is_unspecified() && host_ip(host) == Some(self.bind_ip))
+            || (self.allow_local_interface
+                && local.is_some_and(|ip| host_ip(host) == Some(ip.0.to_canonical())))
             || self.hosts.iter().any(|allowed| {
                 host.eq_ignore_ascii_case(allowed.host())
                     && allowed
@@ -173,7 +186,9 @@ async fn validate_request(
     next: Next,
 ) -> Response {
     let headers = request.headers();
-    let Some(host) = host_header(headers).filter(|host| policy.allows_host(host)) else {
+    let Some(host) = host_header(headers)
+        .filter(|host| policy.allows_host(host, request.extensions().get::<LocalSocketIp>()))
+    else {
         return StatusCode::FORBIDDEN.into_response();
     };
     let mut origins = headers.get_all(header::ORIGIN).iter();
@@ -207,6 +222,9 @@ async fn authorize(
         .and_then(|v| v.to_str().ok());
     if let Err(err) =
         verify_http_authorization(&state.config.auth, authorization, path == "/api/v1/health")
+        && !(request.method() == Method::GET
+            && path == "/api/v1/ws"
+            && controller::consume_ticket(&state, request.headers()))
     {
         let mut response = error(
             &err,
@@ -501,5 +519,23 @@ async fn delete_rule(
             Json(json!({"ok":false,"code":"ShortcutNotFound","message":"shortcut not found"})),
         )
             .into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wildcard_host_accepts_ipv4_for_mapped_local_address() {
+        let policy = RequestPolicy::new(&crate::ApiConfig {
+            http_bind: "[::]:0".parse().unwrap(),
+            allow_lan_bind: true,
+            ..crate::ApiConfig::default()
+        })
+        .unwrap();
+        let local = LocalSocketIp("::ffff:192.0.2.10".parse().unwrap());
+        assert!(policy.allows_host(&"192.0.2.10:8080".parse().unwrap(), Some(&local)));
+        assert!(!policy.allows_host(&"192.0.2.11:8080".parse().unwrap(), Some(&local)));
     }
 }

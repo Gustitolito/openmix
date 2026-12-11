@@ -1,7 +1,7 @@
 //! Listener lifecycle shared by HTTP, WebSocket and TCP.
 use std::{
     io,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -15,6 +15,7 @@ use tokio::{
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
+use crate::http::TicketCache;
 use crate::{ApiConfig, ApiDispatcher, ApiError, AuthMode, CommandSink, shortcuts::ShortcutEngine};
 
 const HTTP_HEADER_TIMEOUT: Duration = Duration::from_secs(5);
@@ -57,7 +58,11 @@ pub(crate) struct ServerState {
     pub ws_clients: Arc<AtomicUsize>,
     pub tcp_clients: Arc<AtomicUsize>,
     pub sessions: TaskTracker,
+    pub tickets: TicketCache,
 }
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LocalSocketIp(pub IpAddr);
 
 impl ServerState {
     pub fn dispatcher(&self) -> &ApiDispatcher {
@@ -142,6 +147,7 @@ impl ApiServer {
             ws_clients: Arc::default(),
             tcp_clients: Arc::default(),
             sessions: TaskTracker::new(),
+            tickets: TicketCache::default(),
             config,
             shortcuts,
             shutdown: shutdown.clone(),
@@ -226,7 +232,14 @@ async fn listen_http(
             () = shutdown.cancelled() => break,
             _ = clients.join_next(), if !clients.is_empty() => {},
             (stream, _) = accept_with_retry("HTTP", || listener.accept()), if clients.len() < max_connections => {
-                let service = hyper_util::service::TowerToHyperService::new(app.clone());
+                let local_ip = stream.local_addr().ok().map(|addr| LocalSocketIp(addr.ip()));
+                let router = hyper_util::service::TowerToHyperService::new(app.clone());
+                let service = hyper::service::service_fn(move |mut request: hyper::Request<_>| {
+                    if let Some(ip) = local_ip {
+                        request.extensions_mut().insert(ip);
+                    }
+                    hyper::service::Service::call(&router, request)
+                });
                 let token = shutdown.clone();
                 clients.spawn(async move {
                     let mut connection = std::pin::pin!(hyper::server::conn::http1::Builder::new()

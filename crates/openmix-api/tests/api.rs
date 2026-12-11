@@ -1,9 +1,15 @@
 use std::{
-    net::{Ipv4Addr, SocketAddr},
+    io::{ErrorKind, Write},
+    net::{Ipv4Addr, SocketAddr, UdpSocket},
+    process::{Command, Stdio},
     sync::Arc,
     time::Duration,
 };
 
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use futures_util::{SinkExt, StreamExt};
 use openmix_api::{
     ApiAuthConfig, ApiConfig, ApiDispatchError, ApiDispatcher, ApiServer, ApiServerHandle,
@@ -17,17 +23,26 @@ use openmix_api::{
 };
 use openmix_core::{
     AudioMeterFrame, CallConnectionState, CallRuntimeStatus, CoreCommand as C, InputCategory,
-    InputId, InputSourceConfig as Source, InputState, InputTarget, MixId, ProductionSettings,
-    SourceHealth, StudioEngine, StudioEvent, StudioSnapshot,
+    InputId, InputSourceConfig as Source, InputState, InputTarget, LayerConfig, LayerSlot, MixId,
+    OverlayChannel, ProductionSettings, SourceHealth, StudioEngine, StudioEvent, StudioSnapshot,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpStream,
     task::JoinHandle,
     time::{self, Instant},
 };
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{
+        Error as WsError, Message,
+        client::IntoClientRequest,
+        handshake::client::Response as WsResponse,
+        http::{HeaderValue, header},
+    },
+};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -153,6 +168,13 @@ impl Http {
     fn json(&self) -> Value {
         serde_json::from_str(&self.body).unwrap_or_else(|err| panic!("{err}: {}", self.body))
     }
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.trim())
+    }
 }
 
 async fn http(addr: SocketAddr, method: &str, path: &str, headers: &str, body: &str) -> Http {
@@ -181,6 +203,493 @@ async fn http_with_host(
 async fn get(server: &ApiServerHandle, path: &str) -> Http {
     http(server.http_addr, "GET", path, "", "").await
 }
+
+const CONTROLLER_AUTH_INFO: &str = "/api/v1/controller/auth-info";
+const WS_TICKET: &str = "/api/v1/ws-ticket";
+const CONTROLLER_BEARER: &str = "controller-fixture-bearer-secret";
+const CONTROLLER_BEARER_HEADER: &str = "Authorization: Bearer controller-fixture-bearer-secret\r\n";
+
+fn layered_controller_studio() -> (StudioEngine, InputId, InputId) {
+    let mut engine = StudioEngine::new(ProductionSettings::default());
+    let [program, overlay, preview, program_layer, overlay_layer] =
+        std::array::from_fn(|_| InputId::new());
+    for (id, title) in [
+        (program, "Camera"),
+        (overlay, "Overlay"),
+        (preview, "Preview"),
+        (program_layer, "Camera Layer"),
+        (overlay_layer, "Overlay Layer"),
+    ] {
+        engine
+            .apply(C::AddInput {
+                id: Some(id),
+                title: title.into(),
+                short_title: None,
+                category: InputCategory::None,
+                source: if id == program {
+                    Source::VideoFile {
+                        path: "intro.mp4".into(),
+                    }
+                } else {
+                    Source::Blank
+                },
+                insert_at: None,
+                auto_assign_bus: true,
+            })
+            .unwrap();
+    }
+    for command in [
+        C::SetLayer {
+            parent: program,
+            layer_slot: LayerSlot::L1,
+            layer: Some(LayerConfig::new(program_layer)),
+        },
+        C::SetLayer {
+            parent: overlay,
+            layer_slot: LayerSlot::L2,
+            layer: Some(LayerConfig::new(overlay_layer)),
+        },
+        C::CutDirect {
+            mix: MixId::Main,
+            input: program,
+        },
+        C::SetPreview {
+            mix: MixId::Main,
+            input: preview,
+        },
+        C::OverlayIn {
+            channel: OverlayChannel::Channel1,
+            input: overlay,
+        },
+    ] {
+        engine.apply(command).unwrap();
+    }
+    (engine, program, program_layer)
+}
+
+fn controller_script_fixture() -> String {
+    let (mut engine, program, program_layer) = layered_controller_studio();
+    let snapshot: StudioSnapshot = engine.snapshot();
+    let mut meters = AudioMeterFrame::default();
+    meters.inputs.entry(program).or_default().peak_left = 0.25;
+    let snapshot_frame = serde_json::to_string(&json!({
+        "type": "snapshot", "revision": snapshot.revision, "snapshot": snapshot, "meters": meters,
+    }))
+    .unwrap();
+
+    let mut event_frames = serde_json::Map::new();
+    let mut tally_frame = String::new();
+    for (group, command) in [
+        (
+            "preview",
+            C::SetPreview {
+                mix: MixId::Main,
+                input: program_layer,
+            },
+        ),
+        (
+            "overlay",
+            C::OverlayOff {
+                channel: OverlayChannel::Channel1,
+            },
+        ),
+        ("output", C::SetRecording { active: true }),
+        (
+            "audio",
+            C::SetInputVolume {
+                id: program,
+                volume: 61.0,
+            },
+        ),
+        (
+            "capability",
+            C::ReportInputAudioCapability {
+                id: program_layer,
+                has_audio: true,
+            },
+        ),
+    ] {
+        let outcome = engine.apply(command).unwrap();
+        let frames: Vec<_> = outcome
+            .events
+            .into_iter()
+            .map(|event| {
+                serde_json::to_string(&json!({
+                    "type": "event", "revision": event.revision, "timestamp_us": event.timestamp_us,
+                    "event": event.kind,
+                }))
+                .unwrap()
+            })
+            .collect();
+        event_frames.insert(group.into(), json!(frames));
+        if group == "overlay" {
+            let state = engine.snapshot();
+            let main = &state.mixes[0];
+            tally_frame = serde_json::to_string(&json!({
+                "type": "tally", "revision": state.revision, "tally_string": state.tally_string(),
+                "program": main.program, "preview": main.preview,
+            }))
+            .unwrap();
+        }
+    }
+    meters.inputs.get_mut(&program).unwrap().peak_left = 0.75;
+    let meter_frame = serde_json::to_string(&json!({"type": "meters", "meters": meters})).unwrap();
+    let refresh_response =
+        serde_json::to_string(&json!({"snapshot": engine.snapshot(), "meters": meters})).unwrap();
+    serde_json::to_string(&json!({
+        "html": include_str!("../src/http/controller.html"),
+        "snapshot": snapshot_frame, "events": event_frames, "tally": tally_frame,
+        "meters": meter_frame, "refresh": refresh_response, "initialTally": snapshot.tally_string(),
+    }))
+    .unwrap()
+}
+
+#[test]
+fn controller_script_handles_real_serialized_snapshot_with_layers() {
+    let fixture = controller_script_fixture();
+    let mut node = match Command::new("node")
+        .args([
+            "--unhandled-rejections=strict",
+            "-e",
+            include_str!("controller_script.js"),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(node) => node,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            eprintln!("skipping controller script test: node is absent from PATH");
+            return;
+        }
+        Err(err) => panic!("could not launch node: {err}"),
+    };
+    let written = node.stdin.take().unwrap().write_all(fixture.as_bytes());
+    let output = node.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "controller script failed ({})\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    written.unwrap();
+}
+
+fn controller_bearer_config() -> ApiConfig {
+    ApiConfig {
+        auth: ApiAuthConfig {
+            mode: AuthMode::BearerToken {
+                token: CONTROLLER_BEARER.into(),
+            },
+            ..ApiAuthConfig::default()
+        },
+        ..ApiConfig::default()
+    }
+}
+
+#[tokio::test]
+async fn controller_aliases_serve_the_same_secret_free_shell_with_strict_csp() {
+    let mut config = controller_bearer_config();
+    config.http_allowed_hosts = vec!["controller.example:8443".into()];
+    let fixture = Fixture::new(config, 256).await;
+    let server = fixture.start().await;
+    let host = "controller.example:8443";
+    let addr = server.http_addr;
+    let mut bodies = Vec::new();
+    for path in ["/controller", "/controller/", "/web"] {
+        let response = http_with_host(addr, host, "GET", path, "", "").await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.header("content-type"),
+            Some("text/html; charset=utf-8")
+        );
+        assert_eq!(response.header("cache-control"), Some("no-store"));
+        assert_eq!(response.header("x-content-type-options"), Some("nosniff"));
+        assert_eq!(response.header("referrer-policy"), Some("no-referrer"));
+        assert!(response.body.contains("OpenMix Controller"));
+        assert!(!response.body.contains(CONTROLLER_BEARER));
+        assert!(!response.body.contains("Camera & One"));
+        assert!(!response.body.contains("https://"));
+        assert!(!response.body.contains("innerHTML"));
+        let hash = |tag: &str| {
+            let inline = response.body.split_once(&format!("<{tag}>")).unwrap().1;
+            let content = inline.split_once(&format!("</{tag}>")).unwrap().0;
+            STANDARD.encode(Sha256::digest(
+                content.replace("\r\n", "\n").replace('\r', "\n"),
+            ))
+        };
+        let expected = format!(
+            "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; \
+             script-src 'sha256-{}'; style-src 'sha256-{}'; \
+             connect-src 'self' ws://{host} wss://{host}; img-src 'self' data:",
+            hash("script"),
+            hash("style"),
+        );
+        assert_eq!(
+            response.header("content-security-policy"),
+            Some(expected.as_str())
+        );
+        bodies.push(response.body);
+    }
+    assert!(bodies.windows(2).all(|pair| pair[0] == pair[1]));
+    let redirect = get(&server, "/").await;
+    assert_eq!(redirect.status(), 307);
+    assert_eq!(redirect.header("location"), Some("/controller"));
+    fixture.finish(server).await;
+}
+
+#[tokio::test]
+async fn controller_auth_discovery_exposes_only_the_scheme() {
+    for (mode, scheme) in [
+        (AuthMode::None, "none"),
+        (controller_bearer_config().auth.mode, "bearer"),
+        (
+            AuthMode::Basic {
+                username: "controller-fixture-user".into(),
+                password: "controller-fixture-password".into(),
+            },
+            "basic",
+        ),
+    ] {
+        let fixture = Fixture::new(
+            ApiConfig {
+                auth: ApiAuthConfig {
+                    mode,
+                    ..ApiAuthConfig::default()
+                },
+                ..ApiConfig::default()
+            },
+            256,
+        )
+        .await;
+        let server = fixture.start().await;
+        let response = get(&server, CONTROLLER_AUTH_INFO).await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.json(),
+            json!({"auth_required": scheme != "none", "scheme": scheme})
+        );
+        let credentials = if scheme == "basic" {
+            let shell = get(&server, "/controller").await;
+            assert!(!shell.body.contains("controller-fixture-user"));
+            assert!(!shell.body.contains("controller-fixture-password"));
+            format!(
+                "Authorization: Basic {}\r\n",
+                STANDARD.encode("controller-fixture-user:controller-fixture-password")
+            )
+        } else if scheme == "bearer" {
+            CONTROLLER_BEARER_HEADER.into()
+        } else {
+            String::new()
+        };
+        let response = http(server.http_addr, "POST", WS_TICKET, &credentials, "").await;
+        assert_eq!(response.status(), 200);
+        fixture.finish(server).await;
+    }
+}
+
+async fn issue_controller_ticket(server: &ApiServerHandle) -> String {
+    let response = http(
+        server.http_addr,
+        "POST",
+        WS_TICKET,
+        CONTROLLER_BEARER_HEADER,
+        "",
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    let json = response.json();
+    assert_eq!(json["expires_in_secs"], 30);
+    let ticket = json["ticket"].as_str().unwrap();
+    assert_eq!(URL_SAFE_NO_PAD.decode(ticket).unwrap().len(), 32);
+    ticket.into()
+}
+
+async fn controller_ws(
+    server: &ApiServerHandle,
+    protocols: Option<&str>,
+    authorization: Option<&str>,
+) -> Result<(Ws, WsResponse), WsError> {
+    let mut request = format!("ws://{}/api/v1/ws", server.http_addr)
+        .into_client_request()
+        .unwrap();
+    for (name, value) in [
+        (header::SEC_WEBSOCKET_PROTOCOL, protocols),
+        (header::AUTHORIZATION, authorization),
+    ] {
+        if let Some(value) = value {
+            request
+                .headers_mut()
+                .insert(name, HeaderValue::from_str(value).unwrap());
+        }
+    }
+    time::timeout(DEADLINE, connect_async(request))
+        .await
+        .unwrap()
+}
+
+fn assert_ws_unauthorized(result: &Result<(Ws, WsResponse), WsError>) {
+    let Err(WsError::Http(response)) = result else {
+        panic!("expected HTTP authentication rejection, got {result:?}");
+    };
+    assert_eq!(response.status(), 401);
+    assert_eq!(
+        response.headers()[header::WWW_AUTHENTICATE],
+        "Bearer realm=\"OpenMix\""
+    );
+}
+
+#[tokio::test]
+async fn controller_ticket_is_protected_single_use_and_never_negotiated() {
+    let fixture = Fixture::new(controller_bearer_config(), 256).await;
+    let server = fixture.start().await;
+    let plain = get(&server, "/api/v1/ws").await;
+    assert_eq!(plain.status(), 401);
+    assert_eq!(
+        plain.header("www-authenticate"),
+        Some("Bearer realm=\"OpenMix\"")
+    );
+    let unauthorized = http(server.http_addr, "POST", WS_TICKET, "", "").await;
+    assert_eq!(unauthorized.status(), 401);
+    assert_eq!(
+        unauthorized.header("www-authenticate"),
+        plain.header("www-authenticate")
+    );
+    let ticket = issue_controller_ticket(&server).await;
+    let protocols = format!("openmix-v1, openmix-ticket.{ticket}");
+    let ticket_header = format!("Sec-WebSocket-Protocol: {protocols}\r\n");
+    for (method, path) in [
+        ("GET", "/api/v1/state"),
+        ("POST", WS_TICKET),
+        ("HEAD", "/api/v1/ws"),
+    ] {
+        assert_eq!(
+            http(server.http_addr, method, path, &ticket_header, "")
+                .await
+                .status(),
+            401
+        );
+    }
+    assert_ws_unauthorized(
+        &controller_ws(&server, Some("openmix-v1, openmix-ticket.invalid"), None).await,
+    );
+    let (legacy, response) =
+        controller_ws(&server, None, Some(&format!("Bearer {CONTROLLER_BEARER}")))
+            .await
+            .unwrap();
+    assert!(
+        !response
+            .headers()
+            .contains_key(header::SEC_WEBSOCKET_PROTOCOL)
+    );
+    drop(legacy);
+    let (first, second) = tokio::join!(
+        controller_ws(&server, Some(&protocols), None),
+        controller_ws(&server, Some(&protocols), None),
+    );
+    let (accepted, rejected) = if first.is_ok() {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_ws_unauthorized(&rejected);
+    let (mut ws, response) = accepted.unwrap();
+    assert_eq!(
+        response.headers()[header::SEC_WEBSOCKET_PROTOCOL],
+        "openmix-v1"
+    );
+    assert!(!format!("{:?}", response.headers()).contains(&ticket));
+    let snapshot = time::timeout(DEADLINE, ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let snapshot: Value = serde_json::from_str(snapshot.to_text().unwrap()).unwrap();
+    assert_eq!(snapshot["type"], "snapshot");
+    assert_ws_unauthorized(&controller_ws(&server, Some(&protocols), None).await);
+    drop(ws);
+    fixture.finish(server).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn controller_ticket_expiry_and_oldest_eviction() {
+    let fixture = Fixture::new(controller_bearer_config(), 256).await;
+    let server = fixture.start().await;
+    let stale = issue_controller_ticket(&server).await;
+    time::advance(Duration::from_secs(30)).await;
+    let protocols = format!("openmix-v1, openmix-ticket.{stale}");
+    assert_ws_unauthorized(&controller_ws(&server, Some(&protocols), None).await);
+    let oldest = issue_controller_ticket(&server).await;
+    let mut newest = String::new();
+    for _ in 0..64 {
+        newest = issue_controller_ticket(&server).await;
+    }
+    let protocols = format!("openmix-v1, openmix-ticket.{oldest}");
+    assert_ws_unauthorized(&controller_ws(&server, Some(&protocols), None).await);
+    let protocols = format!("openmix-v1, openmix-ticket.{newest}");
+    let (ws, _) = controller_ws(&server, Some(&protocols), None)
+        .await
+        .unwrap();
+    drop(ws);
+    fixture.finish(server).await;
+}
+
+#[tokio::test]
+async fn wildcard_lan_binding_accepts_the_local_ip_and_rejects_foreign_hosts() {
+    let mut fixture = Fixture::new(ApiConfig::default(), 256).await;
+    fixture.config.http_bind = (Ipv4Addr::UNSPECIFIED, 0).into();
+    fixture.config.allow_lan_bind = true;
+    let server = fixture.start().await;
+    assert!(server.http_addr.ip().is_unspecified());
+    let port = server.http_addr.port();
+    let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    assert_eq!(
+        http(loopback, "GET", "/controller", "", "").await.status(),
+        200
+    );
+    for host in ["rebind.example", "192.0.2.99"] {
+        assert_eq!(
+            http_with_host(loopback, host, "GET", "/controller", "", "")
+                .await
+                .status(),
+            403
+        );
+    }
+    // UDP connect selects a local interface without sending a datagram.
+    // Loopback-only machines still exercise the listener above.
+    if let Ok(route) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+        && route.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).is_ok()
+        && let Ok(local) = route.local_addr()
+        && !local.ip().is_loopback()
+    {
+        let interface = SocketAddr::new(local.ip(), port);
+        let origin = format!("Origin: http://{interface}\r\n");
+        assert_eq!(
+            http(interface, "GET", "/controller", &origin, "")
+                .await
+                .status(),
+            200
+        );
+        assert_eq!(
+            http_with_host(
+                loopback,
+                &interface.to_string(),
+                "GET",
+                "/controller",
+                "",
+                ""
+            )
+            .await
+            .status(),
+            403
+        );
+    }
+    fixture.finish(server).await;
+}
+
 async fn post(server: &ApiServerHandle, path: &str, value: Value) -> Http {
     http(
         server.http_addr,
