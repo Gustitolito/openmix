@@ -372,6 +372,7 @@ struct NativeCapture {
     frames: Arc<FrameQueue>,
     worker: Option<JoinHandle<()>>,
     done: Receiver<()>,
+    errors: Receiver<VideoError>,
     stop: Arc<AtomicBool>,
     held: Option<Arc<VideoFrame>>,
     telemetry: SourceTelemetry,
@@ -392,6 +393,7 @@ impl NativeCapture {
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = bounded(1);
         let (done_tx, done) = bounded(0);
+        let (errors_tx, errors) = bounded(1);
         let writer = CaptureWriter {
             stop: stop.clone(),
             frames: frames.clone(),
@@ -405,7 +407,8 @@ impl NativeCapture {
                 let _done = done_tx;
                 let _slot = slot;
                 if let Err(error) = writer.run(api, &target, cursor, &ready_tx) {
-                    let _ = ready_tx.try_send(Err(error));
+                    let _ = ready_tx.try_send(Err(error.clone()));
+                    let _ = errors_tx.try_send(error);
                 }
             })
             .map_err(|err| capture_error(api.name(), &err.to_string()))?;
@@ -414,6 +417,7 @@ impl NativeCapture {
             frames,
             worker: Some(worker),
             done,
+            errors,
             stop,
             held: None,
             telemetry: SourceTelemetry {
@@ -425,7 +429,12 @@ impl NativeCapture {
         };
         if let Err(error) = ready_rx
             .recv_timeout(Duration::from_secs(2))
-            .unwrap_or_else(|err| Err(capture_error(api.name(), &err.to_string())))
+            .unwrap_or_else(|err| {
+                Err(capture_error(
+                    api.name(),
+                    &format!("No initial frame: {err}"),
+                ))
+            })
         {
             source.shutdown();
             return Err(error);
@@ -462,7 +471,11 @@ impl VideoSource for NativeCapture {
             self.telemetry.frames_repeated_cadence += 1;
         }
         if self.worker.as_ref().is_none_or(JoinHandle::is_finished) {
-            self.telemetry.health = SourceHealth::Disconnected;
+            if let Ok(error) = self.errors.try_recv() {
+                self.telemetry.health = SourceHealth::Error(error.to_string());
+            } else if !matches!(self.telemetry.health, SourceHealth::Error(_)) {
+                self.telemetry.health = SourceHealth::Disconnected;
+            }
         }
         self.telemetry.frames_presented += u64::from(self.held.is_some());
         self.held.clone()
@@ -537,14 +550,9 @@ impl CaptureWriter {
         let context = |err| os_error(api.name(), &err);
         let _apartment = Apartment::mta().map_err(context)?;
         let mut capture = match api {
-            CaptureApi::Wgc => {
-                CaptureSession::Wgc(WgcSession::open(target, cursor).map_err(context)?)
-            }
+            CaptureApi::Wgc => CaptureSession::Wgc(WgcSession::open(target, cursor)?),
             CaptureApi::Dxgi => CaptureSession::Dxgi(DxgiSession::open(target).map_err(context)?),
         };
-        if ready.send(Ok(())).is_err() {
-            return Ok(());
-        }
         let duration = Rational::frame_period(self.rate);
         let period = Duration::from_nanos(
             u64::from(self.rate.den) * 1_000_000_000 / u64::from(self.rate.num),
@@ -553,6 +561,10 @@ impl CaptureWriter {
         let mut due = epoch;
         let mut sequence = 0;
         while !self.stop.load(Ordering::Acquire) {
+            if matches!(&capture, CaptureSession::Wgc(session) if session.closed.load(Ordering::Acquire))
+            {
+                break;
+            }
             if let Some(wait) = due.checked_duration_since(Instant::now()) {
                 thread::park_timeout(wait);
                 continue;
@@ -568,6 +580,9 @@ impl CaptureWriter {
             if let Some(frame) = capture.next_frame(&self.pool, stamp)? {
                 sequence += 1;
                 let _ = self.frames.try_push(frame);
+                if sequence == 1 && ready.send(Ok(())).is_err() {
+                    return Ok(());
+                }
                 let now = Instant::now();
                 due = (due + period).max(now.checked_sub(period / 2).unwrap_or(now));
             }
@@ -617,33 +632,49 @@ struct WgcSession {
     wake: Receiver<()>,
     closed: Arc<AtomicBool>,
     size: SizeInt32,
+    window: Option<u64>,
 }
 
 impl WgcSession {
-    fn open(target: &ScreenCaptureTarget, cursor: bool) -> windows::core::Result<Self> {
-        if !GraphicsCaptureSession::IsSupported()? {
-            return Err(Error::new(
-                E_FAIL,
+    fn open(target: &ScreenCaptureTarget, cursor: bool) -> Result<Self, VideoError> {
+        if !GraphicsCaptureSession::IsSupported().map_err(|err| os_error(WGC, &err))? {
+            return Err(capture_error(
+                WGC,
                 "Windows Graphics Capture is unavailable",
             ));
         }
-        let factory = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
-        let item: GraphicsCaptureItem = match target {
+        let context = |stage, err| capture_error(WGC, &format!("{stage}: {err}"));
+        let factory = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
+            .map_err(|err| context("capture item factory", err))?;
+        let (item, window) = match target {
             ScreenCaptureTarget::Display(_) => {
-                let monitor = target_monitor(target)?;
+                let monitor =
+                    target_monitor(target).map_err(|err| context("display selection", err))?;
                 // SAFETY: The factory accepts a monitor handle from EnumDisplayMonitors.
-                unsafe { factory.CreateForMonitor(monitor)? }
+                (unsafe { factory.CreateForMonitor(monitor) }, None)
             }
             ScreenCaptureTarget::Window {
                 title_hint,
                 handle_hint,
             } => {
                 let window = resolve_window(title_hint, *handle_hint)
-                    .ok_or_else(|| Error::new(E_FAIL, "Capture window is unavailable"))?;
+                    .ok_or_else(|| capture_error(WGC, "Capture window is unavailable"))?;
                 // SAFETY: The factory checks the window handle, which was freshly resolved.
-                unsafe { factory.CreateForWindow(window)? }
+                (
+                    unsafe { factory.CreateForWindow(window) },
+                    Some(window.0 as usize as u64),
+                )
             }
         };
+        let item = item.map_err(|err| context("create capture item", err))?;
+        Self::open_item(item, window, cursor).map_err(|err| context("create capture session", err))
+    }
+
+    fn open_item(
+        item: GraphicsCaptureItem,
+        window: Option<u64>,
+        cursor: bool,
+    ) -> windows::core::Result<Self> {
         let copier = Staging::new(None)?;
         let dxgi: IDXGIDevice = copier.device.cast()?;
         // SAFETY: dxgi is the interface of our owned D3D11 device.
@@ -664,6 +695,7 @@ impl WgcSession {
             copier,
             wake,
             closed,
+            window,
             frame_event: None,
             closed_event: None,
         };
@@ -698,10 +730,14 @@ impl WgcSession {
         stamp: FrameStamp,
     ) -> Result<Option<Arc<VideoFrame>>, VideoError> {
         let wake = self.wake.recv_timeout(Duration::from_millis(25));
-        if self.closed.load(Ordering::Acquire) {
-            return Err(capture_error(WGC, "Capture target closed"));
+        if wake.is_err()
+            && self
+                .window
+                .is_some_and(|window| window_handle(window).is_none())
+        {
+            self.closed.store(true, Ordering::Release);
         }
-        if wake.is_err() {
+        if wake.is_err() || self.closed.load(Ordering::Acquire) {
             return Ok(None);
         }
         let os = |err| os_error(WGC, &err);
@@ -714,7 +750,9 @@ impl WgcSession {
                         let _ = previous.Close();
                     }
                 }
-                Err(err) if err.code() == E_POINTER => break,
+                // WinRT returns a null frame when drained. windows-rs represents a
+                // successful HRESULT with a null interface as an empty Error.
+                Err(err) if err.code().is_ok() || err.code() == E_POINTER => break,
                 Err(err) => return Err(os(err)),
             }
         }
@@ -1058,11 +1096,14 @@ mod tests {
     use crate::{ClockMode, MasterClock};
     use windows::{
         Win32::{
+            Graphics::Gdi::{
+                BLACK_BRUSH, FillRect, GetDC, GetStockObject, HBRUSH, ReleaseDC, WHITE_BRUSH,
+            },
             System::Threading::{GetCurrentProcess, GetProcessHandleCount},
             UI::WindowsAndMessaging::{
                 CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
-                SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WS_BORDER,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+                SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WS_EX_APPWINDOW,
+                WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
             },
         },
         core::w,
@@ -1077,14 +1118,14 @@ mod tests {
             // SAFETY: This thread creates and owns a window of the built-in STATIC class.
             let window = unsafe {
                 CreateWindowExW(
-                    WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_APPWINDOW,
                     w!("STATIC"),
                     w!("OpenMix capture benchmark"),
-                    WS_POPUP | WS_VISIBLE | WS_BORDER,
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                     64,
                     64,
-                    240,
-                    40,
+                    320,
+                    160,
                     None,
                     None,
                     None,
@@ -1114,6 +1155,20 @@ mod tests {
                 while PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE).as_bool() {
                     DispatchMessageW(&raw const message);
                 }
+                let dc = GetDC(Some(self.0));
+                let rect = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 240,
+                    bottom: 80,
+                };
+                let color = if tick.is_multiple_of(2) {
+                    BLACK_BRUSH
+                } else {
+                    WHITE_BRUSH
+                };
+                FillRect(dc, &raw const rect, HBRUSH(GetStockObject(color).0));
+                ReleaseDC(Some(self.0), dc);
             }
         }
     }
@@ -1132,7 +1187,7 @@ mod tests {
         count
     }
 
-    fn benchmark_display(api: CaptureApi, window: &MotionWindow) {
+    fn benchmark_display(api: CaptureApi) {
         let pool = Arc::new(FrameBufferPool::default());
         let mut capture = NativeCapture::spawn(
             api,
@@ -1146,7 +1201,6 @@ mod tests {
         let mut clock = MasterClock::new(RATE, ClockMode::RealTime);
         for _ in 0..30 {
             let tick = clock.wait_next_tick();
-            window.step(tick.tick_index);
             capture.poll_frame(tick);
         }
         let before = capture.telemetry();
@@ -1154,7 +1208,6 @@ mod tests {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(3) {
             let tick = clock.wait_next_tick();
-            window.step(tick.tick_index);
             if let Some(frame) = capture.poll_frame(tick) {
                 assert_eq!(frame.format, PixelFormat::Bgra8);
                 contiguous += 1;
@@ -1194,26 +1247,52 @@ mod tests {
 
     #[test]
     #[ignore = "needs an interactive Windows desktop and moves a small test window"]
-    fn native_display_hardware_benchmark() {
+    fn dxgi_display_hardware_benchmark() {
+        benchmark_desktop(CaptureApi::Dxgi);
+    }
+
+    #[test]
+    #[ignore = "needs an interactive Windows desktop and moves a small test window"]
+    fn wgc_display_hardware_benchmark() {
+        benchmark_desktop(CaptureApi::Wgc);
+    }
+
+    fn benchmark_desktop(api: CaptureApi) {
         let monitors = enumerate_displays().unwrap();
         assert!(
             monitors
                 .iter()
                 .any(|display| display.index == 0 && display.is_primary)
         );
-        let window = MotionWindow::new();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (ready, live) = bounded(1);
+        let motion_stop = stop.clone();
+        let motion = thread::spawn(move || {
+            let window = MotionWindow::new();
+            let _ = ready.send(());
+            let mut clock = MasterClock::new(RATE, ClockMode::RealTime);
+            while !motion_stop.load(Ordering::Acquire) {
+                let tick = clock.wait_next_tick();
+                window.step(tick.tick_index);
+            }
+        });
+        live.recv().unwrap();
         let before = handles();
-        for api in [CaptureApi::Dxgi, CaptureApi::Wgc] {
-            benchmark_display(api, &window);
-        }
+        let result = std::panic::catch_unwind(|| benchmark_display(api));
+        stop.store(true, Ordering::Release);
+        motion.join().unwrap();
         let after = handles();
         eprintln!("Process handle count {before} before, {after} after");
+        if let Err(error) = result {
+            std::panic::resume_unwind(error);
+        }
     }
 
     #[test]
     #[ignore = "needs an interactive Windows desktop and creates a small test window"]
     fn wgc_window_close_reports_disconnected() {
         let window = MotionWindow::new();
+        window.step(0);
         let title = "OpenMix capture benchmark".to_lowercase();
         let handle = window.0.0 as usize as u64;
         assert!(

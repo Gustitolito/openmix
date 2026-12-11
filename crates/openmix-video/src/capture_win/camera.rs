@@ -1,4 +1,6 @@
-use std::{io::Read, process::Stdio, sync::atomic::AtomicBool, time::Duration};
+use std::{
+    collections::BTreeSet, io::Read, process::Stdio, sync::atomic::AtomicBool, time::Duration,
+};
 
 use openmix_core::FrameRate;
 use parking_lot::Mutex;
@@ -26,7 +28,25 @@ use crate::{
 };
 
 const SYMBOLIC_LINK: GUID = MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK;
-static MODE_PROBE: Mutex<()> = Mutex::new(());
+static ACTIVE_MODE_PROBES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+struct ModeProbe(String);
+
+impl ModeProbe {
+    fn begin(device_id: &str) -> Option<Self> {
+        let key = device_id.to_ascii_lowercase();
+        ACTIVE_MODE_PROBES
+            .lock()
+            .insert(key.clone())
+            .then(|| Self(key))
+    }
+}
+
+impl Drop for ModeProbe {
+    fn drop(&mut self) {
+        ACTIVE_MODE_PROBES.lock().remove(&self.0);
+    }
+}
 
 struct MediaFoundation {
     _apartment: Apartment,
@@ -336,15 +356,17 @@ pub(crate) fn enumerate_cameras(backend: &FfmpegCliBackend) -> Vec<CaptureDevice
 }
 
 pub(crate) fn camera_modes(backend: &FfmpegCliBackend, device_id: &str) -> CameraModeList {
+    let Some(probe) = ModeProbe::begin(device_id) else {
+        return default_camera_modes(device_id);
+    };
     let (result, modes) = crossbeam_channel::bounded(1);
     let backend = backend.clone();
     let id = device_id.to_owned();
     let worker = std::thread::Builder::new()
         .name("openmix-camera-mode-probe".into())
         .spawn(move || {
-            if let Some(_probe) = MODE_PROBE.try_lock() {
-                let _ = result.send(query_camera_modes(&backend, &id));
-            }
+            let _probe = probe;
+            let _ = result.send(query_camera_modes(&backend, &id));
         });
     if let Ok(worker) = worker {
         match modes.recv_timeout(Duration::from_secs(3)) {
