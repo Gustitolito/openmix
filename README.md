@@ -9,6 +9,8 @@
 
 OpenMix is licensed under **Apache-2.0** and developed using a strict two-room clean-room process. See [docs/CLEAN_ROOM_POLICY.md](docs/CLEAN_ROOM_POLICY.md).
 
+**Download and install:** extract the Windows ZIP and open `openmix.exe`, or extract the Linux x86-64 tarball and run `./openmix`. Install FFmpeg for media and video calls. For v0.2.1, choose the **bundle** to get both Studio and the optional Call Server. [Downloads](https://github.com/Gustitolito/openmix/releases/latest) · [Guia de instalação em português](INSTALAR.md)
+
 ![OpenMix Studio — Preview, Program with Overlay 1, Input Rack, and Multibus Audio Mixer](docs/assets/01-studio-main.png)
 
 | Live T-Bar Transition (50% Fade) | Bus Audio DSP & Parametric Equalizer |

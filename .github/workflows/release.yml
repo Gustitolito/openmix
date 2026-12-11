@@ -43,6 +43,14 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
 
+      - name: Check that the tag supports the Studio and Call Server bundle
+        shell: bash
+        run: |
+          if [[ ! -f INSTALAR.md ]]; then
+            echo "Historical tags use their previously published assets. Open the GitHub Release for this tag." >&2
+            exit 1
+          fi
+
       - name: Validate release tag and workspace version
         shell: bash
         run: |
@@ -78,8 +86,8 @@ jobs:
             libx11-dev \
             libdbus-1-dev
 
-      - name: Build release binary
-        run: cargo build --release --locked -p openmix-app
+      - name: Build Studio and Call Server
+        run: cargo build --release --locked -p openmix-app -p openmix-call-server
 
       - name: Package Windows release archive
         if: matrix.os == 'windows-latest'
@@ -90,7 +98,9 @@ jobs:
           $archive = "$stage.zip"
           New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
           Copy-Item "target/release/$env:BIN_NAME" "$stage/"
-          Copy-Item README.md, LICENSE, CHANGELOG.md "$stage/"
+          Copy-Item target/release/openmix-call-server.exe, README.md, INSTALAR.md, LICENSE, CHANGELOG.md "$stage/"
+          New-Item -ItemType Directory -Force -Path "$stage/deploy/openmix-call" | Out-Null
+          Copy-Item deploy/openmix-call/README.md "$stage/deploy/openmix-call/"
           Compress-Archive -Path $stage -DestinationPath "dist/$archive" -Force
           $hash = (Get-FileHash "dist/$archive" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $archive" | Out-File -FilePath "dist/$archive.sha256" -Encoding ascii -NoNewline
@@ -106,7 +116,10 @@ jobs:
           mkdir -p "$stage" dist
           cp "target/release/${BIN_NAME}" "${stage}/"
           chmod +x "${stage}/${BIN_NAME}"
-          cp README.md LICENSE CHANGELOG.md "${stage}/"
+          cp target/release/openmix-call-server README.md INSTALAR.md LICENSE CHANGELOG.md "${stage}/"
+          chmod +x "${stage}/openmix-call-server"
+          mkdir -p "${stage}/deploy/openmix-call"
+          cp deploy/openmix-call/README.md "${stage}/deploy/openmix-call/"
           tar -czf "dist/${archive}" "$stage"
           (cd dist && sha256sum "$archive" > "${archive}.sha256")
 
@@ -159,7 +172,7 @@ jobs:
             echo "OpenMix ${RELEASE_TAG}" > release_notes.md
           fi
 
-      - name: Create or update GitHub Release
+      - name: Publish new GitHub Release
         shell: bash
         run: |
           set -euo pipefail
@@ -168,15 +181,7 @@ jobs:
             prerelease_flag=(--prerelease)
           fi
 
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release edit "$RELEASE_TAG" \
-              --title "OpenMix ${RELEASE_TAG}" \
-              --notes-file release_notes.md \
-              ${prerelease_flag[@]+"${prerelease_flag[@]}"}
-            gh release upload "$RELEASE_TAG" dist/* --clobber
-          else
-            gh release create "$RELEASE_TAG" dist/* \
-              --title "OpenMix ${RELEASE_TAG}" \
-              --notes-file release_notes.md \
-              ${prerelease_flag[@]+"${prerelease_flag[@]}"}
-          fi
+          gh release create "$RELEASE_TAG" dist/* --verify-tag \
+            --title "OpenMix ${RELEASE_TAG}" \
+            --notes-file release_notes.md \
+            ${prerelease_flag[@]+"${prerelease_flag[@]}"}
