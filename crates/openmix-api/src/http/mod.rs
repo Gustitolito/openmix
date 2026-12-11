@@ -122,7 +122,9 @@ impl RequestPolicy {
         is_loopback_host(host)
             || (!self.bind_ip.is_unspecified() && host_ip(host) == Some(self.bind_ip))
             || (self.allow_local_interface
-                && local.is_some_and(|ip| host_ip(host) == Some(ip.0.to_canonical())))
+                && local.is_some_and(|ip| {
+                    host_ip(host).is_some_and(|host| host.to_canonical() == ip.0.to_canonical())
+                }))
             || self.hosts.iter().any(|allowed| {
                 host.eq_ignore_ascii_case(allowed.host())
                     && allowed
@@ -536,6 +538,7 @@ mod tests {
         .unwrap();
         let local = LocalSocketIp("::ffff:192.0.2.10".parse().unwrap());
         assert!(policy.allows_host(&"192.0.2.10:8080".parse().unwrap(), Some(&local)));
+        assert!(policy.allows_host(&"[::ffff:192.0.2.10]:8080".parse().unwrap(), Some(&local)));
         assert!(!policy.allows_host(&"192.0.2.11:8080".parse().unwrap(), Some(&local)));
     }
 }

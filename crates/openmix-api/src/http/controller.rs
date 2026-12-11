@@ -18,7 +18,6 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::time::Instant;
-use uuid::Uuid;
 
 use crate::{AuthMode, server::ServerState};
 
@@ -97,11 +96,16 @@ pub(super) async fn auth_info(State(state): State<Arc<ServerState>>) -> impl Int
 }
 
 pub(super) async fn issue_ticket(State(state): State<Arc<ServerState>>) -> impl IntoResponse {
-    let ticket = state.tickets.issue();
-    (
-        NO_STORE,
-        Json(json!({"ticket": ticket, "expires_in_secs": TICKET_TTL.as_secs()})),
-    )
+    let response = match state.tickets.issue() {
+        Ok(ticket) => {
+            Json(json!({"ticket": ticket, "expires_in_secs": TICKET_TTL.as_secs()})).into_response()
+        }
+        Err(error) => {
+            tracing::error!(%error, "failed to generate controller WebSocket ticket");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    };
+    (NO_STORE, response)
 }
 
 pub(super) fn consume_ticket(state: &ServerState, headers: &HeaderMap) -> bool {
@@ -124,15 +128,9 @@ struct Ticket {
 }
 
 impl TicketCache {
-    fn issue(&self) -> String {
+    fn issue(&self) -> Result<String, getrandom::Error> {
         let mut random = [0; 32];
-        // Select eight fully random octets from each v4 UUID, skipping
-        // the version and variant octets.
-        for chunk in random.as_chunks_mut::<8>().0 {
-            let uuid = Uuid::new_v4();
-            chunk[..6].copy_from_slice(&uuid.as_bytes()[..6]);
-            chunk[6..].copy_from_slice(&uuid.as_bytes()[9..11]);
-        }
+        getrandom::fill(&mut random)?;
         let ticket = URL_SAFE_NO_PAD.encode(random);
         let mut entries = self.0.lock().expect("ticket cache");
         let now = Instant::now();
@@ -144,7 +142,7 @@ impl TicketCache {
             digest: Sha256::digest(ticket.as_bytes()).into(),
             expires: now + TICKET_TTL,
         });
-        ticket
+        Ok(ticket)
     }
 
     fn consume(&self, ticket: &str) -> bool {

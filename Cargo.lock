@@ -3716,6 +3716,7 @@ dependencies = [
  "base64 0.22.1",
  "form_urlencoded",
  "futures-util",
+ "getrandom 0.4.4",
  "http-body-util",
  "hyper",
  "hyper-util",
