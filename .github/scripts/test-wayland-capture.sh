@@ -18,7 +18,10 @@ cleanup() {
   fi
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
   wait || true
-  rm -rf -- "$XDG_RUNTIME_DIR"
+  if mountpoint -q "$XDG_RUNTIME_DIR/doc"; then
+    umount -l "$XDG_RUNTIME_DIR/doc" || fusermount3 -uz "$XDG_RUNTIME_DIR/doc"
+  fi
+  rm -rf --one-file-system -- "$XDG_RUNTIME_DIR"
 }
 trap cleanup EXIT
 printf 'output * mode 640x360\noutput * bg #804020 solid_color\n' > "$XDG_CONFIG_HOME/sway.conf"
@@ -46,4 +49,4 @@ portal="$(dpkg -L xdg-desktop-portal | awk '/\/xdg-desktop-portal$/ && /\/(libex
 "$portal" >"$XDG_RUNTIME_DIR/portal.log" 2>&1 &
 pids+=("$!")
 gdbus wait --session --timeout 20 org.freedesktop.portal.Desktop
-cargo test --locked -p openmix-video --lib live_wayland_portal_delivers_bgra -- --ignored --nocapture
+cargo test --locked --workspace --lib live_wayland_portal_delivers_bgra -- --ignored --nocapture
