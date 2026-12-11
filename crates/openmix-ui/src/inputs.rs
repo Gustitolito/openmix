@@ -150,6 +150,7 @@ impl StudioApp {
                     self.core(CoreCommand::SetPreview { mix, input: id });
                 }
                 self.thumbnail(ui, input, snapshot, inner, tally == b'1');
+                source_health_badge(ui, &input.health);
                 if input.playback.duration_ms > 0 && input.kind().is_time_based() {
                     self.scrubber(ui, input);
                 }
@@ -473,5 +474,19 @@ impl StudioApp {
             }
             ui.close();
         }
+    }
+}
+
+fn source_health_badge(ui: &mut Ui, status: &openmix_core::SourceHealth) {
+    use openmix_core::SourceHealth;
+    let health = match status {
+        SourceHealth::Connecting => Some("CONNECTING"),
+        SourceHealth::Buffering => Some("BUFFERING"),
+        SourceHealth::Disconnected => Some("RECONNECTING"),
+        SourceHealth::Error(_) => Some("ERROR"),
+        SourceHealth::Ready => None,
+    };
+    if let Some(label) = health {
+        ui.small(label).on_hover_text(format!("{status:?}"));
     }
 }

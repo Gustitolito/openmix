@@ -666,6 +666,81 @@ fn connected_call() -> CallRuntimeStatus {
 }
 
 #[test]
+fn capture_pickers_submit_selected_window_handle_and_camera_mode() {
+    let mut h = Harness::new(1);
+    let screens = ScreenSources {
+        windows: vec![openmix_video::WindowCaptureDescriptor {
+            title: "Test window".into(),
+            handle: 91,
+            app_name: "test".into(),
+            backend: "mock",
+        }],
+        ..Default::default()
+    };
+    *h.backend.screens.lock().unwrap() = Arc::new(screens);
+    h.backend.devices.lock().unwrap().push(CaptureDeviceOption {
+        id: "cam".into(),
+        label: "Test camera".into(),
+        audio: false,
+        formats: vec![openmix_video::CaptureFormatDescriptor {
+            width: 1280,
+            height: 720,
+            fps: openmix_core::FrameRate::new(60, 1),
+            wire_encoding: "NV12".into(),
+        }],
+    });
+
+    for label in [
+        "+ Add Input",
+        "Screen / Window",
+        "Capture window",
+        "Select window",
+        "Test window",
+    ] {
+        h.click_text(label);
+        h.idle();
+    }
+    let submit = h
+        .texts()
+        .into_iter()
+        .rev()
+        .find(|(s, _)| s == "Add Input")
+        .unwrap()
+        .1;
+    h.click(submit);
+    assert!(h.take().iter().any(|cmd| matches!(cmd,CoreCommand::AddInput {
+        source:InputSourceConfig::ScreenCapture{target:openmix_core::ScreenCaptureTarget::Window{title_hint,handle_hint:Some(91)},..},..
+    } if title_hint=="Test window")));
+    h.idle();
+    for label in [
+        "+ Add Input",
+        "Capture Device",
+        "Select device",
+        "Test camera",
+        "Auto",
+        "1280 × 720 @ 60/1 fps (NV12)",
+    ] {
+        h.click_text(label);
+        h.idle();
+    }
+    let submit = h
+        .texts()
+        .into_iter()
+        .rev()
+        .find(|(s, _)| s == "Add Input")
+        .unwrap()
+        .1;
+    h.click(submit);
+    assert!(h.take().iter().any(|cmd|matches!(cmd,CoreCommand::AddInput {
+        source:InputSourceConfig::CaptureDevice {width:Some(1280),height:Some(720),pixel_format:Some(enc),fps:Some(rate),..},..
+    } if enc=="NV12" && *rate==openmix_core::FrameRate::new(60,1))));
+    Arc::make_mut(&mut h.backend.snapshot.lock().unwrap().inputs[0]).health =
+        openmix_core::SourceHealth::Disconnected;
+    h.idle();
+    h.text_pos("RECONNECTING");
+}
+
+#[test]
 fn add_call_validates_it_and_queues_runtime_credentials_first() {
     let key = "synthetic-host-key-fixture";
     let mut h = Harness::new(0);
