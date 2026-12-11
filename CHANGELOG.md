@@ -4,6 +4,14 @@ All notable changes to OpenMix are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-11
+
+### Added
+
+- Operate the Studio from a phone or tablet at `/controller`. The English and Portuguese interface includes live tally, switching, overlays, audio levels and transport controls. Set `OPENMIX_API_TOKEN` to require a token.
+- Route two independent GPU fullscreen outputs to connected displays. Choose Program, Preview, Multiview, Mix 2–4 or an individual input.
+- Capture displays and windows through native Windows APIs or the Linux ScreenCast portal and PipeWire. The Add Input dialog exposes available sources and camera modes, and the rack shows capture health.
+
 ## [0.2.1] - 2026-12-10
 
 ### Fixed

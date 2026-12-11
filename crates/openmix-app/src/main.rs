@@ -5,7 +5,7 @@
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use clap::Parser;
-use openmix_api::ApiConfig;
+use openmix_api::{ApiAuthConfig, ApiConfig, AuthMode};
 use openmix_app::{AppConfig, AppError, StudioRuntime};
 use openmix_ui::UiBackend;
 use openmix_video::CallServerConfig;
@@ -48,6 +48,25 @@ fn call_server_config(cli_url: Option<String>) -> Option<CallServerConfig> {
         })
 }
 
+fn api_auth(token: Result<String, std::env::VarError>) -> Result<ApiAuthConfig, AppError> {
+    let mode = match token {
+        Ok(token) if !token.is_empty() && token.bytes().all(|c| c.is_ascii_graphic()) => {
+            AuthMode::BearerToken { token }
+        }
+        Ok(_) => {
+            return Err(
+                "OPENMIX_API_TOKEN must contain visible ASCII characters without spaces".into(),
+            );
+        }
+        Err(std::env::VarError::NotPresent) => AuthMode::None,
+        Err(_) => return Err("OPENMIX_API_TOKEN must be valid ASCII".into()),
+    };
+    Ok(ApiAuthConfig {
+        mode,
+        ..ApiAuthConfig::default()
+    })
+}
+
 fn main() -> Result<(), AppError> {
     let cli = Cli::parse();
     let filter = if let Some(level) = cli.log_level {
@@ -60,6 +79,7 @@ fn main() -> Result<(), AppError> {
         .try_init()?;
     let config = AppConfig {
         api: ApiConfig {
+            auth: api_auth(std::env::var("OPENMIX_API_TOKEN"))?,
             http_bind: cli.http_bind,
             tcp_bind: cli.tcp_bind,
             allow_lan_bind: !cli.http_bind.ip().is_loopback() || !cli.tcp_bind.ip().is_loopback(),

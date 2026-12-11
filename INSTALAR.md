@@ -4,22 +4,36 @@ O **Studio** é o aplicativo de produção de vídeo. O **Call Server** é opcio
 
 ## Windows 64 bits
 
-1. Na [página de releases](https://github.com/Gustitolito/openmix/releases/latest), baixe o ZIP para Windows x86-64. Na v0.2.1, escolha o arquivo com **bundle** no nome para receber o Studio, o servidor e este guia.
+1. Na [página de releases](https://github.com/Gustitolito/openmix/releases/latest), baixe o ZIP para Windows x86-64. O pacote contém o Studio, o servidor e este guia.
 2. Clique com o botão direito no ZIP, escolha **Extrair tudo** e abra a pasta extraída. O aplicativo é portátil.
 3. Instale o FFmpeg para usar arquivos de mídia, gravação, transmissão e chamadas com vídeo. No PowerShell, execute `winget install --id Gyan.FFmpeg --exact`. Abra um novo PowerShell e confirme que `ffmpeg -version` e `ffprobe -version` exibem suas versões.
 4. Abra **openmix.exe**. Com os drivers de vídeo instalados e uma GPU compatível, o Studio mostra os monitores **Preview** e **Program**. Para produção local, você já pode adicionar entradas.
 
 ## Linux x86-64
 
-Baixe o `.tar.gz` da mesma release (na v0.2.1, escolha **bundle**). Use o gerenciador de arquivos para extraí-lo. Em uma sessão gráfica com drivers Vulkan, abra um terminal na pasta que contém os executáveis. No Ubuntu 24.04, instale as dependências de mídia e execute o Studio.
+Baixe o `.tar.gz` da mesma release. Use o gerenciador de arquivos para extraí-lo. Em uma sessão gráfica com drivers Vulkan, abra um terminal na pasta que contém os executáveis. No Ubuntu 24.04, instale as dependências de mídia e execute o Studio.
 
 ```sh
 sudo apt update
-sudo apt install ffmpeg libasound2t64 libvulkan1
+sudo apt install ffmpeg libasound2t64 libvulkan1 gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base xdg-desktop-portal
 ffmpeg -version
 ffprobe -version
 ./openmix
 ```
+
+Para compartilhar a tela ou uma janela no Wayland, abra **+ Add Input → Screen / Window** e confirme a fonte no seletor do ambiente gráfico. O desktop precisa ter um backend do portal com suporte a ScreenCast.
+
+## Controlar o Studio pelo celular
+
+Escolha o IP da placa do Studio conectada à rede de produção. No exemplo, o endereço é `192.168.1.20`. No PowerShell, gere um token, copie-o e inicie o Studio.
+
+```powershell
+$env:OPENMIX_API_TOKEN = [guid]::NewGuid().ToString('N')
+Set-Clipboard $env:OPENMIX_API_TOKEN
+.\openmix.exe --http-bind 192.168.1.20:8088
+```
+
+No celular ou tablet conectado à mesma rede, abra `http://192.168.1.20:8088/controller` com o IP do Studio. Informe o token e confira os indicadores de Preview e Program. Use HTTP apenas em uma rede de produção confiável. Para testar no próprio computador, o endereço padrão é `http://127.0.0.1:8088/controller`.
 
 ## Receber um convidado usando um servidor existente
 
@@ -60,4 +74,4 @@ Para receber convidados externos em um servidor próprio, prepare um domínio co
 
 ## Conferir o download
 
-Na v0.2.1, baixe `BUNDLE-SHA256SUMS.txt` para os pacotes com **bundle** no nome. Para os arquivos originais dessa versão e os pacotes padrão de releases posteriores, use `SHA256SUMS.txt`. Compare a linha que contém o nome exato do arquivo com o valor de `Get-FileHash -Algorithm SHA256 "openmix-bundle-v0.2.1-x86_64-pc-windows-msvc.zip"` no PowerShell ou `sha256sum "openmix-bundle-v0.2.1-x86_64-unknown-linux-gnu.tar.gz"` no Linux.
+Baixe `SHA256SUMS.txt` da mesma release. Compare a linha que contém o nome exato do arquivo com o resultado de `Get-FileHash -Algorithm SHA256 "openmix-v0.3.0-x86_64-pc-windows-msvc.zip"` no PowerShell ou `sha256sum "openmix-v0.3.0-x86_64-unknown-linux-gnu.tar.gz"` no Linux.
