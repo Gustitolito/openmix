@@ -565,7 +565,7 @@ impl StudioApp {
                         response
                             .on_hover_text(self.fullscreen_tooltip(&frame.snapshot))
                             .context_menu(|ui| {
-                                self.fullscreen_route_controls(ui, &frame.snapshot, 1)
+                                self.fullscreen_route_controls(ui, &frame.snapshot, 1);
                             });
                     }
                     if icon(ui, SETTINGS_LABEL, &format!("{title} settings")).clicked() {

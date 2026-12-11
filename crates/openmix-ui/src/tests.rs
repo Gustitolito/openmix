@@ -415,7 +415,7 @@ fn fullscreen_footer_and_f11_toggle_output_1() {
     h.idle();
     h.text_pos("Target Monitor");
     h.text_pos("Source");
-    assert!(h.take().is_empty());
+    assert_eq!(h.take(), []);
 }
 
 #[test]
@@ -454,7 +454,7 @@ fn fullscreen_settings_dispatch_monitor_source_and_active_for_output_2() {
     );
     h.click_text("Multiview");
     h.idle();
-    h.click_text("#1 Camera 1");
+    h.click_text("Input #1 Camera 1");
     assert_eq!(
         h.take(),
         [CoreCommand::SetFullscreenSource {
@@ -473,7 +473,7 @@ fn fullscreen_settings_dispatch_monitor_source_and_active_for_output_2() {
 }
 
 #[test]
-fn fullscreen_viewports_resolve_registered_routes_and_handle_close() {
+fn fullscreen_viewports_resolve_registered_routes() {
     let mut h = Harness::new(1);
     let input = h.id(1);
     let routes = [
@@ -524,6 +524,12 @@ fn fullscreen_viewports_resolve_registered_routes_and_handle_close() {
     h.ctx.set_embed_viewports(false);
     let first = crate::fullscreen::fullscreen_viewport_id(1);
     let second = crate::fullscreen::fullscreen_viewport_id(2);
+    let mut minimized = RawInput::default();
+    minimized
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .minimized = Some(true);
     for (source, target) in routes.into_iter().take(7) {
         {
             let mut snapshot = h.backend.snapshot.lock().unwrap();
@@ -536,7 +542,7 @@ fn fullscreen_viewports_resolve_registered_routes_and_handle_close() {
         }
         h.output = h
             .ctx
-            .run_ui(RawInput::default(), |ui| h.app.show_registered(ui));
+            .run_ui(minimized.clone(), |ui| h.app.show_registered(ui));
         let first_window = &h.output.viewport_output[&first];
         assert_eq!(first_window.builder.decorations, Some(false));
         assert_eq!(first_window.builder.fullscreen, Some(true));
@@ -551,6 +557,28 @@ fn fullscreen_viewports_resolve_registered_routes_and_handle_close() {
             h.app.surfaces.get(SurfaceTarget::Fullscreen(2))
         );
     }
+}
+
+#[test]
+fn fullscreen_close_and_remote_deactivation_remove_only_the_target_window() {
+    let mut h = Harness::new(0);
+    h.ctx.set_embed_viewports(false);
+    let mut minimized = RawInput::default();
+    minimized
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .minimized = Some(true);
+    {
+        let mut snapshot = h.backend.snapshot.lock().unwrap();
+        snapshot.outputs.fullscreen.active = true;
+        snapshot.outputs.fullscreen.output_2_active = true;
+    }
+    let first = crate::fullscreen::fullscreen_viewport_id(1);
+    let second = crate::fullscreen::fullscreen_viewport_id(2);
+    h.output = h
+        .ctx
+        .run_ui(minimized.clone(), |ui| h.app.show_registered(ui));
     let callback = h.output.viewport_output[&second]
         .viewport_ui_cb
         .as_ref()
@@ -574,6 +602,16 @@ fn fullscreen_viewports_resolve_registered_routes_and_handle_close() {
             active: false
         }]
     );
+    h.backend
+        .snapshot
+        .lock()
+        .unwrap()
+        .outputs
+        .fullscreen
+        .output_2_active = false;
+    h.output = h.ctx.run_ui(minimized, |ui| h.app.show_registered(ui));
+    assert!(h.output.viewport_output.contains_key(&first));
+    assert!(!h.output.viewport_output.contains_key(&second));
 }
 
 #[test]

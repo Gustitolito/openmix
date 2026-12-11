@@ -1,66 +1,95 @@
 //! Native eframe launcher using the same wgpu 31 device and queue as the compositor.
 
 use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use openmix_compositor::SharedTextureHandle;
+use openmix_core::FullscreenState;
 
 use crate::{
     FileDialogKind, FileDialogRequest, FileDialogResult, MonitorDescriptor, StudioApp, UiBackend,
-    WgpuTextureRegistry, fullscreen::fullscreen_viewport_id,
+    WgpuTextureRegistry,
 };
+
+const MONITOR_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 
 struct DesktopApp {
     studio: StudioApp,
     textures: WgpuTextureRegistry,
+    next_monitor_refresh: Instant,
+    rendered_fullscreen: FullscreenState,
+    rendered_surfaces: Arc<[SharedTextureHandle]>,
 }
 
 impl eframe::App for DesktopApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if ctx.input(|input| input.viewport().visible() == Some(false)) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let monitors_changed = self.refresh_monitors(ctx, frame);
+        if ctx.input(|input| input.viewport().visible() != Some(true)) {
             let snapshot = self.studio.backend.snapshot();
             let fullscreen = &snapshot.outputs.fullscreen;
-            let needs_window = ctx.input(|input| {
-                [(1, fullscreen.active), (2, fullscreen.output_2_active)]
-                    .into_iter()
-                    .any(|(index, active)| {
-                        active
-                            && !input
-                                .raw
-                                .viewports
-                                .contains_key(&fullscreen_viewport_id(index))
-                    })
-            });
-            if needs_window {
+            let active = fullscreen.active || fullscreen.output_2_active;
+            let was_active =
+                self.rendered_fullscreen.active || self.rendered_fullscreen.output_2_active;
+            let state_changed = (active || was_active) && *fullscreen != self.rendered_fullscreen;
+            let surfaces_changed = active
+                && !Arc::ptr_eq(
+                    &self.rendered_surfaces,
+                    &self.studio.backend.surface_handles(),
+                );
+            if state_changed || surfaces_changed || (active && monitors_changed) {
+                // Root UI owns viewport creation, removal and surface registration even when hidden.
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
                 ctx.request_repaint();
             }
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        if let Some(window) = frame.winit_window() {
-            let primary = window.primary_monitor();
-            self.studio.set_monitors(
-                window
-                    .available_monitors()
-                    .enumerate()
-                    .map(|(index, monitor)| {
-                        let size = monitor.size();
-                        #[allow(clippy::cast_possible_truncation)]
-                        let scale_factor = monitor.scale_factor() as f32;
-                        MonitorDescriptor {
-                            index,
-                            name: monitor
-                                .name()
-                                .unwrap_or_else(|| format!("Monitor {}", index + 1)),
-                            width_px: size.width,
-                            height_px: size.height,
-                            scale_factor,
-                            is_primary: primary.as_ref() == Some(&monitor),
-                        }
-                    })
-                    .collect(),
-            );
-        }
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Capture before painting so later producer updates always trigger another pass.
+        self.rendered_fullscreen
+            .clone_from(&self.studio.backend.snapshot().outputs.fullscreen);
+        self.rendered_surfaces = self.studio.backend.surface_handles();
         self.studio.show(ui, &mut self.textures);
+    }
+}
+
+impl DesktopApp {
+    fn refresh_monitors(&mut self, ctx: &egui::Context, frame: &eframe::Frame) -> bool {
+        let now = Instant::now();
+        if now < self.next_monitor_refresh {
+            ctx.request_repaint_after(self.next_monitor_refresh - now);
+            return false;
+        }
+        self.next_monitor_refresh = now + MONITOR_REFRESH_INTERVAL;
+        ctx.request_repaint_after(MONITOR_REFRESH_INTERVAL);
+        let Some(window) = frame.winit_window() else {
+            return false;
+        };
+        let primary = window.primary_monitor();
+        let monitors: Vec<_> = window
+            .available_monitors()
+            .enumerate()
+            .map(|(index, monitor)| {
+                let size = monitor.size();
+                #[allow(clippy::cast_possible_truncation)]
+                let scale_factor = monitor.scale_factor() as f32;
+                MonitorDescriptor {
+                    index,
+                    name: monitor
+                        .name()
+                        .unwrap_or_else(|| format!("Monitor {}", index + 1)),
+                    width_px: size.width,
+                    height_px: size.height,
+                    scale_factor,
+                    is_primary: primary.as_ref() == Some(&monitor),
+                }
+            })
+            .collect();
+        let changed = self.studio.monitors != monitors;
+        if changed {
+            self.studio.set_monitors(monitors);
+        }
+        changed
     }
 }
 
@@ -104,6 +133,9 @@ pub fn launch(
             Ok(Box::new(DesktopApp {
                 studio: StudioApp::new(backend),
                 textures: WgpuTextureRegistry::new(renderer.clone()),
+                next_monitor_refresh: Instant::now(),
+                rendered_fullscreen: FullscreenState::default(),
+                rendered_surfaces: Arc::from([]),
             }))
         }),
     )

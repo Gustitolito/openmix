@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use egui::Ui;
 use openmix_core::{
-    AudioBusId, CoreCommand, MixId, OutputRoutingSource, StreamProtocol, StudioSnapshot,
+    AudioBusId, CoreCommand, InputRecord, MixId, OutputRoutingSource, StreamProtocol,
+    StudioSnapshot,
 };
 use openmix_video::{
     EncoderPreference, ExternalOutputBackendKind, OutputSinkConfig, PixelFormat, RateControlMode,
@@ -361,7 +362,7 @@ pub(crate) fn route_choice(
                 ui.selectable_value(
                     source,
                     OutputRoutingSource::Input(input.id),
-                    super::input_name(snapshot, Some(input.id)),
+                    input_route_name(input),
                 );
             }
         });
@@ -370,8 +371,14 @@ pub(crate) fn route_choice(
 
 pub(crate) fn route_name(snapshot: &StudioSnapshot, source: OutputRoutingSource) -> String {
     match source {
-        OutputRoutingSource::Input(id) => super::input_name(snapshot, Some(id)),
+        OutputRoutingSource::Input(id) => snapshot
+            .input_by_id(id)
+            .map_or_else(|| "None".into(), input_route_name),
         OutputRoutingSource::Mix(mix) => format!("Mix {}", mix.index() + 1),
         _ => format!("{source:?}"),
     }
+}
+
+fn input_route_name(input: &InputRecord) -> String {
+    format!("Input #{} {}", input.slot.get(), input.title)
 }
