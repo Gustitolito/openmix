@@ -270,17 +270,19 @@ impl StudioApp {
         for (output_index, active) in [(1, fullscreen.active), (2, fullscreen.output_2_active)] {
             ui.push_id(output_index, |ui| {
                 ui.separator();
-                ui.heading(format!("Fullscreen Display {output_index}"));
+                ui.horizontal(|ui| {
+                    ui.heading(format!("Fullscreen Display {output_index}"));
+                    if ui
+                        .button(if active { "Deactivate" } else { "Activate" })
+                        .clicked()
+                    {
+                        self.core(CoreCommand::SetFullscreen {
+                            output_index,
+                            active: !active,
+                        });
+                    }
+                });
                 self.fullscreen_route_controls(ui, snapshot, output_index);
-                if ui
-                    .button(if active { "Deactivate" } else { "Activate" })
-                    .clicked()
-                {
-                    self.core(CoreCommand::SetFullscreen {
-                        output_index,
-                        active: !active,
-                    });
-                }
             });
         }
     }
