@@ -411,6 +411,7 @@ pub struct MediaFileSource {
     id: InputId,
     backend: FfmpegCliBackend,
     target: DecodeTarget,
+    capture_default_options: Option<Vec<OsString>>,
     metadata: MediaMetadata,
     pool: Arc<FrameBufferPool>,
     transport: Transport,
@@ -501,6 +502,7 @@ impl MediaFileSource {
             id,
             backend,
             target,
+            capture_default_options: None,
             metadata,
             pool,
             transport,
@@ -593,6 +595,11 @@ impl MediaFileSource {
             live_metadata(production, false),
             pool,
         )
+    }
+
+    pub(crate) fn with_capture_default_options(mut self, options: Vec<OsString>) -> Self {
+        self.capture_default_options = Some(options);
+        self
     }
 
     #[must_use]
@@ -897,7 +904,13 @@ impl MediaFileSource {
 
     fn fallback(&mut self) -> bool {
         if self.decoder_candidates.len() <= 1 {
-            return false;
+            let Some(options) = self.capture_default_options.take() else {
+                return false;
+            };
+            self.reset_session();
+            self.target.options = options;
+            self.stats.health = SourceHealth::Connecting;
+            return true;
         }
         let requested = self.decoder_candidates.remove(0);
         if let Some(events) = &self.events {
@@ -1376,7 +1389,10 @@ impl MediaFileSource {
         };
         let disconnected = self.target.live && (finished || session.last_frame.elapsed() > timeout);
         let native_loop = session.native_loop;
-        if early_failure && self.fallback() {
+        let capture_start_timeout = disconnected
+            && self.capture_default_options.is_some()
+            && session.count.load(Ordering::Relaxed) == 0;
+        if (early_failure || capture_start_timeout) && self.fallback() {
             return;
         }
         if disconnected {

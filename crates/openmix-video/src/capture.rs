@@ -78,7 +78,8 @@ impl CaptureDeviceBackend for PlatformCaptureBackend {
             .unwrap_or(production.frame_rate);
         crate::clock::validate_rate(production.frame_rate)?;
         let rate = production.frame_rate;
-        let mut options = args(&["-f", if cfg!(windows) { "dshow" } else { "v4l2" }]);
+        let defaults = args(&["-f", if cfg!(windows) { "dshow" } else { "v4l2" }]);
+        let mut options = defaults.clone();
         if mode.is_some() || requested_size {
             options.extend(args(&[
                 "-video_size",
@@ -110,14 +111,20 @@ impl CaptureDeviceBackend for PlatformCaptureBackend {
         if !cfg!(any(windows, target_os = "linux")) {
             return Err(capture_error(device_id, "camera adapter unavailable"));
         }
-        Ok(Box::new(MediaFileSource::capture_input(
+        let fallback = options != defaults;
+        let source = MediaFileSource::capture_input(
             id,
             destination,
             options,
             self.ffmpeg.clone(),
             &production,
             pool,
-        )))
+        );
+        Ok(Box::new(if fallback {
+            source.with_capture_default_options(defaults)
+        } else {
+            source
+        }))
     }
 }
 
@@ -152,7 +159,7 @@ impl ScreenCaptureBackend for PlatformCaptureBackend {
             id,
             target,
             capture_cursor,
-            pool.clone(),
+            &pool,
             self.production.frame_rate,
         ) {
             return Ok(source);
@@ -161,9 +168,36 @@ impl ScreenCaptureBackend for PlatformCaptureBackend {
         let rate = self.production.frame_rate;
         let fps = format!("{}/{}", rate.num, rate.den);
         let target = crate::capture_win::resolve_window_target(target);
-        let has_ddagrab =
-            matches!(target, ScreenCaptureTarget::Display(_)) && self.ffmpeg.supports_ddagrab();
-        let (destination, options) = windows_screen_input(&target, &fps, cursor, has_ddagrab)?;
+        let (destination, options) = if let ScreenCaptureTarget::Display(index) = target {
+            let display = crate::capture_win::fallback_display(index);
+            if let Some(dxgi_index) = display.as_ref().and_then(|d| d.dxgi_index)
+                && self.ffmpeg.supports_ddagrab()
+            {
+                windows_screen_input(
+                    &ScreenCaptureTarget::Display(dxgi_index),
+                    &fps,
+                    cursor,
+                    true,
+                )?
+            } else if let Some(display) = display {
+                // gdigrab accepts desktop coordinates relative to the primary monitor.
+                let (destination, mut options) =
+                    windows_screen_input(&ScreenCaptureTarget::Display(0), &fps, cursor, false)?;
+                options.extend(args(&[
+                    "-offset_x",
+                    &display.offset_x.to_string(),
+                    "-offset_y",
+                    &display.offset_y.to_string(),
+                    "-video_size",
+                    &format!("{}x{}", display.width, display.height),
+                ]));
+                (destination, options)
+            } else {
+                windows_screen_input(&target, &fps, cursor, self.ffmpeg.supports_ddagrab())?
+            }
+        } else {
+            windows_screen_input(&target, &fps, cursor, false)?
+        };
         Ok(Box::new(MediaFileSource::capture_input(
             id,
             destination,
