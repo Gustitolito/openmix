@@ -100,6 +100,11 @@ impl Harness {
         self.output.textures_delta.clear();
     }
 
+    fn registered_frame(&mut self, input: RawInput) {
+        self.output = self.ctx.run_ui(input, |ui| self.app.show_registered(ui));
+        self.output.textures_delta.clear();
+    }
+
     fn idle(&mut self) {
         self.frame(Vec::new());
         self.frame(Vec::new());
@@ -422,19 +427,25 @@ fn fullscreen_footer_and_f11_toggle_output_1() {
 fn fullscreen_settings_dispatch_monitor_source_and_active_for_output_2() {
     let mut h = Harness::new(1);
     h.app.set_monitors(test_monitors(2));
-    h.backend
-        .snapshot
-        .lock()
-        .unwrap()
-        .outputs
-        .fullscreen
-        .source_2 = OutputRoutingSource::Multiview;
+    {
+        let mut snapshot = h.backend.snapshot.lock().unwrap();
+        snapshot.outputs.fullscreen.active = true;
+        snapshot.outputs.fullscreen.source_2 = OutputRoutingSource::Multiview;
+    }
     h.app.state.open_modal = Some(ActiveModal::OutputSettings(
         OutputSettingsTab::ExternalFullscreen,
     ));
     h.idle();
     h.text_pos("Fullscreen Display 1");
     h.text_pos("Fullscreen Display 2");
+    h.click_text("Activate");
+    assert_eq!(
+        h.take(),
+        [CoreCommand::SetFullscreen {
+            output_index: 2,
+            active: true
+        }]
+    );
     let last_matching = |h: &Harness, label: &str| {
         h.texts()
             .into_iter()
@@ -460,14 +471,6 @@ fn fullscreen_settings_dispatch_monitor_source_and_active_for_output_2() {
         [CoreCommand::SetFullscreenSource {
             output_index: 2,
             source: OutputRoutingSource::Input(h.id(1))
-        }]
-    );
-    h.click(last_matching(&h, "Activate"));
-    assert_eq!(
-        h.take(),
-        [CoreCommand::SetFullscreen {
-            output_index: 2,
-            active: true
         }]
     );
 }
@@ -540,9 +543,7 @@ fn fullscreen_viewports_resolve_registered_routes() {
             fullscreen.source_2 = OutputRoutingSource::Input(input);
             fullscreen.monitor_1 = Some(0);
         }
-        h.output = h
-            .ctx
-            .run_ui(minimized.clone(), |ui| h.app.show_registered(ui));
+        h.registered_frame(minimized.clone());
         let first_window = &h.output.viewport_output[&first];
         assert_eq!(first_window.builder.decorations, Some(false));
         assert_eq!(first_window.builder.fullscreen, Some(true));
@@ -576,9 +577,7 @@ fn fullscreen_close_and_remote_deactivation_remove_only_the_target_window() {
     }
     let first = crate::fullscreen::fullscreen_viewport_id(1);
     let second = crate::fullscreen::fullscreen_viewport_id(2);
-    h.output = h
-        .ctx
-        .run_ui(minimized.clone(), |ui| h.app.show_registered(ui));
+    h.registered_frame(minimized.clone());
     let callback = h.output.viewport_output[&second]
         .viewport_ui_cb
         .as_ref()
@@ -594,7 +593,7 @@ fn fullscreen_close_and_remote_deactivation_remove_only_the_target_window() {
             ..egui::ViewportInfo::default()
         },
     );
-    let _ = h.ctx.run_ui(raw, |ui| callback(ui));
+    h.ctx.run_ui(raw, |ui| callback(ui)).textures_delta.clear();
     assert_eq!(
         h.take(),
         [CoreCommand::SetFullscreen {
@@ -609,7 +608,7 @@ fn fullscreen_close_and_remote_deactivation_remove_only_the_target_window() {
         .outputs
         .fullscreen
         .output_2_active = false;
-    h.output = h.ctx.run_ui(minimized, |ui| h.app.show_registered(ui));
+    h.registered_frame(minimized);
     assert!(h.output.viewport_output.contains_key(&first));
     assert!(!h.output.viewport_output.contains_key(&second));
 }
