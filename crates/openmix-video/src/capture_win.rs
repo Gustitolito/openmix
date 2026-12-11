@@ -1,6 +1,7 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 use std::{
+    collections::BTreeSet,
     ffi::c_void,
     mem::size_of,
     path::Path,
@@ -14,6 +15,7 @@ use std::{
 
 use crossbeam_channel::{Receiver, bounded};
 use openmix_core::{FrameRate, InputId, InputState, ScreenCaptureTarget, SourceHealth};
+use parking_lot::Mutex;
 use windows::{
     Foundation::TypedEventHandler,
     Graphics::{
@@ -76,6 +78,7 @@ const WGC_FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalize
 const WGC_BUFFERS: i32 = 2;
 const DXGI: &str = "dxgi-duplication";
 const WGC: &str = "wgc";
+static ACTIVE_CAPTURES: Mutex<BTreeSet<InputId>> = Mutex::new(BTreeSet::new());
 
 struct Monitor {
     handle: HMONITOR,
@@ -350,9 +353,8 @@ pub(crate) fn open_screen_source(
     rate: FrameRate,
 ) -> Result<Box<dyn VideoSource>, VideoError> {
     let ladder: &[_] = match target {
-        ScreenCaptureTarget::Window { .. } => &[CaptureApi::Wgc],
-        ScreenCaptureTarget::Display(_) if cursor => &[CaptureApi::Wgc, CaptureApi::Dxgi],
-        ScreenCaptureTarget::Display(_) => &[CaptureApi::Dxgi, CaptureApi::Wgc],
+        ScreenCaptureTarget::Display(_) if !cursor => &[CaptureApi::Dxgi, CaptureApi::Wgc],
+        ScreenCaptureTarget::Window { .. } | ScreenCaptureTarget::Display(_) => &[CaptureApi::Wgc],
     };
     let mut failure = None;
     for &api in ladder {
@@ -369,6 +371,7 @@ struct NativeCapture {
     id: InputId,
     frames: Arc<FrameQueue>,
     worker: Option<JoinHandle<()>>,
+    done: Receiver<()>,
     stop: Arc<AtomicBool>,
     held: Option<Arc<VideoFrame>>,
     telemetry: SourceTelemetry,
@@ -384,9 +387,11 @@ impl NativeCapture {
         rate: FrameRate,
     ) -> Result<Self, VideoError> {
         crate::clock::validate_rate(rate)?;
+        let slot = ActiveCapture::begin(id, api)?;
         let frames = Arc::new(FrameQueue::new(3, QueuePolicy::LiveDropOldest));
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = bounded(1);
+        let (done_tx, done) = bounded(0);
         let writer = CaptureWriter {
             stop: stop.clone(),
             frames: frames.clone(),
@@ -397,6 +402,8 @@ impl NativeCapture {
         let worker = thread::Builder::new()
             .name(format!("openmix-vid-{}-{id}", api.name()))
             .spawn(move || {
+                let _done = done_tx;
+                let _slot = slot;
                 if let Err(error) = writer.run(api, &target, cursor, &ready_tx) {
                     let _ = ready_tx.try_send(Err(error));
                 }
@@ -406,6 +413,7 @@ impl NativeCapture {
             id,
             frames,
             worker: Some(worker),
+            done,
             stop,
             held: None,
             telemetry: SourceTelemetry {
@@ -416,7 +424,7 @@ impl NativeCapture {
             },
         };
         if let Err(error) = ready_rx
-            .recv()
+            .recv_timeout(Duration::from_secs(2))
             .unwrap_or_else(|err| Err(capture_error(api.name(), &err.to_string())))
         {
             source.shutdown();
@@ -471,11 +479,36 @@ impl VideoSource for NativeCapture {
         self.frames.close();
         if let Some(worker) = self.worker.take() {
             worker.thread().unpark();
-            let _ = worker.join();
+            if worker.is_finished()
+                || self.done.recv_timeout(Duration::from_millis(250))
+                    == Err(crossbeam_channel::RecvTimeoutError::Disconnected)
+            {
+                let _ = worker.join();
+            }
         }
         self.frames.clear();
         self.held = None;
         self.telemetry.health = SourceHealth::Disconnected;
+    }
+}
+
+struct ActiveCapture(InputId);
+
+impl ActiveCapture {
+    fn begin(id: InputId, api: CaptureApi) -> Result<Self, VideoError> {
+        if !ACTIVE_CAPTURES.lock().insert(id) {
+            return Err(capture_error(
+                api.name(),
+                "Previous capture worker is still shutting down",
+            ));
+        }
+        Ok(Self(id))
+    }
+}
+
+impl Drop for ActiveCapture {
+    fn drop(&mut self) {
+        ACTIVE_CAPTURES.lock().remove(&self.0);
     }
 }
 
@@ -1145,6 +1178,7 @@ mod tests {
         assert_eq!(after.health, SourceHealth::Ready);
         capture.shutdown();
         assert!(capture.worker.is_none());
+        assert!(!ACTIVE_CAPTURES.lock().contains(&capture.id()));
         assert_eq!(pool.in_use_buffers(), 0);
         assert!(
             delivered_fps >= 55.0,

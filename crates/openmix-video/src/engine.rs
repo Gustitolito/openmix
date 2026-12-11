@@ -303,8 +303,8 @@ impl Drop for VideoEngine {
 
 #[derive(Clone)]
 struct SourceContext {
-    capture: Arc<dyn CaptureDeviceBackend>,
-    screen: Arc<dyn ScreenCaptureBackend>,
+    capture: Option<Arc<dyn CaptureDeviceBackend>>,
+    screen: Option<Arc<dyn ScreenCaptureBackend>>,
     plugins: Vec<Arc<dyn ExternalMediaPlugin>>,
     audio: Option<Arc<dyn AudioBridgeFactory>>,
     reference: Option<Arc<dyn ReferenceClock>>,
@@ -317,6 +317,22 @@ struct SourceContext {
 }
 
 impl SourceContext {
+    fn platform_capture(&self) -> PlatformCaptureBackend {
+        PlatformCaptureBackend::new(self.backend.clone(), self.production.clone())
+    }
+
+    fn capture_backend(&self) -> Arc<dyn CaptureDeviceBackend> {
+        self.capture
+            .clone()
+            .unwrap_or_else(|| Arc::new(self.platform_capture()))
+    }
+
+    fn screen_backend(&self) -> Arc<dyn ScreenCaptureBackend> {
+        self.screen
+            .clone()
+            .unwrap_or_else(|| Arc::new(self.platform_capture()))
+    }
+
     #[allow(clippy::too_many_lines)]
     fn open(
         &self,
@@ -407,7 +423,7 @@ impl SourceContext {
                 record.dynamic_fields.clone(),
             )?),
             InputSourceConfig::CaptureDevice { .. } => {
-                let capture = self.capture.clone();
+                let capture = self.capture_backend();
                 let config = record.source.clone();
                 let pool = pool.clone();
                 let audio = self.audio.clone();
@@ -426,7 +442,7 @@ impl SourceContext {
                 target,
                 capture_cursor,
             } => {
-                let backend = self.screen.clone();
+                let backend = self.screen_backend();
                 let pool = pool.clone();
                 let target = target.clone();
                 let cursor = *capture_cursor;
@@ -787,7 +803,7 @@ struct Coordinator {
     record_requested: bool,
     external_requested: bool,
     iso_requested: bool,
-    device_job: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
+    device_job: Option<DeviceDiscovery>,
     telemetry: VideoTelemetrySnapshot,
     next_report: Instant,
     last_tick: Option<Instant>,
@@ -795,6 +811,12 @@ struct Coordinator {
     calls: Option<CallManager>,
     call_encoders: Arc<CallReturnEncoders>,
     call_frame_phase: u64,
+}
+
+struct DeviceDiscovery {
+    cancel: Arc<AtomicBool>,
+    done: Receiver<()>,
+    worker: JoinHandle<()>,
 }
 
 impl Coordinator {
@@ -806,10 +828,6 @@ impl Coordinator {
         stop: Arc<AtomicBool>,
     ) -> Self {
         let backend = FfmpegCliBackend::new(builder.ffmpeg);
-        let platform = Arc::new(PlatformCaptureBackend::new(
-            backend.clone(),
-            snapshot.production.clone(),
-        ));
         let streams = StreamSinkManager::new(
             backend.clone(),
             snapshot.production.clone(),
@@ -818,8 +836,8 @@ impl Coordinator {
         );
         let audio_relay = Arc::new(crate::iso_audio::InputAudioRelay::default());
         let context = SourceContext {
-            capture: builder.capture.unwrap_or_else(|| platform.clone()),
-            screen: builder.screen.unwrap_or(platform),
+            capture: builder.capture,
+            screen: builder.screen,
             plugins: builder.plugins,
             audio: Some(Arc::new(crate::iso_audio::IsoAudioBridge {
                 upstream: builder.audio,
@@ -992,26 +1010,39 @@ impl Coordinator {
     }
 
     fn refresh_devices(&mut self) {
-        if let Some((_, job)) = &self.device_job
-            && !job.is_finished()
+        if let Some(job) = &self.device_job
+            && !job.worker.is_finished()
         {
             return;
         }
-        if let Some((_, job)) = self.device_job.take() {
-            let _ = job.join();
+        if let Some(job) = self.device_job.take() {
+            let _ = job.worker.join();
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let context = self.context.clone();
         let stop = cancel.clone();
-        self.device_job = Some((
+        let (done_tx, done) = crossbeam_channel::bounded(0);
+        self.device_job = Some(DeviceDiscovery {
             cancel,
-            thread::spawn(move || {
-                let displays = context.screen.enumerate_displays().unwrap_or_default();
-                let windows = context.screen.enumerate_windows().unwrap_or_default();
+            done,
+            worker: thread::spawn(move || {
+                let _done = done_tx;
+                let screen = context.screen_backend();
+                let displays = screen.enumerate_displays().unwrap_or_default();
+                let windows = screen.enumerate_windows().unwrap_or_default();
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
                 let _ = context
                     .events
                     .try_send(VideoEvent::ScreenSourcesEnumerated { displays, windows });
-                let capture_devices = context.capture.enumerate_devices().unwrap_or_default();
+                let capture_devices = context
+                    .capture_backend()
+                    .enumerate_devices()
+                    .unwrap_or_default();
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
                 let discovered_network = context
                     .plugins
                     .iter()
@@ -1024,7 +1055,7 @@ impl Coordinator {
                     hw_capabilities,
                 });
             }),
-        ));
+        });
     }
 
     fn reconfigure(&mut self, production: &ProductionSettings) {
@@ -1530,8 +1561,8 @@ impl Coordinator {
         for entry in self.sources.values() {
             entry.worker.stop();
         }
-        if let Some((cancel, _)) = &self.device_job {
-            cancel.store(true, Ordering::Relaxed);
+        if let Some(job) = &self.device_job {
+            job.cancel.store(true, Ordering::Relaxed);
         }
         self.stop_outputs(SHUTDOWN_DRAIN_TIMEOUT);
         self.last_routed.clear();
@@ -1541,8 +1572,12 @@ impl Coordinator {
             }
         }
         self.retired_sources.clear();
-        if let Some((_, job)) = self.device_job.take() {
-            let _ = job.join();
+        if let Some(job) = self.device_job.take()
+            && (job.worker.is_finished()
+                || job.done.recv_timeout(Duration::from_millis(250))
+                    == Err(crossbeam_channel::RecvTimeoutError::Disconnected))
+        {
+            let _ = job.worker.join();
         }
     }
 }
