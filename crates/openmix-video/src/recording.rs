@@ -229,6 +229,10 @@ impl EncoderWorker {
         self.thread.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
+    pub(crate) fn close_audio(&mut self) {
+        self.audio.clear();
+    }
+
     pub(crate) fn finish_async(&mut self) {
         self.closed_at.lock().get_or_insert_with(Instant::now);
         self.input = None;
@@ -245,7 +249,7 @@ impl EncoderWorker {
         self.finish_async();
     }
 
-    fn finish_with_timeout(
+    pub(crate) fn finish_with_timeout(
         &mut self,
         timeout: Duration,
         shutdown: Option<&AtomicBool>,

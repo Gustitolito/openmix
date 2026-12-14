@@ -9,6 +9,8 @@ use crate::preset::PresetFormat;
 /// and emit zero events or audio deltas.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum CoreError {
+    #[error("{0}")]
+    Validation(String),
     #[error("input not found: {0}")]
     InputNotFound(InputId),
 

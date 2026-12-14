@@ -22,6 +22,7 @@ mod iso_audio;
 pub mod pool;
 pub mod queues;
 pub mod recording;
+mod replay;
 pub mod router;
 pub mod source;
 pub mod streaming;

@@ -19,6 +19,8 @@ use crate::switcher::{MixBusState, OverlayMask, TallyState, TransitionBankState}
 /// Wrapped in `Arc<StudioSnapshot>` for lock-free sharing across UI, API, and Compositor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StudioSnapshot {
+    #[serde(default)]
+    pub replay: crate::ReplayState,
     pub revision: u64,
     pub clock_us: u64,
     pub preset_dirty: bool,
@@ -54,6 +56,7 @@ impl StudioSnapshot {
             production,
             inputs: Vec::new(),
             data_sources: Vec::new(),
+            replay: crate::ReplayState::default(),
             data_bindings: Vec::new(),
             mixes: MixId::ALL.map(MixBusState::new),
             overlays: OverlayChannel::ALL.map(OverlayChannelState::new),

@@ -463,6 +463,7 @@ fn source_form(
     match &mut draft.source {
         InputSourceConfig::Blank
         | InputSourceConfig::Virtual { .. }
+        | InputSourceConfig::Replay(_)
         | InputSourceConfig::Call(_) => {}
         InputSourceConfig::Color { rgba } => {
             ui.label("Solid color");

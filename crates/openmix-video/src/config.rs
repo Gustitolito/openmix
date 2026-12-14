@@ -28,6 +28,12 @@ impl std::fmt::Debug for CallServerConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
 pub enum VideoCommand {
+    ExportReplayClip {
+        event_id: openmix_core::ReplayEventId,
+        camera: u8,
+        speed: f32,
+        output_path: PathBuf,
+    },
     /// Re-enumerates hardware capture devices, audio-capable video cards, external plugins,
     /// and hardware codec capabilities on a background thread without blocking callers.
     RefreshDevices,

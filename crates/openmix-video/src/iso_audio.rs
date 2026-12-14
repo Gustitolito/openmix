@@ -15,34 +15,83 @@ pub(crate) struct InputAudioRelay {
     lanes: Mutex<BTreeMap<InputId, Arc<Mutex<Lane>>>>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum AudioTapConsumer {
+    Iso,
+    Replay,
+}
 #[derive(Debug, Default)]
 struct Lane {
-    stereo: VecDeque<[f32; 2]>,
+    queues: [Option<VecDeque<[f32; 2]>>; 2],
+    phase: u64,
 }
-
 impl InputAudioRelay {
     fn lane(&self, id: InputId) -> Arc<Mutex<Lane>> {
         self.lanes.lock().entry(id).or_default().clone()
     }
-
     pub fn clear(&self, id: InputId) {
         self.lanes.lock().remove(&id);
     }
-
+    pub fn register_consumer(&self, consumer: AudioTapConsumer, id: InputId) {
+        self.lane(id).lock().queues[consumer as usize]
+            .get_or_insert_with(|| VecDeque::with_capacity(CAPACITY));
+    }
+    pub fn unregister_consumer(&self, consumer: AudioTapConsumer, id: InputId) {
+        if let Some(lane) = self.lanes.lock().get(&id) {
+            lane.lock().queues[consumer as usize] = None;
+        }
+    }
     pub fn read(&self, id: InputId, samples: &mut [f32]) {
-        let lane = self.lanes.lock().get(&id).cloned();
-        if let Some(lane) = lane {
-            let mut lane = lane.lock();
-            for pair in samples.as_chunks_mut::<2>().0 {
-                let Some(sample) = lane.stereo.pop_front() else {
-                    break;
-                };
-                *pair = sample;
+        self.read_consumer(AudioTapConsumer::Iso, id, samples);
+    }
+    pub fn read_consumer(
+        &self,
+        consumer: AudioTapConsumer,
+        id: InputId,
+        samples: &mut [f32],
+    ) -> usize {
+        let Some(lane) = self.lanes.lock().get(&id).cloned() else {
+            return 0;
+        };
+        let mut lane = lane.lock();
+        let Some(queue) = &mut lane.queues[consumer as usize] else {
+            return 0;
+        };
+        let count = queue.len().min(samples.len() / 2);
+        for (dst, pair) in samples
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(queue.drain(..count))
+        {
+            dst.copy_from_slice(&pair);
+        }
+        count
+    }
+    pub fn push(&self, id: InputId, samples: &[f32], rate: u32, channels: u8) {
+        if channels == 0 || rate == 0 {
+            return;
+        }
+        let lane = self.lane(id);
+        let mut lane = lane.lock();
+        if lane.queues.iter().all(Option::is_none) {
+            return;
+        }
+        for frame in samples.chunks_exact(usize::from(channels)) {
+            let pair = [frame[0], frame.get(1).copied().unwrap_or(frame[0])];
+            lane.phase += 48000;
+            while lane.phase >= u64::from(rate) {
+                lane.phase -= u64::from(rate);
+                for q in lane.queues.iter_mut().flatten() {
+                    if q.len() == CAPACITY {
+                        q.pop_front();
+                    }
+                    q.push_back(pair);
+                }
             }
         }
     }
 }
-
 #[derive(Debug)]
 pub(crate) struct IsoAudioBridge {
     pub upstream: Option<Arc<dyn AudioBridgeFactory>>,
@@ -59,6 +108,9 @@ impl AudioBridgeFactory for IsoAudioBridge {
         if channels == 0 || sample_rate == 0 {
             return None;
         }
+        // Legacy ISO readers start draining immediately after attaching an
+        // ingest, including standalone network and synthetic sources.
+        self.relay.register_consumer(AudioTapConsumer::Iso, id);
         Some(Box::new(InputTap {
             id,
             channels,
@@ -67,8 +119,7 @@ impl AudioBridgeFactory for IsoAudioBridge {
                 .upstream
                 .as_ref()
                 .and_then(|b| b.attach_input_ingest(id, sample_rate, channels)),
-            lane: self.relay.lane(id),
-            phase: 0,
+            relay: self.relay.clone(),
         }))
     }
 
@@ -86,9 +137,8 @@ struct InputTap {
     id: InputId,
     channels: u8,
     sample_rate: u32,
-    lane: Arc<Mutex<Lane>>,
+    relay: Arc<InputAudioRelay>,
     upstream: Option<Box<dyn AudioIngestStream>>,
-    phase: u64,
 }
 
 impl AudioIngestStream for InputTap {
@@ -100,18 +150,12 @@ impl AudioIngestStream for InputTap {
             .map_or(samples.len() / channels, |input| {
                 input.push_interleaved(samples)
             });
-        let mut lane = self.lane.lock();
-        for frame in samples.chunks_exact(channels).take(accepted) {
-            let pair = [frame[0], frame.get(1).copied().unwrap_or(frame[0])];
-            self.phase += 48_000;
-            while self.phase >= u64::from(self.sample_rate) {
-                self.phase -= u64::from(self.sample_rate);
-                if lane.stereo.len() == CAPACITY {
-                    lane.stereo.pop_front();
-                }
-                lane.stereo.push_back(pair);
-            }
-        }
+        self.relay.push(
+            self.id,
+            &samples[..accepted * channels],
+            self.sample_rate,
+            self.channels,
+        );
         accepted
     }
 
@@ -138,8 +182,13 @@ impl AudioIngestStream for InputTap {
     }
 
     fn flush(&mut self) {
-        self.lane.lock().stereo.clear();
-        self.phase = 0;
+        let lane = self.relay.lane(self.id);
+        let mut lane = lane.lock();
+        lane.phase = 0;
+        for queue in lane.queues.iter_mut().flatten() {
+            queue.clear();
+        }
+        drop(lane);
         if let Some(upstream) = &mut self.upstream {
             upstream.flush();
         }

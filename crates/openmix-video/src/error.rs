@@ -70,6 +70,14 @@ pub enum VideoError {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum VideoEvent {
+    ReplayExportFinished {
+        event_id: openmix_core::ReplayEventId,
+        path: std::path::PathBuf,
+    },
+    ReplayExportFailed {
+        event_id: openmix_core::ReplayEventId,
+        reason: String,
+    },
     ScreenSourcesEnumerated {
         displays: Vec<DisplayCaptureDescriptor>,
         windows: Vec<WindowCaptureDescriptor>,

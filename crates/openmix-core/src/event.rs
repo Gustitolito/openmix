@@ -20,6 +20,11 @@ pub struct StudioEvent {
 /// Every kind of studio state-change notification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum StudioEventKind {
+    ReplayStateChanged,
+    ReplayEventMarked {
+        event_id: crate::ReplayEventId,
+        bank: u8,
+    },
     ProductionSettingsChanged,
     InputAdded {
         id: InputId,

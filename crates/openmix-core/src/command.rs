@@ -2,7 +2,8 @@
 
 use crate::{
     DataBindingTargetKind, DataFieldBinding, DataSourceHealth, DataSourceId, DataSourcePreset,
-    DynamicFieldUpdate, TitleConfig, TitlePlaybackPhase,
+    DynamicFieldUpdate, ReplayChannel, ReplayConfig, ReplayEventId, ReplayRuntimeStatus,
+    TitleConfig, TitlePlaybackPhase,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -28,6 +29,126 @@ use crate::visual::{
 /// All studio state mutations pass through `CoreCommand`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CoreCommand {
+    SetReplayConfig {
+        config: ReplayConfig,
+    },
+    SetReplayRecording {
+        active: bool,
+    },
+    SelectReplayChannel {
+        channel: ReplayChannel,
+    },
+    SelectReplayBank {
+        bank: u8,
+    },
+    ReplayMarkIn {
+        at_ms: Option<u64>,
+    },
+    ReplayMarkOut {
+        at_ms: Option<u64>,
+        name: Option<String>,
+        bank: Option<u8>,
+        camera: Option<u8>,
+        speed: Option<f32>,
+    },
+    ReplayMarkCancel,
+    ReplayMarkLastSeconds {
+        seconds: u32,
+        name: Option<String>,
+        bank: Option<u8>,
+        camera: Option<u8>,
+        speed: Option<f32>,
+    },
+    UpdateReplayEvent {
+        id: ReplayEventId,
+        name: Option<String>,
+        bank: Option<u8>,
+        mark_in_ms: Option<u64>,
+        mark_out_ms: Option<u64>,
+        default_camera: Option<u8>,
+        speed: Option<f32>,
+        favorite: Option<bool>,
+    },
+    RemoveReplayEvent {
+        id: ReplayEventId,
+    },
+    ClearReplayBank {
+        bank: u8,
+    },
+    ReorderReplayEvent {
+        id: ReplayEventId,
+        target_index_in_bank: usize,
+    },
+    ReplayChannelPlay {
+        channel: ReplayChannel,
+    },
+    ReplayChannelPause {
+        channel: ReplayChannel,
+    },
+    ReplayChannelTogglePlayPause {
+        channel: ReplayChannel,
+    },
+    ReplayChannelStop {
+        channel: ReplayChannel,
+        return_to_live: bool,
+    },
+    ReplayChannelSetSpeed {
+        channel: ReplayChannel,
+        speed: f32,
+    },
+    ReplayChannelSelectCamera {
+        channel: ReplayChannel,
+        camera: u8,
+    },
+    ReplayChannelSeek {
+        channel: ReplayChannel,
+        position_ms: u64,
+    },
+    ReplayChannelJumpRelative {
+        channel: ReplayChannel,
+        delta_ms: i64,
+    },
+    ReplayChannelStepFrames {
+        channel: ReplayChannel,
+        delta_frames: i32,
+    },
+    ReplayChannelGoLive {
+        channel: ReplayChannel,
+    },
+    ReplayChannelSetLoop {
+        channel: ReplayChannel,
+        enabled: bool,
+    },
+    ReplayPlayEvent {
+        channel: ReplayChannel,
+        event_id: ReplayEventId,
+        camera: Option<u8>,
+        speed: Option<f32>,
+        to_air: bool,
+    },
+    ReplayPlayLastEvent {
+        channel: ReplayChannel,
+        camera: Option<u8>,
+        speed: Option<f32>,
+        to_air: bool,
+    },
+    ReplayPlayBank {
+        channel: ReplayChannel,
+        bank: u8,
+        to_air: bool,
+    },
+    ReplayTransitionToAir {
+        channel: ReplayChannel,
+    },
+    ReplayReturnToLive {
+        channel: ReplayChannel,
+    },
+    ReportReplayRuntime {
+        status: ReplayRuntimeStatus,
+        channel_positions_ms: [u64; 2],
+        channel_completed: [bool; 2],
+    },
+
     // --- Clock ---
     Tick {
         dt_us: u64,

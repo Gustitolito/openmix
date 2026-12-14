@@ -155,9 +155,20 @@ pub struct OutputsConfigPreset {
     pub fullscreen_monitor_2: Option<usize>,
 }
 
+/// Persistent replay preferences. Rolling media and marks belong to a single session.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReplayPreset {
+    pub config: crate::ReplayConfig,
+    pub selected_channel: crate::ReplayChannel,
+    pub selected_bank: u8,
+}
+
 /// Complete persisted studio production.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StudioPreset {
+    #[serde(default)]
+    pub replay: ReplayPreset,
     pub metadata: PresetMetadata,
     pub production: ProductionSettings,
     /// Strictly ordered by `SlotNumber` `1..=N`.
@@ -194,6 +205,11 @@ impl StudioPreset {
                 created_with: format!("openmix-core {}", env!("CARGO_PKG_VERSION")),
             },
             production: snapshot.production.clone(),
+            replay: ReplayPreset {
+                config: snapshot.replay.config.clone(),
+                selected_channel: snapshot.replay.selected_channel,
+                selected_bank: snapshot.replay.selected_bank,
+            },
             data_sources: snapshot
                 .data_sources
                 .iter()
@@ -428,6 +444,7 @@ fn visit_input(input: &mut InputPreset, f: &mut FloatVisitor<'_>) -> Result<(), 
 }
 
 fn visit_floats(preset: &mut StudioPreset, f: &mut FloatVisitor<'_>) -> Result<(), CoreError> {
+    f("default_speed", &mut preset.replay.config.default_speed)?;
     for input in &mut preset.inputs {
         visit_input(input, f)?;
     }
@@ -539,6 +556,25 @@ fn check_ref(ids: &BTreeSet<InputId>, id: InputId) -> Result<(), CoreError> {
 }
 
 fn check_input_refs(preset: &StudioPreset, ids: &BTreeSet<InputId>) -> Result<(), CoreError> {
+    preset.replay.config.validate()?;
+    if usize::from(preset.replay.selected_bank) >= crate::MAX_REPLAY_BANKS {
+        return Err(invalid("invalid replay bank"));
+    }
+    let mut channels = BTreeSet::new();
+    for input in &preset.inputs {
+        if let InputSourceConfig::Replay(cfg) = input.source {
+            if !channels.insert(cfg.channel) {
+                return Err(invalid("duplicate replay channel"));
+            }
+            if preset.replay.config.camera_inputs.contains(&Some(input.id)) {
+                return Err(invalid("replay cannot capture itself"));
+            }
+        }
+    }
+    for id in preset.replay.config.camera_inputs.iter().flatten() {
+        check_ref(ids, *id)?;
+    }
+
     for input in &preset.inputs {
         for (_, layer) in input.layers.iter() {
             check_ref(ids, layer.source)?;
@@ -687,6 +723,9 @@ pub(crate) fn build_state(preset: StudioPreset) -> Result<StudioSnapshot, CoreEr
 
     let mut state = StudioSnapshot::new(preset.production);
     state.inputs = inputs;
+    state.replay.config = preset.replay.config;
+    state.replay.selected_bank = preset.replay.selected_bank;
+    state.replay.selected_channel = preset.replay.selected_channel;
     state.data_sources = preset.data_sources.into_iter().map(Into::into).collect();
     state.data_bindings = preset.data_bindings;
     state.mixes = preset.switcher.mixes.map(|mix| {

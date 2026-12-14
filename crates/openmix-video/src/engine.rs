@@ -303,6 +303,7 @@ impl Drop for VideoEngine {
 
 #[derive(Clone)]
 struct SourceContext {
+    replay: Arc<crate::replay::ReplayHub>,
     capture: Option<Arc<dyn CaptureDeviceBackend>>,
     screen: Option<Arc<dyn ScreenCaptureBackend>>,
     plugins: Vec<Arc<dyn ExternalMediaPlugin>>,
@@ -350,6 +351,16 @@ impl SourceContext {
                 .with_decoder(self.decoder, Some(self.events.clone()))
         };
         Ok(match &record.source {
+            InputSourceConfig::Replay(cfg) => Box::new(crate::replay::ReplaySource::new(
+                id,
+                cfg.channel,
+                self.replay.clone(),
+                pool.clone(),
+                production.clone(),
+                self.audio
+                    .as_ref()
+                    .and_then(|a| a.attach_input_ingest(id, 48000, 2)),
+            )),
             InputSourceConfig::Blank => {
                 Box::new(SyntheticSource::blank(id, production.clone(), pool.clone()))
             }
@@ -780,6 +791,7 @@ struct ActiveExternal {
 }
 
 struct Coordinator {
+    replay: crate::replay::ReplayCoordinator,
     context: SourceContext,
     stop: Arc<AtomicBool>,
     mode: ClockMode,
@@ -836,7 +848,9 @@ impl Coordinator {
             Some(events.clone()),
         );
         let audio_relay = Arc::new(crate::iso_audio::InputAudioRelay::default());
+        let replay = crate::replay::ReplayCoordinator::new();
         let context = SourceContext {
+            replay: replay.hub.clone(),
             capture: builder.capture,
             screen: builder.screen,
             plugins: builder.plugins,
@@ -854,6 +868,7 @@ impl Coordinator {
         };
         Self {
             context,
+            replay,
             mode: builder.clock_mode,
             core: builder.core,
             compositor: builder.compositor,
@@ -954,6 +969,12 @@ impl Coordinator {
 
     fn command(&mut self, command: VideoCommand) {
         match command {
+            VideoCommand::ExportReplayClip { .. } => self.replay.export_clip(
+                command,
+                self.context.backend.clone(),
+                self.context.production.frame_rate,
+                self.context.events.clone(),
+            ),
             VideoCommand::RefreshDevices => self.refresh_devices(),
             VideoCommand::UpdateOutputConfig { config } => self.config = config,
             VideoCommand::UpdateStreamProfile {
@@ -1266,8 +1287,14 @@ impl Coordinator {
         let state = &snapshot.outputs.iso_recorder;
         if state.active {
             self.iso.retain_inputs(&state.selected_inputs);
-            self.iso_audio
-                .retain(|id, _| state.selected_inputs.contains(id));
+            self.iso_audio.retain(|id, _| {
+                let keep = state.selected_inputs.contains(id);
+                if !keep {
+                    self.audio_relay
+                        .unregister_consumer(crate::iso_audio::AudioTapConsumer::Iso, *id);
+                }
+                keep
+            });
             let config = self
                 .iso_config
                 .get_or_insert_with(|| self.config.iso_recorder.clone());
@@ -1296,6 +1323,8 @@ impl Coordinator {
                     let mut audio = Vec::new();
                     if config.include_input_audio {
                         let mut reader = BusReader::new(AudioBusId::Master, None);
+                        self.audio_relay
+                            .register_consumer(crate::iso_audio::AudioTapConsumer::Iso, *id);
                         reader.input = Some((*id, self.audio_relay.clone()));
                         audio.push(reader);
                     }
@@ -1361,6 +1390,13 @@ impl Coordinator {
 
     fn tick(&mut self, tick: ClockTick, snapshot: &StudioSnapshot) {
         self.report(CoreCommand::Tick { dt_us: tick.dt_us });
+        self.replay.tick(
+            tick,
+            &snapshot.replay,
+            &self.audio_relay,
+            self.core.as_ref(),
+            |id| self.sources.get(&id)?.worker.frame.load_full(),
+        );
         self.telemetry.master_missed_ticks += tick.missed_ticks;
         let now = Instant::now();
         if let Some(last) = self.last_tick.replace(now) {
@@ -1534,6 +1570,10 @@ impl Coordinator {
 
     fn stop_iso(&mut self, timeout: Duration) {
         let files_finalized = self.iso.stop_with_timeout(timeout);
+        for &id in self.iso_audio.keys() {
+            self.audio_relay
+                .unregister_consumer(crate::iso_audio::AudioTapConsumer::Iso, id);
+        }
         self.iso_audio.clear();
         self.iso_config = None;
         let _ = self

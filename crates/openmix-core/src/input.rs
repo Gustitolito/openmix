@@ -33,6 +33,7 @@ pub enum InputKind {
     Virtual,
     Mix,
     Call,
+    Replay,
 }
 
 impl InputKind {
@@ -41,7 +42,7 @@ impl InputKind {
     pub const fn is_time_based(self) -> bool {
         matches!(
             self,
-            Self::VideoFile | Self::AudioFile | Self::ImageSequence | Self::Playlist
+            Self::VideoFile | Self::AudioFile | Self::ImageSequence | Self::Playlist | Self::Replay
         )
     }
 
@@ -57,6 +58,7 @@ impl InputKind {
                 | Self::ScreenCapture
                 | Self::NetworkStream
                 | Self::Playlist
+                | Self::Replay
                 | Self::Call
         )
     }
@@ -143,6 +145,7 @@ pub enum InputSourceConfig {
         mix: MixId,
     },
     Call(CallSourceConfig),
+    Replay(crate::ReplayInputConfig),
 }
 
 impl InputSourceConfig {
@@ -165,6 +168,7 @@ impl InputSourceConfig {
             Self::Playlist { .. } => InputKind::Playlist,
             Self::Virtual { .. } => InputKind::Virtual,
             Self::Mix { .. } => InputKind::Mix,
+            Self::Replay(_) => InputKind::Replay,
             Self::Call(_) => InputKind::Call,
         }
     }
@@ -209,6 +213,7 @@ impl InputSourceConfig {
                 Ok(())
             }
             Self::Mix { mix } if *mix == MixId::Main => Err(CoreError::FeedbackMixProhibited),
+
             Self::Call(config) => config.validate(),
             _ => Ok(()),
         }

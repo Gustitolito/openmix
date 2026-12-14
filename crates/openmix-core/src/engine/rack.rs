@@ -161,6 +161,17 @@ impl StudioEngine {
     /// Validates a source configuration for an input with id `owner`.
     fn validate_source(&self, owner: InputId, source: &InputSourceConfig) -> Result<(), CoreError> {
         source.validate()?;
+        if matches!(source, InputSourceConfig::Replay(_))
+            && self
+                .state
+                .inputs
+                .iter()
+                .any(|i| i.id != owner && i.source == *source)
+        {
+            return Err(CoreError::Validation(
+                "replay channel already assigned to an input".into(),
+            ));
+        }
         if let Some(target) = source.virtual_source() {
             if target == owner {
                 return Err(CoreError::LayerCycleDetected {
@@ -261,6 +272,7 @@ impl StudioEngine {
             Some(title) if !title.trim().is_empty() => title,
             _ => format!("{} Copy", original.title),
         };
+        self.validate_source(id, &original.source)?;
         let mut record = InputRecord::clone(&original);
         record.id = id;
         record.slot = slot;
@@ -327,6 +339,21 @@ impl StudioEngine {
         let index = self.require_input(id)?;
         let former_slot = self.state.inputs[index].slot;
 
+        let r = &mut self.state.replay;
+        for input in r
+            .config
+            .camera_inputs
+            .iter_mut()
+            .chain(std::iter::once(&mut r.return_input_id))
+        {
+            if *input == Some(id) {
+                *input = None;
+                tx.event(StudioEventKind::ReplayStateChanged);
+            }
+        }
+        if r.config.camera_inputs == [None; 4] {
+            r.recording = false;
+        }
         self.detach_from_mixes(id, tx);
         self.detach_from_overlays(id, tx);
         self.detach_from_inputs(id, tx);

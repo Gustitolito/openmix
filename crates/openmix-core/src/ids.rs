@@ -33,6 +33,37 @@ impl fmt::Display for InputId {
     }
 }
 
+/// Stable globally unique identifier for a rolling replay event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ReplayEventId(pub Uuid);
+
+impl ReplayEventId {
+    /// Generates a fresh random (UUID v4) event identifier.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
+}
+
+impl Default for ReplayEventId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Display for ReplayEventId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::str::FromStr for ReplayEventId {
+    type Err = uuid::Error;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        s.parse().map(Self)
+    }
+}
 /// 1-based contiguous rack position (`1..=N`) of an input in the production.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]

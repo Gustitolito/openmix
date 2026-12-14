@@ -6,6 +6,7 @@ mod outputs;
 mod overlays;
 mod playback;
 mod rack;
+mod replay;
 mod session;
 mod switcher;
 mod tx;
@@ -183,8 +184,10 @@ impl StudioEngine {
         }
         let before = Before::capture(&self.state);
         let mut tx = Tx::default();
+        let runtime_report = matches!(cmd, CoreCommand::ReportReplayRuntime { .. });
         self.dispatch(cmd, &mut tx)?;
-        if tx.mutated
+        if !runtime_report
+            && tx.mutated
             && self
                 .state
                 .mixes
@@ -264,7 +267,8 @@ impl StudioEngine {
 
     /// Routes a non-`Tick` command to its handler group (`Tick` is handled by `apply`).
     fn dispatch(&mut self, cmd: CoreCommand, tx: &mut Tx) -> Result<(), CoreError> {
-        const ROUTES: [Route; 9] = [
+        const ROUTES: [Route; 10] = [
+            StudioEngine::dispatch_replay,
             StudioEngine::dispatch_rack,
             StudioEngine::dispatch_data,
             StudioEngine::dispatch_playback,
