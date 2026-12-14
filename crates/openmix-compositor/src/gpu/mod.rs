@@ -1065,13 +1065,9 @@ impl CompositorContext {
                 &entry.thumb_stable,
             ));
             if let Some(id) = entry.title_plane_id
-                && let Some(planes) = &entry.planes
+                && let Some(plane) = entry.planes.as_ref().and_then(|p| p.planes.first())
             {
-                handles.push(stable_handle(
-                    SurfaceTarget::Input(entry.id),
-                    id,
-                    &planes.planes[0],
-                ));
+                handles.push(stable_handle(SurfaceTarget::Input(entry.id), id, plane));
             }
         }
         self.surfaces = Arc::from(handles);

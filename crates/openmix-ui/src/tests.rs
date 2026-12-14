@@ -1733,6 +1733,16 @@ fn title_studio() -> (Harness, StudioEngine, InputId) {
 }
 
 #[test]
+fn wave3_title_editor_closes_when_input_is_removed() {
+    let (mut h, mut studio, id) = title_studio();
+    studio.apply(CoreCommand::RemoveInput { id }).unwrap();
+    *h.backend.snapshot.lock().unwrap() = studio.snapshot();
+    h.frame(Vec::new());
+    assert_eq!(h.app.state.open_modal, None);
+    assert!(h.app.title_editor.is_none());
+}
+
+#[test]
 fn wave3_preview_margins_transport_fields_and_motion() {
     use openmix_core::{TitleAnimationKind, TitlePlaybackPhase as Phase};
     let (mut h, mut studio, id) = title_studio();
@@ -1932,6 +1942,30 @@ fn wave3_custom_svg_cache_and_image_picker() {
             path: "logo.webp".into()
         }]
     );
+}
+
+#[test]
+fn wave3_redacted_http_url_with_blank_header_keeps_edits_and_shows_error() {
+    let mut h = Harness::new(0);
+    let mut studio = StudioEngine::new(ProductionSettings::default());
+    h.press_control("Data");
+    h.replace_text("Source name", "Results");
+    h.press_control("JSON File");
+    h.press_control("HTTP JSON");
+    h.replace_text("https://", "https://example.test/live?token=private-query");
+    h.press_control("Add Source");
+    h.apply_commands(&mut studio);
+
+    h.press_control("Edit");
+    h.text_pos("[REDACTED]");
+    h.press_control("Add Header");
+    h.press_control("Save Changes");
+
+    assert_eq!(h.take(), []);
+    h.text_pos("parameter 'headers' out of range: must not be blank");
+    h.text_pos("[REDACTED]");
+    h.text_pos("Header name");
+    h.text_pos("Save Changes");
 }
 
 #[test]

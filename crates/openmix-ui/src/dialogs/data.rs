@@ -378,13 +378,20 @@ impl SourceForm {
                 headers.insert(name.clone(), value.clone());
             }
         }
-        // Only the core writer can validate a redacted URL after restoring it.
+        // Validate all other fields without replacing the URL that core will restore.
         let masked = matches!(&source.kind, Kind::HttpJson {url,..} | Kind::WebSocketJson {url} if url == REDACTED);
         if masked && let Some(old) = previous {
-            if source.name.trim().is_empty() || kind_labels(&old.kind) != kind_labels(&source.kind)
-            {
-                return Err("Enter a name and URL.".into());
+            let mut probe = source.clone();
+            match (&mut probe.kind, &old.kind) {
+                (Kind::HttpJson { url, .. }, Kind::HttpJson { .. }) => {
+                    *url = "https://redacted.invalid".into();
+                }
+                (Kind::WebSocketJson { url }, Kind::WebSocketJson { .. }) => {
+                    *url = "wss://redacted.invalid".into();
+                }
+                _ => return Err("Enter a name and URL.".into()),
             }
+            probe.validate().map_err(|err| err.to_string())?;
         } else {
             source.validate().map_err(|err| err.to_string())?;
         }
