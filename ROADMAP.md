@@ -50,11 +50,11 @@ OpenMix follows [Semantic Versioning](https://semver.org/):
 
 ---
 
-## `v0.4.0` — Animated Titles, Graphics & Live Data Sources
+## Shipped — `v0.4.0` — Animated Titles, Graphics & Live Data Sources
 
-- [ ] **Animated Titles & Lower Thirds:** Rich graphics templates (SVG/vector animations and optional HTML/browser-based overlays) with intro/outro animations.
-- [ ] **Live Data Sources:** Bind title fields dynamically to JSON, CSV, local files, or HTTP/WebSocket feeds (scoreboards, tickers, live stats).
-- [ ] **Built-in Title Editor:** In-app visual editor for text, typography, safe margins, and live field updates.
+- [x] **Animated Titles & Lower Thirds:** Six original Apache-2.0 SVG templates + custom `.svg` loading with intro/outro animations, scrolling news ticker, live clock/date macros, typography overrides, and automatic on-air overlay sync.
+- [x] **Live Data Sources:** Dynamic field bindings driven by local JSON/CSV files, HTTP JSON polling, and WebSocket JSON feeds with row stepping and redacted credential storage.
+- [x] **Built-in Title Editor:** In-app visual editor with live GPU preview, toggleable 90%/80% Broadcast Safe Margins, inline data binding, typography/motion controls, and a Data Sources manager.
 
 ---
 

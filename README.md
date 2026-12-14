@@ -33,14 +33,14 @@ Measured on Windows 11 with NVIDIA RTX 3080 (`h264_nvenc` + AAC 48 kHz, 1920×10
 
 ---
 
-## Feature Status (`v0.3.0` vs Roadmap to `v1.0.0`)
+## Feature Status (`v0.4.0` vs Roadmap to `v1.0.0`)
 
-| Area | Shipped in `v0.3.0` | Planned ([ROADMAP.md](ROADMAP.md)) |
+| Area | Shipped in `v0.4.0` | Planned ([ROADMAP.md](ROADMAP.md)) |
 | --- | --- | --- |
-| **Switching & Compositor** | Preview/Program, Mix 2–4, 4 Overlays, 19 transitions, T-Bar, Stingers, 10-layer MultiView/PiP, Chroma/Luma Key, 3-way grading, 8 Multiview HUDs, GPU NV12 readback, two independently routed fullscreen outputs | Animated Titles/GC & live Data Sources (`v0.4`) |
-| **Video I/O & Outputs** | MKV/fMP4/MOV recording, 3-ch RTMP/SRT streaming, multi-input ISO Recorder, seamless `-stream_loop -1` MP4 playback, native Windows display/window capture, Linux portal/PipeWire and X11 capture, HW encoder probe/fallback | Virtual Camera, Instant Replay (`v0.5`) |
+| **Switching, Graphics & Compositor** | Preview/Program, Mix 2–4, 4 Overlays, 19 transitions, T-Bar, Stingers, 10-layer MultiView/PiP, Chroma/Luma Key, 3-way grading, 8 Multiview HUDs, GPU NV12 readback, two independently routed fullscreen outputs, **animated SVG Titles/Lower Thirds, scrolling ticker, Live Data Sources (JSON/CSV/HTTP/WS), and built-in Title Editor with Safe Margins** | Web Browser input (`v0.6`) |
+| **Video I/O & Outputs** | MKV/fMP4/MOV recording, 3-ch RTMP/SRT streaming, multi-input ISO Recorder, seamless `-stream_loop -1` MP4 playback, native Windows display/window capture, Linux portal/PipeWire and X11 capture, HW encoder probe/fallback | Instant Replay multi-camera buffer (`v0.5`), Virtual Camera (`v0.6`) |
 | **Audio Mixer** | Lock-free Master + Buses A–G + Headphones (PFL/AFL), **automatic lock-free Mix-Minus taps** (up to 16 callers, `< -120 dBFS`), 5-band RBJ EQ, Gate, Compressor, 4× True-Peak Limiter, EBU R128 LUFS, AFV, 0–500 ms delay, WASAPI/CPAL/null | Per-application audio capture (`v0.6`) |
-| **Remote Guests & Control** | **OpenMix Call** (self-hosted WebRTC guests + embedded browser UI + `coturn` Docker stack + live Tally + Mix-Minus), HTTP/XML, JSON v1 (`/api/v1/calls*`), TCP Tally/Activators (`:8099`), WebSocket (`/api/v1/ws`), Shortcuts/Triggers, MIDI/OSC, JSON/TOML presets, bilingual touch controller | PTZ control (`v0.6`) |
+| **Remote Guests & Control** | **OpenMix Call** (self-hosted WebRTC guests + embedded browser UI + `coturn` Docker stack + live Tally + Mix-Minus), HTTP/XML, JSON v1 (`/api/v1/calls*`, `/api/v1/titles*`, `/api/v1/data-sources*`), TCP Tally/Activators (`:8099`), WebSocket (`/api/v1/ws`), Shortcuts/Triggers, MIDI/OSC, JSON/TOML presets, bilingual touch Web Controller with live Titles & Data controls | PTZ control (`v0.6`) |
 
 See the full milestone plan in [ROADMAP.md](ROADMAP.md).
 

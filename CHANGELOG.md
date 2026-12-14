@@ -4,6 +4,23 @@ All notable changes to OpenMix are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-14
+
+**Animated Titles, Graphics & Live Data Sources** (Issue `#7`).
+
+### Added
+
+- **Animated Broadcast Titles & Lower Thirds (`openmix-core`, `openmix-video`):**
+  - Six original Apache-2.0 vector SVG templates (`Lower Third Clean`, `Lower Third Accent`, `Scoreboard`, `Breaking Ticker`, `Corner Bug`, `Full Slate`) plus custom `.svg` template loading with sandboxed local image resolution and dynamic field discovery.
+  - Pure-Rust animation engine supporting 9 intro/outro motion modes (`None`, `Fade`, `SlideLeft/Right/Up/Down`, `ScalePop`, `WipeLeft/Right`), 4 easing curves, per-element stagger delays, continuous scrolling news ticker (`data-openmix-ticker`), live UTC clock/date macros, typography/position overrides, per-field visibility toggles, `PauseRender`/`ResumeRender`, zero-waste idle frame caching, and automatic intro/outro sync on Overlay and Program transitions.
+- **Live Data Sources & Dynamic Field Bindings (`openmix-core`, `openmix-video`, `openmix-app`):**
+  - Live feeds backed by local JSON files, RFC-4180 CSV/TSV tables (with row stepping), HTTP JSON polling (with bounded streaming and cross-origin header protection), and WebSocket JSON streams (with exponential-backoff reconnect).
+  - Bind any Title text, color, or image field to JSON paths or CSV columns with format templates and fallbacks, persisted backward-compatibly in `.omx` presets (`schema_version = 1`) with automatic credential redaction in API/Debug output.
+- **Built-in Title Editor, Data Sources UI & Control API (`openmix-ui`, `openmix-compositor`, `openmix-api`):**
+  - In-app **Title Editor** with live full-resolution GPU preview (`SurfaceTarget::Input`), toggleable **Broadcast Safe Margins** (90% Action Safe / 80% Title Safe), live field editing and inline data binding, animation transport controls, and typography/motion tuning.
+  - In-app **Data Sources Manager** for JSON/CSV/HTTP/WebSocket feeds with live health badges, row stepper, and parsed-field inspector.
+  - JSON v1 endpoints under `/api/v1/titles/*`, `/api/v1/data-sources/*`, and `/api/v1/data-bindings`, completed Title/Data shortcut functions (`SetTextVisible*`, `SetImageVisible*`, `PauseRender`, `ResumeRender`, `TitlePlayIntro/Outro`, `DataSource*`), and a new **Titles / Títulos** tab in the mobile Web Controller.
+
 ## [0.3.0] - 2026-12-11
 
 ### Added
