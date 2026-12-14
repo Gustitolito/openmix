@@ -113,17 +113,32 @@ dialog form, dialog label { display: grid; gap: .5rem; }
 dialog form { gap: .85rem; }
 dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: .4rem; }
 @media (max-width: 699px) {
-  main[data-view="audio"] #switcher, main[data-view="switcher"] #audio { display: none; }
+  main:not([data-view="switcher"]) #switcher, main:not([data-view="audio"]) #audio,
+  main:not([data-view="titles"]) #titles { display: none; }
+  .tabs button { padding-inline: .25rem; font-size: .9rem; }
 }
 @media (min-width: 700px) {
   main { grid-template-columns: minmax(0, 1.45fr) minmax(17rem, 1fr); }
   .tabs { display: none; }
-  #notice { grid-column: 1 / -1; }
+  #notice, #titles { grid-column: 1 / -1; }
+  #titles { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(17rem, 1fr); gap: 1rem; }
 }
 @media (min-width: 1050px) {
   .deck { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .outputs { flex-basis: auto; }
 }
+#titles h2 { margin: .5rem 0 .75rem; }
+#titles article { margin-bottom: .75rem; border-top: 1px solid var(--line); padding-top: .65rem; overflow-wrap: anywhere; }
+#titles article > .row { margin-bottom: .5rem; }
+#titles .transport { border-radius: 2rem; }
+#titles .row strong { flex: 1; min-width: 5rem; }
+#titles .row button { font-size: .88rem; padding-inline: .55rem; }
+#titles label { min-width: 0; display: grid; flex: 1; gap: .2rem; color: var(--muted); font-size: .82rem; }
+#titles input { min-width: 0; width: 100%; background: var(--bg); color: var(--text); padding: .5rem; border: 1px solid var(--line); border-radius: .4rem; font-size: 1rem; min-height: 44px; }
+#titles .editor { align-items: end; margin-bottom: .5rem; }
+#titles .editor[data-dirty="true"] input { border-color: var(--amber); }
+#titles .stepper { font-variant-numeric: tabular-nums; font-size: .86rem; }
+#titles .status[data-state="error"] { background: #792521; }
 </style>
 </head>
 <body>
@@ -144,6 +159,7 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
   <nav class="tabs" id="views">
     <button type="button" data-view="switcher" data-text="switcher" aria-controls="switcher" aria-pressed="true">Switcher</button>
     <button type="button" data-view="audio" data-text="audio" aria-controls="audio" aria-pressed="false">Audio mixer</button>
+    <button type="button" data-view="titles" data-text="titles" aria-controls="titles" aria-pressed="false">Titles</button>
   </nav>
   <section class="panel" id="switcher" aria-labelledby="switcher-title">
     <div class="section-head">
@@ -166,6 +182,18 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
     <div class="section-head"><h2 id="audio-title" data-text="audio">Audio mixer</h2></div>
     <div id="strips"></div>
   </section>
+  <section class="panel" id="titles" aria-labelledby="titles-title">
+    <div>
+      <h2 id="titles-title" data-text="titles">Titles</h2>
+      <div id="title-list"></div>
+      <p class="empty" id="no-titles" data-text="noTitles">No title inputs</p>
+    </div>
+    <div>
+      <h2 data-text="sources">Data sources</h2>
+      <div id="data-sources"></div>
+      <p class="empty" id="no-sources" data-text="noSources">No enabled sources</p>
+    </div>
+  </section>
 </main>
 <dialog id="login" aria-labelledby="login-title">
   <form id="credentials" method="dialog">
@@ -185,6 +213,9 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
 const $ = (id) => document.getElementById(id);
 const labels = {
   en: {
+    titles: 'Titles', sources: 'Data sources', intro: 'Intro', outro: 'Outro', apply: 'Apply',
+    noTitles: 'No title inputs', noSources: 'No enabled sources', row: 'Row', prev: 'Prev', next: 'Next',
+    refresh: 'Refresh', active: 'Active', idle: 'Idle', error: 'Error',
     mix: 'Active mix', switcher: 'Switcher', audio: 'Audio mixer', direct: 'Direct Cut',
     preview: 'Preview', program: 'Program', cut: 'CUT', empty: 'No inputs',
     live: 'LIVE', retry: 'RECONNECTING', offline: 'OFFLINE', lock: 'Lock', connect: 'Connect',
@@ -196,6 +227,9 @@ const labels = {
     afv: 'Audio follows video', level: 'Fader level', left: 'Left peak', right: 'Right peak',
   },
   pt: {
+    titles: 'Títulos', sources: 'Fontes de dados', intro: 'Entrada', outro: 'Saída', apply: 'Aplicar',
+    noTitles: 'Nenhuma entrada de título', noSources: 'Nenhuma fonte ativa', row: 'Linha', prev: 'Anterior', next: 'Próxima',
+    refresh: 'Atualizar', active: 'Ativa', idle: 'Em espera', error: 'Erro',
     mix: 'Mix ativo', switcher: 'Corte', audio: 'Mixer de áudio', direct: 'Corte direto',
     preview: 'Prévia', program: 'Programa', cut: 'CORTE', empty: 'Nenhuma entrada',
     live: 'AO VIVO', retry: 'RECONECTANDO', offline: 'DESCONECTADO', lock: 'Bloquear', connect: 'Conectar',
@@ -522,6 +556,152 @@ function reconcile(parent, views, ids, create, update, element) {
     cursor = child.nextElementSibling;
   }
 }
+const titleViews = new Map();
+const sourceViews = new Map();
+let templates;
+let sources = [];
+let loadingSources = false;
+let loadAgain = false;
+
+function makeEditor(id, name) {
+  const root = node('div', 'row editor');
+  const caption = node('label', '', name);
+  const input = node('input');
+  input.type = 'text';
+  input.autocomplete = 'off';
+  input.oninput = () => { root.dataset.dirty = 'true'; };
+  const apply = button('', () => {
+    const value = input.value;
+    run('SetText', { Input: id, SelectedName: name, Value: value }, (ok) => {
+      if (ok && input.value === value) {
+        root.dataset.dirty = 'false';
+        requestRefresh();
+      }
+    });
+  });
+  input.onkeydown = (event) => {
+    if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); apply.onclick(); }
+  };
+  caption.append(input);
+  root.append(caption, apply);
+  return { root, input, apply };
+}
+
+function makeTitle(id) {
+  const root = node('article');
+  const heading = node('div', 'row');
+  const title = node('strong');
+  const intro = button('', () => run('TitlePlayIntro', { Input: id }));
+  const outro = button('', () => run('TitlePlayOutro', { Input: id }));
+  intro.className = outro.className = 'transport';
+  heading.append(title, intro, outro);
+  const fields = node('div');
+  const deck = node('div', 'overlay-deck');
+  const overlays = overlayIds.map((_, index) => button('', () =>
+    run('OverlayInput' + (index + 1), { Input: id })));
+  deck.append(...overlays);
+  root.append(heading, fields, deck);
+  return { root, title, intro, outro, fields, overlays, editors: new Map() };
+}
+
+function renderTitles() {
+  const ids = [...inputs.values()].filter((item) => item.source.kind === 'title').map((item) => item.id);
+  $('no-titles').hidden = ids.length > 0;
+  reconcile($('title-list'), titleViews, ids, makeTitle, (view, id) => {
+    const item = inputs.get(id);
+    view.title.textContent = item.title;
+    view.intro.textContent = t('intro');
+    view.outro.textContent = t('outro');
+    const text = item.dynamic_fields.text;
+    const names = new Set([...(templates?.get(item.source.template_path) ?? []), ...Object.keys(text)]);
+    if (!names.size) names.add('headline');
+    reconcile(view.fields, view.editors, [...names], (name) => makeEditor(id, name), (editor, name) => {
+      if (editor.root.dataset.dirty !== 'true' && document.activeElement !== editor.input) {
+        editor.input.value = Object.hasOwn(text, name) ? text[name] : '';
+      }
+      editor.apply.textContent = t('apply');
+      editor.input.disabled = editor.apply.disabled = !online();
+    }, (editor) => editor.root);
+    view.overlays.forEach((control, index) => {
+      const overlay = studio.overlays[index];
+      const active = overlay.input === id && ['OnAir', 'TransitioningIn'].includes(overlay.state);
+      control.textContent = t('ovr') + ' ' + (index + 1);
+      label(control, t('overlay') + ' ' + (index + 1) + ' · ' + item.title);
+      pressed(control, active);
+      control.dataset.state = active ? 'air' : 'off';
+      control.disabled = !online();
+    });
+    view.intro.disabled = view.outro.disabled = !online();
+  }, (view) => view.root);
+}
+
+function makeSource(id) {
+  const root = node('article');
+  const heading = node('div', 'row');
+  const name = node('strong');
+  const badge = node('span', 'status');
+  heading.append(name, badge);
+  const controls = node('div', 'row stepper');
+  const action = (fn) => button('', () => run(fn, { Value: id }, (ok) => { if (ok) loadSources(); }));
+  const prev = action('DataSourcePreviousRow');
+  const next = action('DataSourceNextRow');
+  const refresh = action('DataSourceRefresh');
+  const row = node('span');
+  controls.append(prev, row, next, refresh);
+  root.append(heading, controls);
+  return { root, name, badge, prev, row, next, refresh };
+}
+
+function renderSources() {
+  const active = new Map(sources.filter((s) => s.enabled).map((s) => [s.id, s]));
+  $('no-sources').hidden = active.size > 0;
+  reconcile($('data-sources'), sourceViews, [...active.keys()], makeSource, (view, id) => {
+    const source = active.get(id);
+    view.name.textContent = source.name;
+    const state = source.health === 'Active' ? 'active' : source.health === 'Idle' ? 'idle' : 'error';
+    view.badge.dataset.state = state === 'active' ? 'live' : state;
+    view.badge.textContent = t(state);
+    view.prev.textContent = t('prev');
+    view.next.textContent = t('next');
+    view.refresh.textContent = t('refresh');
+    view.row.textContent = t('row') + ' ' + (source.row_count ? source.selected_row + 1 : 0) + '/' + source.row_count;
+    view.prev.disabled = !online() || !source.selected_row;
+    view.next.disabled = !online() || source.selected_row + 1 >= source.row_count;
+    view.refresh.disabled = !online();
+  }, (view) => view.root);
+}
+
+async function loadSources() {
+  if (!online()) return;
+  if (loadingSources) { loadAgain = true; return; }
+  const current = epoch;
+  loadingSources = true;
+  try {
+    if (!templates && titleViews.size) {
+      const catalog = await api('/api/v1/titles/templates');
+      if (!catalog.ok) throw new Error();
+      const entries = await catalog.json();
+      if (current !== epoch || !online()) return;
+      templates = new Map(entries.map((entry) => [entry.id, entry.text_fields]));
+      renderTitles();
+    }
+    const response = await api('/api/v1/data-sources');
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    if (current !== epoch || !online()) return;
+    sources = data.sources;
+    renderSources();
+  } catch {
+    if (current === epoch && online()) showNotice(t('unavailable'));
+  } finally {
+    loadingSources = false;
+    if (loadAgain) { loadAgain = false; loadSources(); }
+  }
+}
+setInterval(() => {
+  if (!document.hidden && $('titles').getClientRects().length) loadSources();
+}, 1000);
+
 function renderSnapshot() {
   inputs = new Map((studio?.inputs ?? []).map((record) => [record.id, record]));
   const ordered = [...inputs.values()].sort((a, b) => a.slot - b.slot);
@@ -542,6 +722,9 @@ function renderSnapshot() {
       updateStrip(strip);
       localizeStrip(strip);
     }, (strip) => strip.root);
+  renderTitles();
+  renderSources();
+  if (studio && ((!sources.length && studio.data_sources?.length) || (titleViews.size && !templates))) loadSources();
   $('empty').hidden = !studio || ordered.length > 0;
   renderOutputs();
   renderSwitcher();
@@ -616,6 +799,7 @@ function applyEvent(event, frameRevision) {
       break;
     case 'OverlayStateChanged':
       Object.assign(studio.overlays[overlayIds.indexOf(data.channel)], data);
+      renderTitles();
       renderSwitcher();
       break;
     case 'OutputStateChanged': {
@@ -758,6 +942,7 @@ function stop() {
   oldSocket?.close();
   pending.clear();
   studio = meters = lastTap = undefined;
+  sources = [];
   direct = false;
   pressed($('direct'), direct);
   connection = 'offline';
@@ -779,6 +964,8 @@ function retry(current) {
   renderStatus();
   renderOutputs();
   renderSwitcher();
+  renderTitles();
+  renderSources();
   for (const strip of strips.values()) {
     strip.dragging = null;
     strip.committing = null;
@@ -870,6 +1057,8 @@ function localize() {
   $('login-error').hidden = !loginProblem;
   renderStatus();
   renderSwitcher();
+  renderTitles();
+  renderSources();
   for (const strip of strips.values()) localizeStrip(strip);
   for (const card of inputCards.values()) localizeMeter(card.peaks);
 }
@@ -903,6 +1092,7 @@ $('credentials').onsubmit = (event) => {
 for (const tab of $('views').querySelectorAll('button')) {
   tab.onclick = () => {
     $('controller').dataset.view = tab.dataset.view;
+    if (tab.dataset.view === 'titles') loadSources();
     for (const item of $('views').querySelectorAll('button')) pressed(item, item === tab);
   };
 }

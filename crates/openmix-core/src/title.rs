@@ -5,6 +5,82 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+/// Built-in artwork metadata shared by control clients and the SVG renderer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct BuiltinTitleTemplateInfo {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub text_fields: &'static [&'static str],
+    pub color_fields: &'static [&'static str],
+    pub image_fields: &'static [&'static str],
+    pub has_ticker: bool,
+}
+
+pub const BUILTIN_TITLE_TEMPLATE_CATALOG: &[BuiltinTitleTemplateInfo] = &[
+    BuiltinTitleTemplateInfo {
+        id: "builtin://lower-third-clean",
+        name: "Lower Third (Clean)",
+        description: "Two lines with a vertical accent bar",
+        text_fields: &["headline", "subtitle"],
+        color_fields: &["accent", "background", "text_color"],
+        image_fields: &[],
+        has_ticker: false,
+    },
+    BuiltinTitleTemplateInfo {
+        id: "builtin://lower-third-accent",
+        name: "Lower Third (Split Pill)",
+        description: "Interview strap with a separate live badge",
+        text_fields: &["badge", "headline", "subtitle"],
+        color_fields: &["background", "accent", "text_color"],
+        image_fields: &[],
+        has_ticker: false,
+    },
+    BuiltinTitleTemplateInfo {
+        id: "builtin://scoreboard",
+        name: "Broadcast Scoreboard",
+        description: "Team colors, scores and match clock",
+        text_fields: &[
+            "home_team",
+            "home_score",
+            "away_score",
+            "away_team",
+            "clock",
+            "headline",
+        ],
+        color_fields: &["home_color", "away_color", "accent"],
+        image_fields: &[],
+        has_ticker: false,
+    },
+    BuiltinTitleTemplateInfo {
+        id: "builtin://breaking-ticker",
+        name: "Breaking News Ticker",
+        description: "Fixed badge and scrolling news headline",
+        text_fields: &["badge", "headline"],
+        color_fields: &["background", "accent", "text_color"],
+        image_fields: &[],
+        has_ticker: true,
+    },
+    BuiltinTitleTemplateInfo {
+        id: "builtin://corner-bug",
+        name: "Corner Bug / Channel ID",
+        description: "Compact station identification and clock",
+        text_fields: &["headline", "subtitle"],
+        color_fields: &["background", "accent"],
+        image_fields: &[],
+        has_ticker: false,
+    },
+    BuiltinTitleTemplateInfo {
+        id: "builtin://full-slate",
+        name: "Full Screen Slate",
+        description: "Centered announcement with footer",
+        text_fields: &["headline", "subtitle", "footer"],
+        color_fields: &["background", "accent", "text_color"],
+        image_fields: &[],
+        has_ticker: false,
+    },
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TitleAnimationKind {
     None,

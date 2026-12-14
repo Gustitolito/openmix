@@ -45,8 +45,14 @@ impl StudioEngine {
     ) -> Result<Dispatch, CoreError> {
         match cmd {
             CoreCommand::UpsertDataSource { mut source } => {
+                let existing = self.source_index(source.id).ok();
+                if let Some(i) = existing {
+                    source
+                        .kind
+                        .restore_redacted_url(&self.state.data_sources[i].kind);
+                }
                 source.validate()?;
-                if let Ok(i) = self.source_index(source.id) {
+                if let Some(i) = existing {
                     let old = &mut self.state.data_sources[i];
                     source.kind.restore_redacted_headers(&old.kind);
                     if DataSourcePreset::from(&*old) == source {

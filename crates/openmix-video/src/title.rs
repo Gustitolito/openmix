@@ -4,6 +4,7 @@
 mod binding;
 mod motion;
 mod template;
+pub(crate) use template::check_local_path;
 #[cfg(test)]
 mod tests;
 mod ticker;

@@ -481,3 +481,60 @@ async fn e2e_04_ws_events_and_graceful_shutdown() {
     assert!(TcpStream::connect(http).await.is_err());
     assert!(TcpStream::connect(tcp).await.is_err());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_title_tracks_http_configured_feed_through_the_studio_gateway() {
+    let studio = boot().await;
+    let addr = studio.http_addr().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lineup.json");
+    std::fs::write(&path, r#"[{"guest":"Ana"},{"guest":"Bruno"}]"#).unwrap();
+    let id = InputId::new();
+    studio
+        .backend()
+        .dispatch_core(CoreCommand::AddInput {
+            id: Some(id),
+            title: "Guest".into(),
+            short_title: None,
+            category: openmix_core::InputCategory::None,
+            source: openmix_core::InputSourceConfig::Title {
+                template_path: "builtin://lower-third-clean".into(),
+            },
+            insert_at: None,
+            auto_assign_bus: false,
+        })
+        .unwrap();
+    until(|| studio.store().load_snapshot().contains_input(id)).await;
+    let headers = "Content-Type: application/json\r\n";
+    let result = http_request(addr,"POST","/api/v1/data-sources",headers,
+        &json!({"name":"Lineup","enabled":true,"kind":{"kind":"json_file","path":path,"poll_interval_ms":60000}}).to_string(),200).await;
+    let source = serde_json::from_str::<Value>(&result).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    http_request(addr,"POST","/api/v1/data-bindings",headers,
+        &json!({"source_id":source,"input_id":id,"field_name":"headline","target_kind":"Text","selector":"guest","format_template":"Guest {value}"}).to_string(),200).await;
+    let shows = |text: &str| {
+        studio
+            .store()
+            .load_snapshot()
+            .input_by_id(id)
+            .unwrap()
+            .dynamic_fields
+            .text
+            .get("headline")
+            .is_some_and(|s| s == text)
+    };
+    until(|| shows("Guest Ana")).await;
+    http_request(
+        addr,
+        "POST",
+        &format!("/api/v1/data-sources/{source}/row"),
+        headers,
+        r#"{"delta":1}"#,
+        200,
+    )
+    .await;
+    until(|| shows("Guest Bruno")).await;
+    finish(studio).await;
+}

@@ -1,5 +1,6 @@
 //! Original OpenMix artwork and schema discovery. The SVG is the source of defaults.
 use super::{VideoError, title_error};
+use openmix_core::title::BUILTIN_TITLE_TEMPLATE_CATALOG;
 use roxmltree::Node;
 use std::{
     collections::BTreeMap,
@@ -15,52 +16,27 @@ pub struct BuiltinTitleTemplate {
     pub svg: &'static str,
 }
 
-macro_rules! template {
-    ($id:literal, $name:literal, $description:literal) => {
-        BuiltinTitleTemplate {
-            id: concat!("builtin://", $id),
-            name: $name,
-            description: $description,
-            svg: include_str!(concat!($id, ".svg")),
-        }
-    };
+const fn template(index: usize, svg: &'static str) -> BuiltinTitleTemplate {
+    let info = BUILTIN_TITLE_TEMPLATE_CATALOG[index];
+    BuiltinTitleTemplate {
+        id: info.id,
+        name: info.name,
+        description: info.description,
+        svg,
+    }
 }
 
 pub const BUILTIN_TITLE_TEMPLATES: &[BuiltinTitleTemplate] = &[
-    template!(
-        "lower-third-clean",
-        "Lower Third (Clean)",
-        "Two lines with a vertical accent bar"
-    ),
-    template!(
-        "lower-third-accent",
-        "Lower Third (Split Pill)",
-        "Interview strap with a separate live badge"
-    ),
-    template!(
-        "scoreboard",
-        "Broadcast Scoreboard",
-        "Team colors, scores and match clock"
-    ),
-    template!(
-        "breaking-ticker",
-        "Breaking News Ticker",
-        "Fixed badge and scrolling news headline"
-    ),
-    template!(
-        "corner-bug",
-        "Corner Bug / Channel ID",
-        "Compact station identification and clock"
-    ),
-    template!(
-        "full-slate",
-        "Full Screen Slate",
-        "Centered announcement with footer"
-    ),
+    template(0, include_str!("lower-third-clean.svg")),
+    template(1, include_str!("lower-third-accent.svg")),
+    template(2, include_str!("scoreboard.svg")),
+    template(3, include_str!("breaking-ticker.svg")),
+    template(4, include_str!("corner-bug.svg")),
+    template(5, include_str!("full-slate.svg")),
 ];
 
 // Reject remote and device prefixes before any file access, including canonicalization.
-pub(super) fn check_local_path(path: &Path) -> Result<(), VideoError> {
+pub(crate) fn check_local_path(path: &Path) -> Result<(), VideoError> {
     if let Some(Component::Prefix(prefix)) = path.components().next()
         && !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
     {

@@ -205,6 +205,9 @@ async fn get(server: &ApiServerHandle, path: &str) -> Http {
     http(server.http_addr, "GET", path, "", "").await
 }
 
+#[path = "support/titles.rs"]
+mod titles;
+
 const CONTROLLER_AUTH_INFO: &str = "/api/v1/controller/auth-info";
 const WS_TICKET: &str = "/api/v1/ws-ticket";
 const CONTROLLER_BEARER: &str = "controller-fixture-bearer-secret";
@@ -410,6 +413,18 @@ async fn controller_aliases_serve_the_same_secret_free_shell_with_strict_csp() {
         assert_eq!(response.header("x-content-type-options"), Some("nosniff"));
         assert_eq!(response.header("referrer-policy"), Some("no-referrer"));
         assert!(response.body.contains("OpenMix Controller"));
+        for marker in [
+            "Títulos",
+            "Titles",
+            "data-sources",
+            "title-list",
+            "TitlePlayIntro",
+            "TitlePlayOutro",
+            "DataSourceRefresh",
+            "SetText",
+        ] {
+            assert!(response.body.contains(marker), "{marker}");
+        }
         assert!(!response.body.contains(CONTROLLER_BEARER));
         assert!(!response.body.contains("Camera & One"));
         assert!(!response.body.contains("https://"));

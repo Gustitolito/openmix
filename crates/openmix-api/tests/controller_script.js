@@ -76,6 +76,13 @@ async function test() {
     clearTimeout: (id) => timers.delete(id),
     fetch: async (path) => {
       if (path === '/api/v1/controller/auth-info') return { ok: true, json: async () => ({ auth_required: false, scheme: 'none' }) };
+      if (path === '/api/v1/titles/templates') return { ok: true, json: async () => [
+        { id: 'builtin://lower-third-clean', text_fields: ['headline', 'subtitle'] }
+      ] };
+      if (path === '/api/v1/data-sources') return { ok: true, json: async () => ({ sources: [
+        { id: 'feed', enabled: true, name: '<live>', health: 'Active', selected_row: 1, row_count: 3 },
+        { id: 'disabled', enabled: false }
+      ] }) };
       assert.equal(path, '/api/v1/state?meters=true');
       return { ok: true, json: async () => JSON.parse(fixture.refresh) };
     },
@@ -120,7 +127,8 @@ async function test() {
   assert.equal(cameraStrip.children[1].left.value, 0.75);
   assert.equal(cards[0].children[2].left.value, 0.75);
 
-  const { revision, snapshot } = JSON.parse(fixture.refresh);
+  const { snapshot, meters } = JSON.parse(fixture.refresh);
+  const { revision } = snapshot;
   const ack = ({ id }) => client.receive(JSON.stringify({ type: 'ack', ok: true, id, revision }));
   const error = ({ id }) => client.receive(JSON.stringify({ type: 'error', id, code: 'CoreConflict', message: 'Command failed' }));
   fader.dispatch('pointerdown', { pointerId: 1, isPrimary: true, button: 0 });
@@ -154,6 +162,46 @@ async function test() {
   assert.equal(strips.length, 10);
   assert.equal(strips[9].children[0].firstElementChild.textContent, 'Camera Layer');
   assert.equal($('notice').hidden, true);
+
+  const title = snapshot.inputs[0];
+  title.source = { kind: 'title', template_path: 'builtin://lower-third-clean' };
+  title.dynamic_fields.text = { headline: '<script>literal</script>' };
+  client.receive(JSON.stringify({ type: 'snapshot', revision, snapshot, meters }));
+  await new Promise(setImmediate);
+  const [heading, fields, deck] = $('title-list').firstElementChild.children;
+  assert.equal(fields.children.length, 2);
+  const editor = fields.firstElementChild.firstElementChild.firstElementChild;
+  assert.equal(editor.value, '<script>literal</script>');
+  editor.value = 'Live draft';
+  editor.oninput();
+  client.receive(JSON.stringify({ type: 'snapshot', revision, snapshot, meters }));
+  assert.equal(editor.value, 'Live draft');
+  editor.onkeydown({ key: 'Enter', preventDefault() {} });
+  const edit = sent.pop();
+  assert.equal(edit.function, 'SetText');
+  assert.deepEqual(edit.params, { Input: title.id, SelectedName: 'headline', Value: 'Live draft' });
+  ack(edit);
+  heading.children[1].onclick();
+  assert.equal(sent.pop().function, 'TitlePlayIntro');
+  heading.children[2].onclick();
+  assert.equal(sent.pop().function, 'TitlePlayOutro');
+  assert.equal(deck.children.length, 4);
+  deck.children[3].onclick();
+  assert.equal(sent.pop().function, 'OverlayInput4');
+  assert.equal($('data-sources').children.length, 1);
+  const [source, stepper] = $('data-sources').firstElementChild.children;
+  assert.equal(source.firstElementChild.textContent, '<live>');
+  assert.equal(source.children[1].textContent, 'Active');
+  assert.equal(stepper.children[1].textContent, 'Row 2/3');
+  for (const [i, name] of [[0, 'DataSourcePreviousRow'], [2, 'DataSourceNextRow'], [3, 'DataSourceRefresh']]) {
+    stepper.children[i].onclick();
+    const command = sent.pop();
+    assert.equal(command.function, name);
+    assert.equal(command.params.Value, 'feed');
+  }
+  $('language').onclick();
+  assert.equal(stepper.children[1].textContent, 'Linha 2/3');
+  assert.equal(heading.children[1].textContent, 'Entrada');
 }
 
 test().catch((error) => {
