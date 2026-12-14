@@ -221,10 +221,8 @@ async fn replay_captures_four_angles_plays_at_half_speed_and_returns_to_live() {
             && program_frame_is(&studio, |level| level < 40)
     })
     .await;
-    timeout(Duration::from_secs(8), studio.shutdown())
-        .await
-        .unwrap()
-        .unwrap();
+    post(addr, "recording", json!({"active":false}), 200).await;
+    timeout(WAIT, studio.shutdown()).await.unwrap().unwrap();
 }
 
 async fn play_to_air(studio: &StudioRuntime, event: &ReplayEvent, replay: InputId) {
