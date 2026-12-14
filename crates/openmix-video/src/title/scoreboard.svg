@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" font-family="sans-serif">
+  <rect x="52" y="38" width="524" height="64" rx="9" fill="#101b2d"/>
+  <path d="M60 38H190V102H60Q52 102 52 94V46Q52 38 60 38" fill="#124fc2" data-openmix-fill="home_color"/>
+  <rect x="322" y="38" width="136" height="64" fill="#c83434" data-openmix-fill="away_color"/>
+  <rect x="254" y="62" width="3" height="16" rx="1" fill="#94a2b3"/>
+  <rect x="462" y="98" width="106" height="4" fill="#5ee8ba" data-openmix-fill="accent"/>
+  <g fill="#ffffff" font-weight="bold" text-anchor="middle" font-size="28" data-openmix-delay-ms="70">
+    <text x="121" y="80" data-openmix-text="home_team">NTH</text>
+    <text x="223" y="81" font-size="32" data-openmix-text="home_score">2</text>
+    <text x="289" y="81" font-size="32" data-openmix-text="away_score">1</text>
+    <text x="390" y="80" data-openmix-text="away_team">STH</text>
+    <text x="517" y="79" font-size="23" data-openmix-text="clock">45:00</text>
+  </g>
+  <!-- Older presets supply a single headline instead of individual team fields. -->
+  <text x="52" y="134" font-size="24" font-weight="bold" fill="#ffffff" stroke="#101b2d" stroke-width="1" data-openmix-text="headline" data-openmix-delay-ms="115"></text>
+</svg>

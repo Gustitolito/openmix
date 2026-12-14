@@ -1,0 +1,7 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" font-family="sans-serif">
+  <rect x="48" y="540" width="12" height="128" fill="#24dac0" data-openmix-fill="accent" data-openmix-delay-ms="0"/>
+  <rect x="60" y="540" width="800" height="128" rx="2" fill="#102335" fill-opacity="0.96" data-openmix-fill="background" data-openmix-delay-ms="45"/>
+  <text x="94" y="601" font-size="44" font-weight="bold" fill="#ffffff" data-openmix-text="headline" data-openmix-fill="text_color" data-openmix-delay-ms="95">Alex Morgan</text>
+  <text x="96" y="642" font-size="24" fill="#c1d4e5" data-openmix-text="subtitle" data-openmix-delay-ms="145">Studio correspondent</text>
+</svg>

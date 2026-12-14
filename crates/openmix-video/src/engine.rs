@@ -12,9 +12,9 @@ use std::{
 use arc_swap::{ArcSwap, ArcSwapOption};
 use crossbeam_channel::{Receiver, Sender, bounded};
 use openmix_core::{
-    AudioBusId, CoreCommand, FrameRate, InputId, InputRecord, InputSourceConfig, InputState,
-    OutputRoutingSource, PlaybackState, ProductionSettings, SourceHealth, StreamProtocol,
-    StreamStatus, StudioSnapshot,
+    AudioBusId, CoreCommand, FrameRate, InputId, InputRecord, InputSourceConfig, InputState, MixId,
+    OutputRoutingSource, OverlayState, PlaybackState, ProductionSettings, SourceHealth,
+    StreamProtocol, StreamStatus, StudioSnapshot,
 };
 
 use crate::{
@@ -658,6 +658,7 @@ const PLAYBACK_REPORT_HISTORY: usize = 16;
 struct SourceEntry {
     worker: SourceWorker,
     desired: Arc<InputRecord>,
+    title_on_air: bool,
     pending: VecDeque<SourceControl>,
     reported: Option<SourceTelemetry>,
     playback_reports: VecDeque<(InputState, u64)>,
@@ -1099,15 +1100,16 @@ impl Coordinator {
                         (InputSourceConfig::Call(_), InputSourceConfig::Call(_))
                     )
                 {
+                    sync_title(&mut entry, record, snapshot, false);
                     sync_source(&mut entry, record);
                     entry
                 } else {
                     entry.worker.stop();
                     self.retired_sources.push(entry.worker);
-                    self.new_source(record)
+                    self.new_source(record, snapshot)
                 }
             } else {
-                self.new_source(record)
+                self.new_source(record, snapshot)
             };
             self.sources.insert(record.id, entry);
         }
@@ -1121,15 +1123,18 @@ impl Coordinator {
         }
     }
 
-    fn new_source(&self, record: &Arc<InputRecord>) -> SourceEntry {
-        SourceEntry {
+    fn new_source(&self, record: &Arc<InputRecord>, snapshot: &StudioSnapshot) -> SourceEntry {
+        let mut entry = SourceEntry {
             worker: SourceWorker::start(record.clone(), self.context.clone()),
             desired: record.clone(),
+            title_on_air: false,
             pending: VecDeque::with_capacity(16),
             reported: None,
             playback_reports: VecDeque::with_capacity(PLAYBACK_REPORT_HISTORY),
             reported_audio: None,
-        }
+        };
+        sync_title(&mut entry, record, snapshot, true);
+        entry
     }
 
     fn flush_commands(&mut self) {
@@ -1582,6 +1587,45 @@ impl Coordinator {
     }
 }
 
+fn sync_title(
+    entry: &mut SourceEntry,
+    record: &InputRecord,
+    snapshot: &StudioSnapshot,
+    initial: bool,
+) {
+    if !matches!(record.source, InputSourceConfig::Title { .. }) {
+        return;
+    }
+    let main = snapshot.mix(MixId::Main);
+    let air = main.program == Some(record.id)
+        || main
+            .active_transition
+            .as_ref()
+            .is_some_and(|transition| transition.to == Some(record.id))
+        || snapshot.overlays.iter().any(|overlay| {
+            overlay.input == Some(record.id)
+                && matches!(
+                    overlay.state,
+                    OverlayState::TransitionIn | OverlayState::OnAir
+                )
+        });
+    let previous = &entry.desired.title_config;
+    let config = &record.title_config;
+    let changed = initial || previous != config;
+    let manual = config.trigger_seq != if initial { 0 } else { previous.trigger_seq };
+    // Deliver an explicit request last when an air edge and trigger share a revision.
+    if changed && !manual {
+        enqueue(entry, SourceControl::UpdateTitleConfig(config.clone()));
+    }
+    if air != entry.title_on_air {
+        enqueue(entry, SourceControl::SetTitleOnAir(air));
+        entry.title_on_air = air;
+    }
+    if manual {
+        enqueue(entry, SourceControl::UpdateTitleConfig(config.clone()));
+    }
+}
+
 fn sync_source(entry: &mut SourceEntry, record: &Arc<InputRecord>) {
     let previous = &entry.desired;
     let feedback = entry
@@ -1778,6 +1822,92 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn title_sync_uses_overlay_and_main_edges_and_prioritizes_manual_triggers() {
+        use openmix_core::{
+            InputCategory, OverlayChannel, StudioEngine, TitlePlaybackPhase, TransitionKind,
+        };
+        let mut core = StudioEngine::new(ProductionSettings {
+            width: 320,
+            height: 180,
+            ..ProductionSettings::default()
+        });
+        let id = InputId::new();
+        for (input, source) in [
+            (InputId::new(), InputSourceConfig::Blank),
+            (
+                id,
+                InputSourceConfig::Title {
+                    template_path: "builtin://lower-third-clean".into(),
+                },
+            ),
+        ] {
+            core.apply(CoreCommand::AddInput {
+                id: Some(input),
+                title: "Test".into(),
+                short_title: None,
+                category: InputCategory::None,
+                source,
+                insert_at: None,
+                auto_assign_bus: true,
+            })
+            .unwrap();
+        }
+        let mut coordinator = Coordinator::new(
+            VideoEngineBuilder::new(),
+            core.state(),
+            OutputSinkConfig::default(),
+            bounded(32).0,
+            Arc::default(),
+        );
+        let mut sync = |core: &StudioEngine| {
+            coordinator.sync_sources(core.state());
+            coordinator
+                .sources
+                .get_mut(&id)
+                .unwrap()
+                .pending
+                .drain(..)
+                .collect::<Vec<_>>()
+        };
+        assert!(matches!(
+            &sync(&core)[..],
+            [SourceControl::UpdateTitleConfig(_)]
+        ));
+        let channel = OverlayChannel::Channel1;
+        core.apply(CoreCommand::OverlayPreview { channel, input: id })
+            .unwrap();
+        assert_eq!(sync(&core), []);
+        core.apply(CoreCommand::OverlayIn { channel, input: id })
+            .unwrap();
+        assert_eq!(sync(&core), [SourceControl::SetTitleOnAir(true)]);
+        core.tick(Duration::from_millis(500));
+        assert_eq!(sync(&core), []);
+        core.apply(CoreCommand::OverlayOut { channel }).unwrap();
+        assert_eq!(sync(&core), [SourceControl::SetTitleOnAir(false)]);
+        core.apply(CoreCommand::StartTransition {
+            mix: MixId::Main,
+            kind: TransitionKind::Fade,
+            duration_ms: Some(300),
+            target_input: Some(id),
+        })
+        .unwrap();
+        core.apply(CoreCommand::TriggerTitleAnimation {
+            id,
+            phase: TitlePlaybackPhase::Hidden,
+        })
+        .unwrap();
+        let commands = sync(&core);
+        assert!(
+            matches!(&commands[..],[SourceControl::SetTitleOnAir(true),SourceControl::UpdateTitleConfig(c)] if c.trigger_seq==1 && c.desired_phase==TitlePlaybackPhase::Hidden)
+        );
+        core.tick(Duration::from_millis(500));
+        assert_eq!(core.state().mix(MixId::Main).program, Some(id));
+        assert_eq!(sync(&core), []);
+        core.apply(CoreCommand::Cut { mix: MixId::Main }).unwrap();
+        assert_eq!(sync(&core), [SourceControl::SetTitleOnAir(false)]);
     }
 
     fn advance_missed_ticks(clock: &mut MasterClock, mut tick: ClockTick) -> ClockTick {
@@ -2034,6 +2164,7 @@ mod tests {
                 thread: None,
             },
             desired: record.clone(),
+            title_on_air: false,
             pending: VecDeque::new(),
             reported: None,
             playback_reports: VecDeque::new(),

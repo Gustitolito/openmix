@@ -220,6 +220,7 @@ impl StudioEngine {
             color_correction: ColorCorrectionConfig::default(),
             layers: LayerStack::default(),
             dynamic_fields: InputDynamicFields::default(),
+            title_config: crate::TitleConfig::default(),
             audio: InputAudioState::for_kind(kind),
         };
         self.state.inputs.insert(index, Arc::new(record));
@@ -361,6 +362,7 @@ impl StudioEngine {
 
         self.state.inputs.remove(index);
         self.state.calls.remove(&id);
+        self.state.data_bindings.retain(|b| b.input_id != id);
         self.renumber_slots(index);
         self.timers.playback.remove(&id);
         tx.event(StudioEventKind::InputRemoved { id, former_slot });

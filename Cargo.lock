@@ -3906,6 +3906,7 @@ dependencies = [
  "rscam",
  "serde",
  "serde_json",
+ "svgtypes",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
