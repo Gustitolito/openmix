@@ -2,6 +2,7 @@
 
 mod audio;
 mod data;
+mod ecosystem;
 mod outputs;
 mod overlays;
 mod playback;
@@ -267,7 +268,8 @@ impl StudioEngine {
 
     /// Routes a non-`Tick` command to its handler group (`Tick` is handled by `apply`).
     fn dispatch(&mut self, cmd: CoreCommand, tx: &mut Tx) -> Result<(), CoreError> {
-        const ROUTES: [Route; 10] = [
+        const ROUTES: [Route; 11] = [
+            StudioEngine::dispatch_ecosystem,
             StudioEngine::dispatch_replay,
             StudioEngine::dispatch_rack,
             StudioEngine::dispatch_data,

@@ -119,6 +119,7 @@ fn device_and_media_sources() -> [SourceSpec; 5] {
                 channels: 2,
                 sample_rate_hz: Some(48_000),
                 loopback: false,
+                app_audio: None,
             },
         ),
         (

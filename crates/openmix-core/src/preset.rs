@@ -84,6 +84,8 @@ pub struct InputAudioPreset {
 /// Persisted input configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InputPreset {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ptz: Option<crate::PtzConfig>,
     pub id: InputId,
     pub slot: SlotNumber,
     pub title: String,
@@ -143,6 +145,10 @@ pub struct StreamChannelPreset {
 /// Persisted output configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputsConfigPreset {
+    #[serde(default)]
+    pub external_source: OutputRoutingSource,
+    #[serde(default = "crate::outputs::camera_name")]
+    pub virtual_camera_name: String,
     pub recording_profile: String,
     pub dual_record: bool,
     pub stream_channels: [StreamChannelPreset; 3],
@@ -243,6 +249,8 @@ impl StudioPreset {
             audio: snapshot.audio.clone(),
             dynamic_slots: snapshot.dynamic_slots.clone(),
             outputs_config: OutputsConfigPreset {
+                external_source: outputs.external.source,
+                virtual_camera_name: outputs.external.virtual_camera_name.clone(),
                 recording_profile: outputs.recording.profile_name.clone(),
                 dual_record: outputs.recording.dual_record,
                 stream_channels: outputs.streaming.channels.clone().map(|channel| {
@@ -286,6 +294,7 @@ fn input_to_preset(record: &InputRecord) -> InputPreset {
         title: record.title.clone(),
         short_title: record.short_title.clone(),
         category: record.category,
+        ptz: record.ptz.clone(),
         source: record.source.clone(),
         playback: PlaybackPreset {
             loop_enabled: playback.loop_enabled,
@@ -338,6 +347,8 @@ fn preset_to_input(preset: InputPreset) -> InputRecord {
         title: preset.title,
         short_title: preset.short_title,
         category: preset.category,
+        ptz: preset.ptz,
+        ptz_status: crate::PtzRuntimeStatus::default(),
         source: preset.source,
         playback,
         health: SourceHealth::Ready,
@@ -530,6 +541,9 @@ fn check_input(input: &InputPreset, index: usize) -> Result<(), CoreError> {
         )));
     }
     input.source.validate()?;
+    if let Some(ptz) = &input.ptz {
+        ptz.validate()?;
+    }
     input.title_config.validate()?;
     for key in &input.dynamic_fields.hidden_fields {
         crate::data::nonempty("field_name", key)?;
@@ -611,7 +625,11 @@ fn check_input_refs(preset: &StudioPreset, ids: &BTreeSet<InputId>) -> Result<()
     for id in &outputs.iso_recorder_inputs {
         check_ref(ids, *id)?;
     }
-    for source in [outputs.fullscreen_source_1, outputs.fullscreen_source_2] {
+    for source in [
+        outputs.external_source,
+        outputs.fullscreen_source_1,
+        outputs.fullscreen_source_2,
+    ] {
         if let OutputRoutingSource::Input(id) = source {
             check_ref(ids, id)?;
         }
@@ -752,6 +770,8 @@ pub(crate) fn build_state(preset: StudioPreset) -> Result<StudioSnapshot, CoreEr
     state.dynamic_slots = preset.dynamic_slots;
     let config = preset.outputs_config;
     let mut outputs = OutputsState::default();
+    outputs.external.source = config.external_source;
+    outputs.external.virtual_camera_name = config.virtual_camera_name;
     outputs.recording.profile_name = config.recording_profile;
     outputs.recording.dual_record = config.dual_record;
     for (channel, stream) in outputs

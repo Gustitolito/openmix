@@ -129,6 +129,10 @@ pub trait CaptureDeviceBackend: Send + Sync + std::fmt::Debug {
 /// WebRTC WHIP/WHEP GStreamer/str0m adapter). Registered on `VideoEngineBuilder`.
 pub trait ExternalMediaPlugin: Send + Sync + std::fmt::Debug {
     fn protocol(&self) -> openmix_core::StreamProtocol;
+    fn metadata(&self) -> Option<crate::plugins::PluginMetadata> {
+        None
+    }
+
     fn discover_sources(&self) -> Vec<DiscoveredNetworkSource>;
     fn open_source(
         &self,

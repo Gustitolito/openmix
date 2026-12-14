@@ -431,6 +431,7 @@ fn default_source(mode: SourceMode) -> InputSourceConfig {
             channels: 2,
             sample_rate_hz: None,
             loopback: false,
+            app_audio: None,
         },
         SourceMode::Capture => InputSourceConfig::CaptureDevice {
             device_id: String::new(),
@@ -504,7 +505,8 @@ fn source_form(
         return (None, false);
     }
     match &mut draft.source {
-        InputSourceConfig::Blank
+        InputSourceConfig::WebBrowser(_)
+        | InputSourceConfig::Blank
         | InputSourceConfig::Virtual { .. }
         | InputSourceConfig::Replay(_)
         | InputSourceConfig::Call(_) => {}
@@ -550,6 +552,7 @@ fn source_form(
             channels,
             sample_rate_hz,
             loopback,
+            ..
         } => {
             refresh = device_field(ui, devices, device_id, true);
             ui.add(egui::Slider::new(channels, 1..=16).text("Channels"));

@@ -20,6 +20,25 @@ pub struct StudioEvent {
 /// Every kind of studio state-change notification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum StudioEventKind {
+    ExternalOutputConfigured {
+        source: crate::OutputRoutingSource,
+        virtual_camera_name: String,
+    },
+    WebBrowserConfigUpdated {
+        id: InputId,
+    },
+    PtzConfigUpdated {
+        id: InputId,
+        enabled: bool,
+    },
+    PtzPresetUpdated {
+        id: InputId,
+        slot: u8,
+    },
+    PtzPresetRemoved {
+        id: InputId,
+        slot: u8,
+    },
     ReplayStateChanged,
     ReplayEventMarked {
         event_id: crate::ReplayEventId,

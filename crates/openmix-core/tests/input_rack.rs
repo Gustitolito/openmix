@@ -348,6 +348,7 @@ fn audio_device(channels: u8) -> InputSourceConfig {
         channels,
         sample_rate_hz: None,
         loopback: false,
+        app_audio: None,
     }
 }
 

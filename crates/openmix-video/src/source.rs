@@ -68,6 +68,7 @@ pub struct SourceTelemetry {
 
 /// Trait implemented by all video / A/V input providers inside `openmix-video`.
 pub trait VideoSource: Send + std::fmt::Debug {
+    fn set_tally(&mut self, _program: bool, _preview: bool) {}
     fn id(&self) -> InputId;
     fn unsupported(&self, op: &'static str) -> VideoError {
         VideoError::UnsupportedSourceOperation { id: self.id(), op }

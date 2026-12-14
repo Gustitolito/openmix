@@ -9,6 +9,10 @@
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations)]
 
+pub mod browser;
+pub mod ptz;
+pub use browser::*;
+pub use ptz::*;
 pub mod audio;
 pub mod call;
 pub mod command;
@@ -66,8 +70,8 @@ pub use crate::ids::{
     ProductionSettings, SlotNumber, StingerSlot, TransitionSlotIndex,
 };
 pub use crate::input::{
-    InputCategory, InputDynamicFields, InputKind, InputRecord, InputSourceConfig, InputState,
-    PlaybackState, PlaylistEntry, ScreenCaptureTarget, SourceHealth, StreamProtocol,
+    AppAudioTarget, InputCategory, InputDynamicFields, InputKind, InputRecord, InputSourceConfig,
+    InputState, PlaybackState, PlaylistEntry, ScreenCaptureTarget, SourceHealth, StreamProtocol,
     TestPatternKind,
 };
 pub use crate::outputs::{

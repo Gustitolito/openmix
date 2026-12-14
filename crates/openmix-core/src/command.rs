@@ -29,6 +29,43 @@ use crate::visual::{
 /// All studio state mutations pass through `CoreCommand`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CoreCommand {
+    SetExternalOutputSource {
+        source: crate::OutputRoutingSource,
+    },
+    SetVirtualCameraName {
+        name: String,
+    },
+    ReportExternalOutputStatus {
+        backend: String,
+        frames_sent: u64,
+        last_error: Option<String>,
+    },
+    UpdateWebBrowserConfig {
+        id: InputId,
+        config: crate::WebBrowserConfig,
+    },
+    SetInputPtzConfig {
+        id: InputId,
+        config: Option<crate::PtzConfig>,
+    },
+    PtzSavePreset {
+        id: InputId,
+        slot: u8,
+        name: Option<String>,
+        remote_token: Option<String>,
+        pan: Option<f32>,
+        tilt: Option<f32>,
+        zoom: Option<f32>,
+        recall_speed: Option<f32>,
+    },
+    PtzRemovePreset {
+        id: InputId,
+        slot: u8,
+    },
+    ReportPtzStatus {
+        id: InputId,
+        status: crate::PtzRuntimeStatus,
+    },
     SetReplayConfig {
         config: ReplayConfig,
     },

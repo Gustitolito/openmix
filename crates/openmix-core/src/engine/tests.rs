@@ -448,6 +448,7 @@ fn afv_follows_program_overlays_and_visible_layers() {
             channels: 2,
             sample_rate_hz: None,
             loopback: false,
+            app_audio: None,
         },
     );
     let on_air = |engine: &StudioEngine, id| {

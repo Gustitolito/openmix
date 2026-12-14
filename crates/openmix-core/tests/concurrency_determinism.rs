@@ -258,6 +258,7 @@ fn rack_script() -> Vec<CoreCommand> {
                 channels: 1,
                 sample_rate_hz: None,
                 loopback: false,
+                app_audio: None,
             },
         ),
         add_cmd(

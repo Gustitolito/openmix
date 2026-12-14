@@ -125,14 +125,36 @@ impl StreamingState {
 }
 
 /// External (virtual camera / SDI) output state.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ExternalOutputState {
+    pub source: OutputRoutingSource,
+    pub virtual_camera_name: String,
+    pub active_backend: String,
+    pub frames_sent: u64,
+    pub last_error: Option<String>,
     /// Ephemeral.
     pub active: bool,
     /// Ephemeral.
     pub elapsed_ms: u64,
 }
 
+pub(crate) fn camera_name() -> String {
+    "OpenMix Virtual Camera".into()
+}
+impl Default for ExternalOutputState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            elapsed_ms: 0,
+            source: OutputRoutingSource::Program,
+            virtual_camera_name: camera_name(),
+            active_backend: String::new(),
+            frames_sent: 0,
+            last_error: None,
+        }
+    }
+}
 /// Multi-track isolated per-input recording (ISO Recorder).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct IsoRecorderState {

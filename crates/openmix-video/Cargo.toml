@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+libloading = "0.8"
+sha1 = "0.10"
+uuid = { version = "1", features = ["v4"] }
 openmix-core = { path = "../openmix-core" }
 arc-swap = "1"
 crossbeam-channel = "0.5"
@@ -58,6 +61,7 @@ rscam = { version = "0.5.5", features = ["no_wrapper"] }
 x11rb = { version = "0.13", features = ["randr"] }
 
 [dev-dependencies]
+cc = "1"
 openmix-call-server = { path = "../openmix-call-server" }
 
 [lints]

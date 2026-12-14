@@ -1,33 +1,58 @@
 //! Video ingest, production timing, encoding and media outputs.
-#![cfg_attr(windows, deny(unsafe_code))]
-#![cfg_attr(not(windows), forbid(unsafe_code))]
+#![deny(unsafe_code)]
+// The registry and SDK stay safe even though the native boundary needs FFI.
+#[path = "plugins/loader.rs"]
+#[allow(unsafe_code)]
+mod plugin_loader;
+pub mod plugins;
+pub mod ptz;
+pub use ptz::{DiscoveredPtzCamera, PtzFocusCommand};
 
+#[forbid(unsafe_code)]
 pub mod bridge;
 mod call;
+#[forbid(unsafe_code)]
 pub mod capture;
 #[cfg(target_os = "linux")]
+#[forbid(unsafe_code)]
 mod capture_linux;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod capture_win;
+#[forbid(unsafe_code)]
 pub mod clock;
+#[forbid(unsafe_code)]
 pub mod config;
 pub mod data;
+#[forbid(unsafe_code)]
 pub mod engine;
+#[forbid(unsafe_code)]
 pub mod error;
+#[forbid(unsafe_code)]
 pub mod ffmpeg;
+#[forbid(unsafe_code)]
 pub mod frame;
+#[forbid(unsafe_code)]
 pub mod hardware;
+#[forbid(unsafe_code)]
 mod iso_audio;
+#[forbid(unsafe_code)]
 pub mod pool;
+#[forbid(unsafe_code)]
 pub mod queues;
+#[forbid(unsafe_code)]
 pub mod recording;
 mod replay;
+#[forbid(unsafe_code)]
 pub mod router;
+#[forbid(unsafe_code)]
 pub mod source;
+#[forbid(unsafe_code)]
 pub mod streaming;
+#[forbid(unsafe_code)]
 pub mod synthetic;
 pub mod title;
+#[forbid(unsafe_code)]
 pub mod visual;
 
 pub use bridge::*;
@@ -51,4 +76,5 @@ pub use title::*;
 pub use visual::*;
 
 #[cfg(test)]
+#[forbid(unsafe_code)]
 mod tests;

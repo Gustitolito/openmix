@@ -213,7 +213,8 @@ impl StudioSnapshot {
     }
 
     /// Inputs whose tally is `Program`.
-    fn tally_program_set(&self) -> BTreeSet<InputId> {
+    #[must_use]
+    pub fn tally_program_set(&self) -> BTreeSet<InputId> {
         let roots = self.main_output_roots();
         if self.production.tally_includes_layers {
             self.expand_visible_layers(roots)
@@ -223,7 +224,8 @@ impl StudioSnapshot {
     }
 
     /// Inputs whose tally is `Preview` before applying `Program` precedence.
-    fn tally_preview_set(&self) -> BTreeSet<InputId> {
+    #[must_use]
+    pub fn tally_preview_set(&self) -> BTreeSet<InputId> {
         self.mix(MixId::Main)
             .preview
             .into_iter()

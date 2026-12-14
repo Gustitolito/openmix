@@ -3,7 +3,7 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -52,6 +52,7 @@ pub struct VideoEngineBuilder {
     capture: Option<Arc<dyn CaptureDeviceBackend>>,
     screen: Option<Arc<dyn ScreenCaptureBackend>>,
     external_backend: Option<Arc<dyn ExternalOutputBackend>>,
+    plugin_dirs: Option<Vec<std::path::PathBuf>>,
     plugins: Vec<Arc<dyn ExternalMediaPlugin>>,
     audio: Option<Arc<dyn AudioBridgeFactory>>,
     reference: Option<Arc<dyn ReferenceClock>>,
@@ -83,6 +84,11 @@ impl VideoEngineBuilder {
         self
     }
 
+    #[must_use]
+    pub fn with_plugin_dirs(mut self, dirs: Vec<std::path::PathBuf>) -> Self {
+        self.plugin_dirs = Some(dirs);
+        self
+    }
     #[must_use]
     pub fn with_plugin(mut self, plugin: Arc<dyn ExternalMediaPlugin>) -> Self {
         self.plugins.push(plugin);
@@ -165,6 +171,8 @@ impl VideoEngineBuilder {
         let (events_tx, events) = bounded(256);
         let (wake_tx, wake_rx) = bounded(1);
         let shared = Arc::new(EngineShared {
+            plugin_status: ArcSwap::from_pointee(crate::plugins::PluginStatus::default()),
+            cameras: Arc::default(),
             snapshot: ArcSwap::from(initial_snapshot.clone()),
             telemetry: ArcSwap::from_pointee(VideoTelemetrySnapshot::default()),
             wake: wake_tx,
@@ -195,6 +203,8 @@ impl VideoEngineBuilder {
 
 #[derive(Debug)]
 struct EngineShared {
+    plugin_status: ArcSwap<crate::plugins::PluginStatus>,
+    cameras: crate::ptz::Cameras,
     snapshot: ArcSwap<StudioSnapshot>,
     telemetry: ArcSwap<VideoTelemetrySnapshot>,
     wake: Sender<()>,
@@ -230,6 +240,14 @@ impl std::fmt::Debug for VideoEngine {
 }
 
 impl VideoEngine {
+    #[must_use]
+    pub fn plugin_status(&self) -> Arc<crate::plugins::PluginStatus> {
+        self.shared.plugin_status.load_full()
+    }
+    #[must_use]
+    pub fn discovered_ptz_cameras(&self) -> Vec<crate::DiscoveredPtzCamera> {
+        self.shared.cameras.read().clone()
+    }
     #[must_use]
     pub fn builder() -> VideoEngineBuilder {
         VideoEngineBuilder::new()
@@ -466,20 +484,30 @@ impl SourceContext {
                 url,
                 latency_ms,
             } => {
-                if matches!(protocol, StreamProtocol::Ndi | StreamProtocol::WebRtc) {
+                if matches!(
+                    protocol,
+                    StreamProtocol::Ndi
+                        | StreamProtocol::WebRtc
+                        | StreamProtocol::Sdi
+                        | StreamProtocol::Custom
+                ) {
                     self.plugins
                         .iter()
-                        .find(|plugin| plugin.protocol() == *protocol)
+                        .filter(|plugin| plugin.protocol() == *protocol)
+                        .find_map(|plugin| {
+                            plugin
+                                .open_source(
+                                    id,
+                                    url,
+                                    *latency_ms,
+                                    pool.clone(),
+                                    self.audio
+                                        .as_ref()
+                                        .and_then(|b| b.attach_input_ingest(id, 48_000, 2)),
+                                )
+                                .ok()
+                        })
                         .ok_or(VideoError::PluginUnavailable(*protocol))?
-                        .open_source(
-                            id,
-                            url,
-                            *latency_ms,
-                            pool.clone(),
-                            self.audio
-                                .as_ref()
-                                .and_then(|b| b.attach_input_ingest(id, 48_000, 2)),
-                        )?
                 } else {
                     Box::new(media(MediaFileSource::network(
                         id,
@@ -504,6 +532,7 @@ impl SourceContext {
 
 #[derive(Debug)]
 struct SourceWorker {
+    tally: Arc<AtomicU8>,
     cancel: Arc<AtomicBool>,
     tick: Sender<ClockTick>,
     controls: Sender<SourceControl>,
@@ -531,6 +560,8 @@ impl SourceWorker {
             },
             has_audio: None,
         }));
+        let tally = Arc::new(AtomicU8::new(0));
+        let flags = tally.clone();
         let working = cancel.clone();
         let output = frame.clone();
         let publish = status.clone();
@@ -562,7 +593,12 @@ impl SourceWorker {
                 ));
             }
             let mut last = None;
+            let mut previous = None;
             while !working.load(Ordering::Relaxed) {
+                let current = flags.load(Ordering::Relaxed);
+                if previous.replace(current) != Some(current) {
+                    source.set_tally(current & 1 != 0, current & 2 != 0);
+                }
                 crossbeam_channel::select_biased! {
                     recv(commands) -> command => {
                         let Ok(command) = command else { break; };
@@ -582,7 +618,10 @@ impl SourceWorker {
                 if matches!(
                     record.source,
                     InputSourceConfig::NetworkStream {
-                        protocol: StreamProtocol::Ndi | StreamProtocol::WebRtc,
+                        protocol: StreamProtocol::Ndi
+                            | StreamProtocol::WebRtc
+                            | StreamProtocol::Sdi
+                            | StreamProtocol::Custom,
                         ..
                     }
                 ) && matches!(telemetry.health, SourceHealth::Error(_))
@@ -601,6 +640,7 @@ impl SourceWorker {
             source.shutdown();
         });
         Self {
+            tally,
             cancel,
             tick,
             controls,
@@ -785,12 +825,38 @@ struct ActiveRecording {
 }
 
 struct ActiveExternal {
+    frames_sent: u64,
+    last_error: Option<String>,
     route: OutputRoutingSource,
     audio: BusReader,
     sink: Box<dyn VideoSink>,
 }
 
+impl ActiveExternal {
+    fn push(&mut self, frame: CompositorOutputFrame, rate: FrameRate, remaining: u64) {
+        match self.sink.push_video_frame(frame) {
+            Ok(()) => {
+                self.frames_sent = self.frames_sent.saturating_add(1);
+                self.last_error = None;
+            }
+            Err(_) => self.last_error = Some("external video delivery failed".into()),
+        }
+        let (samples, start) = self
+            .audio
+            .read(rate, self.audio.reserve_frames(rate, remaining));
+        if self
+            .sink
+            .push_audio_interleaved(samples, 48_000, start)
+            .is_err()
+        {
+            self.last_error = Some("external audio delivery failed".into());
+        }
+    }
+}
 struct Coordinator {
+    registry: crate::plugins::PluginRegistry,
+    plugin_scan: Option<JoinHandle<crate::plugins::PluginRegistry>>,
+    ptz: crate::ptz::PtzController,
     replay: crate::replay::ReplayCoordinator,
     context: SourceContext,
     stop: Arc<AtomicBool>,
@@ -849,11 +915,17 @@ impl Coordinator {
         );
         let audio_relay = Arc::new(crate::iso_audio::InputAudioRelay::default());
         let replay = crate::replay::ReplayCoordinator::new();
+        let registry = crate::plugins::PluginRegistry::new(
+            builder
+                .plugin_dirs
+                .unwrap_or_else(crate::plugins::search_paths),
+            builder.plugins,
+        );
         let context = SourceContext {
             replay: replay.hub.clone(),
             capture: builder.capture,
             screen: builder.screen,
-            plugins: builder.plugins,
+            plugins: registry.plugins().to_vec(),
             audio: Some(Arc::new(crate::iso_audio::IsoAudioBridge {
                 upstream: builder.audio,
                 relay: audio_relay.clone(),
@@ -867,9 +939,12 @@ impl Coordinator {
             calls: Arc::default(),
         };
         Self {
+            registry,
+            plugin_scan: None,
             context,
             replay,
             mode: builder.clock_mode,
+            ptz: crate::ptz::PtzController::new(builder.core.clone()),
             core: builder.core,
             compositor: builder.compositor,
             output: builder.output,
@@ -910,8 +985,12 @@ impl Coordinator {
         wake: &Receiver<()>,
         shared: &EngineShared,
     ) {
+        shared
+            .plugin_status
+            .store(Arc::new(self.registry.status().clone()));
         self.refresh_devices();
         while !shared.stop.load(Ordering::Relaxed) {
+            self.finish_plugin_scan(shared);
             let snapshot = shared.snapshot.load_full();
             if self
                 .active_snapshot
@@ -924,6 +1003,8 @@ impl Coordinator {
                     self.reconfigure(&snapshot.production);
                     clock = MasterClock::new(snapshot.production.frame_rate, self.mode);
                 }
+                self.sync_external_config(&snapshot);
+                self.ptz.sync(&snapshot);
                 self.sync_calls(&snapshot);
                 self.sync_sources(&snapshot);
                 self.active_snapshot = Some(snapshot.clone());
@@ -967,6 +1048,43 @@ impl Coordinator {
         self.shutdown();
     }
 
+    // Discovery may wait on a vendor device. Only swap complete registries between video ticks.
+    fn finish_plugin_scan(&mut self, shared: &EngineShared) {
+        if self
+            .plugin_scan
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+            && let Some(job) = self.plugin_scan.take()
+            && let Ok(registry) = job.join()
+        {
+            self.registry = registry;
+            self.context.plugins = self.registry.plugins().to_vec();
+            shared
+                .plugin_status
+                .store(Arc::new(self.registry.status().clone()));
+            self.sources.retain(|_, entry| {
+                !matches!(
+                    entry.desired.source,
+                    InputSourceConfig::NetworkStream {
+                        protocol: StreamProtocol::Ndi
+                            | StreamProtocol::WebRtc
+                            | StreamProtocol::Custom
+                            | StreamProtocol::Sdi,
+                        ..
+                    }
+                ) || !matches!(
+                    entry.worker.status.load().stats.health,
+                    SourceHealth::Error(_)
+                )
+            });
+            self.active_snapshot = None;
+            if self.external.is_none() {
+                self.external_requested = false;
+            }
+            self.refresh_devices();
+        }
+    }
+
     fn command(&mut self, command: VideoCommand, shared: &EngineShared) {
         match command {
             VideoCommand::ExportReplayClip { .. } => self.replay.export_clip(
@@ -977,6 +1095,24 @@ impl Coordinator {
                 self.context.production.frame_rate,
                 self.context.events.clone(),
             ),
+            VideoCommand::DiscoverPtzCameras => self.ptz.discover(shared.cameras.clone()),
+            VideoCommand::PtzMove { .. }
+            | VideoCommand::PtzStop { .. }
+            | VideoCommand::PtzHome { .. }
+            | VideoCommand::PtzFocus { .. }
+            | VideoCommand::PtzSavePreset { .. }
+            | VideoCommand::PtzRecallPreset { .. } => {
+                self.ptz.command(command, &shared.snapshot.load());
+            }
+            VideoCommand::RescanPlugins => {
+                if self.plugin_scan.is_none() {
+                    let mut next = self.registry.clone();
+                    self.plugin_scan = Some(thread::spawn(move || {
+                        next.rescan();
+                        next
+                    }));
+                }
+            }
             VideoCommand::RefreshDevices => self.refresh_devices(),
             VideoCommand::UpdateOutputConfig { config } => self.config = config,
             VideoCommand::UpdateStreamProfile {
@@ -1105,11 +1241,14 @@ impl Coordinator {
     }
 
     fn sync_sources(&mut self, snapshot: &StudioSnapshot) {
+        let program = snapshot.tally_program_set();
+        let preview = snapshot.tally_preview_set();
         let mut previous = std::mem::take(&mut self.sources);
         for record in &snapshot.inputs {
             if matches!(
                 record.source,
-                InputSourceConfig::AudioDevice { .. }
+                InputSourceConfig::WebBrowser(_)
+                    | InputSourceConfig::AudioDevice { .. }
                     | InputSourceConfig::Virtual { .. }
                     | InputSourceConfig::Mix { .. }
             ) {
@@ -1134,6 +1273,13 @@ impl Coordinator {
             } else {
                 self.new_source(record, snapshot)
             };
+            if matches!(record.source, InputSourceConfig::NetworkStream { .. }) {
+                entry.worker.tally.store(
+                    u8::from(program.contains(&record.id))
+                        | u8::from(preview.contains(&record.id)) << 1,
+                    Ordering::Relaxed,
+                );
+            }
             self.sources.insert(record.id, entry);
         }
         for (id, entry) in previous {
@@ -1355,8 +1501,33 @@ impl Coordinator {
         self.iso_requested = state.active;
     }
 
+    // Preserve application-provided legacy settings until a persisted route or name changes.
+    fn sync_external_config(&mut self, snapshot: &StudioSnapshot) {
+        let defaults = openmix_core::ExternalOutputState::default();
+        let previous = self
+            .active_snapshot
+            .as_ref()
+            .map_or(&defaults, |s| &s.outputs.external);
+        let state = &snapshot.outputs.external;
+        let config = &mut self.config.external;
+        if state.source != previous.source {
+            config.video_source = state.source;
+        }
+        if state.virtual_camera_name != previous.virtual_camera_name
+            && config.backend == ExternalOutputBackendKind::VirtualCamera
+        {
+            config
+                .device_or_target_name
+                .clone_from(&state.virtual_camera_name);
+        }
+    }
+
     fn sync_external(&mut self, snapshot: &StudioSnapshot) {
-        let active = snapshot.outputs.external.active;
+        let state = &snapshot.outputs.external;
+        let active = state.active;
+        if let Some(external) = &mut self.external {
+            external.route = self.config.external.video_source;
+        }
         if active && !self.external_requested {
             let config = &self.config.external;
             let sink: Option<Box<dyn VideoSink>> = match config.backend {
@@ -1365,12 +1536,17 @@ impl Coordinator {
                     .context
                     .plugins
                     .iter()
-                    .find(|plugin| plugin.protocol() == protocol)
-                    .and_then(|plugin| plugin.open_sink(config).ok()),
+                    .filter(|plugin| plugin.protocol() == protocol)
+                    .find_map(|plugin| plugin.open_sink(config).ok()),
                 ExternalOutputBackendKind::HardwareSdiPlugin => self
                     .context
                     .plugins
                     .iter()
+                    .filter(|p| {
+                        p.metadata().is_none_or(|m| {
+                            m.capabilities & crate::plugins::abi::CAP_HARDWARE_SDI_SINK != 0
+                        })
+                    })
                     .find_map(|p| p.open_sink(config).ok()),
                 ExternalOutputBackendKind::VirtualCamera => self
                     .external_backend
@@ -1379,6 +1555,8 @@ impl Coordinator {
             };
             if let Some(sink) = sink {
                 self.external = Some(ActiveExternal {
+                    frames_sent: 0,
+                    last_error: None,
                     route: config.video_source,
                     audio: BusReader::new(config.audio_bus, self.context.audio.as_ref()),
                     sink,
@@ -1391,6 +1569,7 @@ impl Coordinator {
     }
 
     fn tick(&mut self, tick: ClockTick, snapshot: &StudioSnapshot) {
+        self.ptz.tick(Duration::from_micros(tick.dt_us));
         self.report(CoreCommand::Tick { dt_us: tick.dt_us });
         self.replay.tick(
             tick,
@@ -1518,16 +1697,19 @@ impl Coordinator {
             if let Some(external) = &mut self.external
                 && let Some(frame) = frame(external.route)
             {
-                let _ = external.sink.push_video_frame(frame);
-                let (samples, start) = external
-                    .audio
-                    .read(rate, external.audio.reserve_frames(rate, remaining));
-                let _ = external.sink.push_audio_interleaved(samples, 48_000, start);
+                external.push(frame, rate, remaining);
             }
         }
     }
 
     fn publish(&mut self, shared: &EngineShared) {
+        if let Some(output) = &self.external {
+            self.report(CoreCommand::ReportExternalOutputStatus {
+                backend: output.sink.name().to_owned(),
+                frames_sent: output.frames_sent,
+                last_error: output.last_error.clone(),
+            });
+        }
         self.telemetry.sources.clear();
         let core = self.core.as_ref();
         for (id, entry) in &mut self.sources {
@@ -1619,6 +1801,9 @@ impl Coordinator {
             }
         }
         self.retired_sources.clear();
+        if let Some(job) = self.plugin_scan.take() {
+            let _ = job.join();
+        }
         if let Some(job) = self.device_job.take()
             && (job.worker.is_finished()
                 || job.done.recv_timeout(Duration::from_millis(250))
@@ -2198,6 +2383,7 @@ mod tests {
         Arc::make_mut(&mut record).playback.position_ms = 500;
         let mut entry = SourceEntry {
             worker: SourceWorker {
+                tally: Arc::default(),
                 cancel: Arc::default(),
                 tick: bounded(1).0,
                 controls: bounded(1).0,

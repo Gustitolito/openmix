@@ -14,9 +14,24 @@ use crate::visual::{
     Transform2D3D,
 };
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppAudioTarget {
+    /// Executable or application name used for display and PID auto-rediscovery
+    /// (e.g., `"Spotify.exe"`, `"Discord.exe"`, `"firefox"`).
+    pub process_name: String,
+    /// Optional last-known OS PID (ephemeral hint; falls back to `process_name` if stale).
+    pub pid: Option<u32>,
+    /// Optional window title hint for disambiguating multi-process apps.
+    pub window_title: Option<String>,
+    /// `false` (default) = capture ONLY this process tree; `true` = capture everything EXCEPT this process tree.
+    pub exclude_target: bool,
+}
+
 /// High-level functional classification of an input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum InputKind {
+    WebBrowser,
     Blank,
     Color,
     TestPattern,
@@ -75,6 +90,7 @@ impl InputKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InputSourceConfig {
+    WebBrowser(crate::WebBrowserConfig),
     Blank,
     Color {
         /// Default `[0, 0, 0, 255]`.
@@ -106,6 +122,8 @@ pub enum InputSourceConfig {
         sample_rate_hz: Option<u32>,
         /// `true` for desktop/output loopback capture.
         loopback: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app_audio: Option<AppAudioTarget>,
     },
     CaptureDevice {
         device_id: String,
@@ -153,6 +171,7 @@ impl InputSourceConfig {
     #[must_use]
     pub const fn kind(&self) -> InputKind {
         match self {
+            Self::WebBrowser(_) => InputKind::WebBrowser,
             Self::Blank => InputKind::Blank,
             Self::Color { .. } => InputKind::Color,
             Self::TestPattern { .. } => InputKind::TestPattern,
@@ -186,12 +205,26 @@ impl InputSourceConfig {
     /// existence and acyclicity are performed by the engine).
     pub fn validate(&self) -> Result<(), CoreError> {
         match self {
+            Self::WebBrowser(config) => config.validate(),
             Self::ImageSequence { fps, .. } => validate_frame_rate("fps", *fps),
             Self::AudioDevice {
                 channels,
                 sample_rate_hz,
+                app_audio,
                 ..
             } => {
+                if let Some(t) = app_audio {
+                    int_range("channels", *channels, 1, 2)?;
+                    if (t.pid.is_none() && t.process_name.trim().is_empty())
+                        || t.process_name.chars().count() > 260
+                        || t.process_name.chars().any(char::is_control)
+                    {
+                        return Err(CoreError::InvalidParameter {
+                            field: "process_name",
+                            detail: "invalid application name or missing PID".into(),
+                        });
+                    }
+                }
                 int_range("channels", *channels, 1, 16)?;
                 if let Some(rate) = sample_rate_hz {
                     int_range("sample_rate_hz", *rate, 8_000, 192_000)?;
@@ -260,6 +293,8 @@ pub enum StreamProtocol {
     HttpHls,
     Ndi,
     WebRtc,
+    Sdi,
+    Custom,
 }
 
 /// One media item inside a `Playlist` input.
@@ -431,6 +466,14 @@ pub struct InputDynamicFields {
 /// Complete domain record for a single input inside the production.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InputRecord {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::ptz::public_config"
+    )]
+    pub ptz: Option<crate::PtzConfig>,
+    #[serde(default)]
+    pub ptz_status: crate::PtzRuntimeStatus,
     pub id: InputId,
     pub slot: SlotNumber,
     pub title: String,

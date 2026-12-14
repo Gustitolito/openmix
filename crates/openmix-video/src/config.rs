@@ -28,6 +28,33 @@ impl std::fmt::Debug for CallServerConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
 pub enum VideoCommand {
+    PtzMove {
+        id: openmix_core::InputId,
+        pan: f32,
+        tilt: f32,
+        zoom: f32,
+    },
+    PtzStop {
+        id: openmix_core::InputId,
+    },
+    PtzFocus {
+        id: openmix_core::InputId,
+        mode: crate::PtzFocusCommand,
+    },
+    PtzHome {
+        id: openmix_core::InputId,
+    },
+    PtzRecallPreset {
+        id: openmix_core::InputId,
+        slot: u8,
+    },
+    PtzSavePreset {
+        id: openmix_core::InputId,
+        slot: u8,
+        name: Option<String>,
+    },
+    DiscoverPtzCameras,
+    RescanPlugins,
     ExportReplayClip {
         event_id: openmix_core::ReplayEventId,
         camera: u8,

@@ -85,6 +85,9 @@ impl StudioEngine {
                 if external.active != active {
                     external.active = active;
                     external.elapsed_ms = 0;
+                    external.frames_sent = 0;
+                    external.active_backend.clear();
+                    external.last_error = None;
                     self.timers.external_us = 0;
                     tx.event(output_event(OutputEventKind::External { active }));
                 }

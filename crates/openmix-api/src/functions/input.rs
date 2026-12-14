@@ -183,6 +183,7 @@ fn add_source(r: &Resolve<'_>) -> Result<C, ApiError> {
             channels: 2,
             sample_rate_hz: None,
             loopback: false,
+            app_audio: None,
         },
         "capture" | "capturedevice" => Source::CaptureDevice {
             device_id: path(),

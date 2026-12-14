@@ -221,6 +221,8 @@ impl StudioEngine {
             short_title,
             category: new.category,
             playback: PlaybackState::for_source(&new.source),
+            ptz: None,
+            ptz_status: crate::PtzRuntimeStatus::default(),
             source: new.source,
             health: SourceHealth::Ready,
             transform: Transform2D3D::default(),
@@ -280,6 +282,7 @@ impl StudioEngine {
         record.title = title;
         record.playback.reset_ephemeral(&record.source);
         record.health = SourceHealth::Ready;
+        record.ptz_status = crate::PtzRuntimeStatus::default();
         record.audio.effective_on_air = false;
         if record.kind() == InputKind::Call {
             self.state.calls.entry(id).or_default();
@@ -379,6 +382,7 @@ impl StudioEngine {
             .selected_inputs
             .retain(|input| *input != id);
         for source in [
+            &mut outputs.external.source,
             &mut outputs.fullscreen.source_1,
             &mut outputs.fullscreen.source_2,
         ] {
