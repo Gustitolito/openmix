@@ -100,11 +100,7 @@ pub fn render_snapshot(
             ("events", &replay.events.len().to_string()),
             (
                 "bufferMs",
-                &replay
-                    .runtime
-                    .buffer_end_ms
-                    .saturating_sub(replay.runtime.buffer_start_ms)
-                    .to_string(),
+                &replay.runtime.rolling_duration_ms().to_string(),
             ),
         ],
         true,

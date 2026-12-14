@@ -209,7 +209,8 @@ async function test() {
   replay.selected_channel = 'b';
   replay.pending_mark_in_ms = 5000;
   replay.runtime.buffer_start_ms = 1000;
-  replay.runtime.buffer_end_ms = 6000;
+  replay.runtime.rolling_start_ms = 301000;
+  replay.runtime.buffer_end_ms = 361000;
   Object.assign(replay.channels[1], { active_camera: 1, speed: .5, playing: true });
   replay.events = [
     { id: 'other-bank', bank: 0, name: 'Other', mark_in_ms: 2000, mark_out_ms: 3000 },
@@ -219,7 +220,7 @@ async function test() {
     type: 'event', event: 'ReplayStateChanged', revision: revision + 1,
     replay_revision: revision + 1, replay,
   }));
-  assert.equal($('replay-buffer').textContent, '5,0 s');
+  assert.equal($('replay-buffer').textContent, '60,0 s');
   assert.equal($('replay-record').attributes.get('aria-pressed'), 'true');
   assert.equal($('replay-mark-out').disabled, false);
   assert.equal($('replay-play').attributes.get('aria-pressed'), 'true');

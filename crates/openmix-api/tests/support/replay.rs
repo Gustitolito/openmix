@@ -19,6 +19,7 @@ async fn report(fixture: &Fixture, end_ms: u64) {
         .apply(C::ReportReplayRuntime {
             status: ReplayRuntimeStatus {
                 buffer_start_ms: 1_000,
+                rolling_start_ms: end_ms.saturating_sub(60_000),
                 buffer_end_ms: end_ms,
                 captured_frames: [50, 50, 0, 0],
                 ..ReplayRuntimeStatus::default()
@@ -153,6 +154,26 @@ async fn replay_rest_marks_edit_filter_delete_and_clear_and_broadcasts_events() 
     send(&server, "/api/v1/replay/recording", json!({"active":false})).await;
     assert_eq!(get(&server, REPLAY).await.json()["recording"], false);
     drop(ws);
+    fixture.finish(server).await;
+}
+
+#[tokio::test]
+async fn pinned_highlight_does_not_extend_xml_buffer() {
+    let fixture = Fixture::new(ApiConfig::default(), 256).await;
+    configure(&fixture).await;
+    let server = fixture.start().await;
+    send(&server, MARK, json!({"action":"last_seconds","seconds":5})).await;
+    report(&fixture, 365_000).await;
+    assert!(
+        get(&server, "/api")
+            .await
+            .body
+            .contains(r#"events="1" bufferMs="60000""#)
+    );
+    assert_eq!(
+        get(&server, REPLAY).await.json()["runtime"]["rolling_start_ms"],
+        305_000
+    );
     fixture.finish(server).await;
 }
 
@@ -382,6 +403,7 @@ async fn replay_export_dispatches_validated_paths_and_rejects_traversal() {
         })
         .await;
     let id = fixture.sink.snapshot().replay.events[0].id;
+    report(&fixture, 365_000).await;
     let route = format!("{EVENTS}/{id}/export");
     let default = fixture.start().await;
     let unsupported = post(&default, &route, json!({"output_path":"clip.mp4"})).await;

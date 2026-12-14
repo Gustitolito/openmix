@@ -71,7 +71,9 @@ impl ReplayState {
             return Err(invalid("camera unavailable for replay event"));
         }
         if e.mark_out_ms <= e.mark_in_ms
-            || e.mark_in_ms < self.runtime.buffer_start_ms
+            // A saved mark can fall between frames. Once older frames expire,
+            // the first retained sample may be just after the original In.
+            || e.mark_out_ms < self.runtime.buffer_start_ms
             || e.mark_out_ms > self.runtime.buffer_end_ms
         {
             return Err(invalid("invalid replay event window"));
@@ -86,6 +88,9 @@ impl ReplayState {
         camera: Option<u8>,
         speed: Option<f32>,
     ) -> Result<E, CoreError> {
+        if range.start < self.runtime.rolling_window_start_ms() {
+            return Err(invalid("mark outside replay buffer"));
+        }
         if self.events.len() >= MAX_REPLAY_EVENTS {
             return Err(invalid("replay event limit reached"));
         }
@@ -185,7 +190,7 @@ impl StudioEngine {
             }
             C::ReplayMarkIn { at_ms } => {
                 let t = at_ms.unwrap_or(end);
-                if !(r.runtime.buffer_start_ms..=end).contains(&t) {
+                if !(r.runtime.rolling_window_start_ms()..=end).contains(&t) {
                     return Err(invalid("mark outside replay buffer"));
                 }
                 r.pending_mark_in_ms = Some(t);
@@ -213,7 +218,7 @@ impl StudioEngine {
             } => {
                 let start = end
                     .saturating_sub(u64::from(seconds) * 1000)
-                    .max(r.runtime.buffer_start_ms);
+                    .max(r.runtime.rolling_window_start_ms());
                 tx.event(r.mark(start..end, name, bank, camera, speed)?);
             }
             other => return self.edit_replay(other, tx),
@@ -240,6 +245,12 @@ impl StudioEngine {
                     e.name = name;
                 }
                 e.bank = bank.unwrap_or(e.bank);
+                let rolling = r.runtime.rolling_window_start_ms();
+                if mark_in_ms.is_some_and(|ms| ms < e.mark_in_ms.min(rolling))
+                    || (e.mark_out_ms < rolling && mark_out_ms.is_some_and(|ms| ms > e.mark_out_ms))
+                {
+                    return Err(invalid("trim outside retained replay interval"));
+                }
                 e.mark_in_ms = mark_in_ms.unwrap_or(e.mark_in_ms);
                 e.mark_out_ms = mark_out_ms.unwrap_or(e.mark_out_ms);
                 e.default_camera = default_camera.unwrap_or(e.default_camera);
@@ -280,7 +291,7 @@ impl StudioEngine {
     }
     fn replay_transport(&mut self, cmd: C, tx: &mut Tx) -> Result<Dispatch, CoreError> {
         let r = &mut self.state.replay;
-        let start = r.runtime.buffer_start_ms;
+        let start = r.runtime.rolling_window_start_ms();
         let end = r.runtime.buffer_end_ms;
         let channels = &mut r.channels;
         match cmd {
@@ -326,13 +337,15 @@ impl StudioEngine {
             C::ReplayChannelSeek {
                 channel,
                 position_ms,
-            } => channels[channel.index()].seek(position_ms.clamp(start, end), 0),
+            } => {
+                let (lo, hi) = r.seek_bounds(&r.channels[channel.index()]);
+                r.channels[channel.index()].seek(position_ms.clamp(lo, hi), 0);
+            }
             C::ReplayChannelJumpRelative { channel, delta_ms } => {
-                let c = &mut channels[channel.index()];
+                let (lo, hi) = r.seek_bounds(&r.channels[channel.index()]);
+                let c = &mut r.channels[channel.index()];
                 c.seek(
-                    c.position_ms
-                        .saturating_add_signed(delta_ms)
-                        .clamp(start, end),
+                    c.position_ms.saturating_add_signed(delta_ms).clamp(lo, hi),
                     0,
                 );
             }

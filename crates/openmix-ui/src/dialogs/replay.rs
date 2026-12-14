@@ -301,9 +301,7 @@ fn replay_timecode(ms: u64) -> String {
 }
 
 fn buffer_gauge(ui: &mut Ui, runtime: &ReplayRuntimeStatus, seconds: u32) {
-    let elapsed = runtime
-        .buffer_end_ms
-        .saturating_sub(runtime.buffer_start_ms);
+    let elapsed = runtime.rolling_duration_ms();
     let target = u64::from(seconds) * 1_000;
     let used_mb = runtime.storage_used_bytes / (1024 * 1024);
     let limit_mb = runtime.storage_limit_bytes / (1024 * 1024);
@@ -328,8 +326,7 @@ fn buffer_gauge(ui: &mut Ui, runtime: &ReplayRuntimeStatus, seconds: u32) {
 }
 
 fn scrub(ui: &mut Ui, replay: &ReplayState, channel: &ReplayChannelState) -> Option<u64> {
-    let start = replay.runtime.buffer_start_ms;
-    let end = replay.runtime.buffer_end_ms;
+    let (start, end) = replay.seek_bounds(channel);
     let span = end.saturating_sub(start);
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click_and_drag());
@@ -685,11 +682,11 @@ impl StudioApp {
     }
 
     fn replay_marks(&mut self, ui: &mut Ui, replay: &ReplayState, channel: &ReplayChannelState) {
-        let ready = replay.runtime.buffer_end_ms > replay.runtime.buffer_start_ms;
+        let ready = replay.runtime.rolling_duration_ms() > 0;
         let at_ms = (!channel.live_follow).then_some(channel.position_ms);
         let position = at_ms.unwrap_or(replay.runtime.buffer_end_ms);
-        let in_buffer =
-            (replay.runtime.buffer_start_ms..=replay.runtime.buffer_end_ms).contains(&position);
+        let in_buffer = (replay.runtime.rolling_window_start_ms()..=replay.runtime.buffer_end_ms)
+            .contains(&position);
         let camera = Some(channel.active_camera).filter(|&camera| {
             replay
                 .runtime
@@ -707,9 +704,9 @@ impl StudioApp {
             self.replay_command(
                 ui,
                 in_buffer
-                    && replay
-                        .pending_mark_in_ms
-                        .is_some_and(|mark| mark < position),
+                    && replay.pending_mark_in_ms.is_some_and(|mark| {
+                        mark >= replay.runtime.rolling_window_start_ms() && mark < position
+                    }),
                 "Mark Out",
                 Cmd::ReplayMarkOut {
                     at_ms,
@@ -830,13 +827,21 @@ impl StudioApp {
                 ui,
                 "In",
                 event.mark_in_ms,
-                replay.runtime.buffer_start_ms..=event.mark_out_ms - 1,
+                event
+                    .mark_in_ms
+                    .min(replay.runtime.rolling_window_start_ms())
+                    ..=event.mark_out_ms - 1,
             );
             let out_ms = trim(
                 ui,
                 "Out",
                 event.mark_out_ms,
-                event.mark_in_ms + 1..=replay.runtime.buffer_end_ms,
+                event.mark_in_ms + 1
+                    ..=if event.mark_out_ms < replay.runtime.rolling_window_start_ms() {
+                        event.mark_out_ms
+                    } else {
+                        replay.runtime.buffer_end_ms
+                    },
             );
             if in_ms.is_some() || out_ms.is_some() {
                 self.core(Cmd::UpdateReplayEvent {

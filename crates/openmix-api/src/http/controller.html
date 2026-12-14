@@ -651,7 +651,8 @@ function renderReplay() {
   const events = new Map((replay?.events ?? []).filter((event) => event.bank === replay.selected_bank)
     .map((event) => [event.id, event]));
   const buffer = $('replay-buffer');
-  const duration = replay ? replay.runtime.buffer_end_ms - replay.runtime.buffer_start_ms : 0;
+  const runtime = replay?.runtime;
+  const duration = runtime ? Math.max(0, runtime.buffer_end_ms - Math.max(runtime.rolling_start_ms || 0, runtime.buffer_start_ms)) : 0;
   buffer.textContent = replaySeconds(duration);
   label(buffer, t('replayBuffer') + ' ' + buffer.textContent);
   for (const [id] of replayActions) $('replay-' + id).disabled = !active;

@@ -455,6 +455,30 @@ fn assert_replay_ascii(h: &mut Harness, studio: &StudioEngine, expected: &[&str]
 }
 
 #[test]
+fn replay_gauge_excludes_old_pinned_event() {
+    let (mut h, mut studio, _) = replay_studio();
+    add_replay_channel(&mut h, &mut studio, ReplayChannel::A);
+    replay_telemetry(&mut h, &mut studio, false);
+    h.press_control("Replay");
+    h.press_control("-5s");
+    h.apply_commands(&mut studio);
+    let mut status = studio.snapshot().replay.runtime.clone();
+    status.buffer_start_ms = studio.snapshot().replay.events[0].mark_in_ms;
+    status.rolling_start_ms = 305_000;
+    status.buffer_end_ms = 365_000;
+    studio
+        .apply(CoreCommand::ReportReplayRuntime {
+            status,
+            channel_positions_ms: [365_000; 2],
+            channel_completed: [false; 2],
+        })
+        .unwrap();
+    *h.backend.snapshot.lock().unwrap() = studio.snapshot();
+    h.idle();
+    h.text_pos("60.0s / 60s");
+}
+
+#[test]
 fn replay_monitor_scrub_marks_speed_and_angles() {
     let (mut h, mut studio, _) = replay_studio();
     let replay = add_replay_channel(&mut h, &mut studio, ReplayChannel::A);

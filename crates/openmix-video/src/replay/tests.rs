@@ -66,6 +66,138 @@ fn dual_consumer_resampling_and_independent_capacity() {
     assert_eq!(relay.read_consumer(Replay, id, &mut vec![0.; 96002]), 48000);
 }
 #[test]
+fn rolling_start_tracks_first_live_frame_across_lanes() {
+    let mut store = Store::default();
+    let mut state = ReplayState::default();
+    state.events.push(event(0, 100));
+    put(&mut store, &state, 0, 0, 1);
+    put(&mut store, &state, 1, 304_999, 2);
+    put(&mut store, &state, 1, 305_017, 3);
+    put(&mut store, &state, 0, 365_000, 4);
+    assert_eq!(store.status.buffer_start_ms, 0);
+    assert_eq!(store.status.rolling_window_start_ms(), 305_017);
+    assert_eq!(store.status.rolling_duration_ms(), 59_983);
+    assert_eq!(store.lanes[0].around(0).unwrap().0.ms, 0);
+}
+
+#[test]
+fn fast_downscale_preserves_strided_rgba_and_bgra_quadrants() {
+    use crate::{AlphaMode, Colorimetry, FrameInfo, PixelFormat, Rational};
+    use openmix_core::ReplayCaptureProfile;
+    let pool = FrameBufferPool::default();
+    let mut scratch = super::codec::EncodeScratch::default();
+    let colors = [
+        [211, 17, 93, 127],
+        [19, 185, 37, 255],
+        [41, 79, 223, 255],
+        [127, 111, 55, 255],
+    ];
+    // 1920 is aligned already. The second 16:9 surface has 128 padding bytes per row.
+    for (width, height) in [(1920, 1080), (1952, 1098)] {
+        for format in [PixelFormat::Rgba8, PixelFormat::Bgra8] {
+            let mut planes = pool.acquire(width, height, format).unwrap();
+            let stride = planes.plane_layout(0).unwrap().stride_bytes;
+            let bytes = planes.plane_bytes_mut(0).unwrap();
+            bytes.fill(0xee);
+            for (y, row) in bytes.chunks_exact_mut(stride).enumerate() {
+                for (x, pixel) in row[..width as usize * 4]
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .enumerate()
+                {
+                    *pixel = colors[2 * usize::from(y >= height as usize / 2)
+                        + usize::from(x >= width as usize / 2)];
+                    if format == PixelFormat::Bgra8 {
+                        pixel.swap(0, 2);
+                    }
+                }
+            }
+            let frame = FrameInfo {
+                source_id: None,
+                sequence: 0,
+                pts: tick().pts,
+                duration: Rational::frame_period(FrameRate::new(30, 1)),
+                width,
+                height,
+                format,
+                colorimetry: Colorimetry::SRGB_FULL,
+                alpha: AlphaMode::Opaque,
+            }
+            .with_planes(planes);
+            let (out, data) = ReplayFrameCodec::RawRgba
+                .encode(&frame, ReplayCaptureProfile::P720, &mut scratch)
+                .unwrap();
+            assert_eq!((out.width, out.height), (1280, 720));
+            assert_eq!(data.len(), 1280 * 720 * 4);
+            for (i, pixel) in data.as_chunks::<4>().0.iter().enumerate() {
+                assert_eq!(
+                    *pixel,
+                    colors[2 * usize::from(i / 1280 >= 360) + usize::from(i % 1280 >= 640)]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn yuv_sampling_respects_chroma_stride_and_odd_row_widths() {
+    use crate::{AlphaMode, Colorimetry, FrameInfo, PixelFormat, Rational};
+    use openmix_core::ReplayCaptureProfile;
+    let pool = FrameBufferPool::default();
+    let mut scratch = super::codec::EncodeScratch::default();
+    for format in [
+        PixelFormat::Nv12,
+        PixelFormat::P010Le,
+        PixelFormat::Yuv420p,
+        PixelFormat::Uyvy,
+        PixelFormat::Yuy2,
+    ] {
+        let mut planes = pool.acquire(3, 3, format).unwrap();
+        // Neutral black on the first two rows, then saturated red on the last.
+        let tight = match format {
+            PixelFormat::Nv12 => vec![
+                16, 16, 16, 16, 16, 16, 63, 63, 63, 128, 128, 128, 128, 102, 240, 102, 240,
+            ],
+            PixelFormat::Yuv420p => vec![
+                16, 16, 16, 16, 16, 16, 63, 63, 63, 128, 128, 102, 102, 128, 128, 240, 240,
+            ],
+            PixelFormat::P010Le => [
+                16, 16, 16, 16, 16, 16, 63, 63, 63, 128, 128, 128, 128, 102, 240, 102, 240,
+            ]
+            .into_iter()
+            .flat_map(|v| [0, v])
+            .collect(),
+            PixelFormat::Uyvy => {
+                [[128, 16, 128, 16].repeat(4), [102, 63, 240, 63].repeat(2)].concat()
+            }
+            PixelFormat::Yuy2 => {
+                [[16, 128, 16, 128].repeat(4), [63, 102, 63, 240].repeat(2)].concat()
+            }
+            _ => unreachable!(),
+        };
+        planes.read_tight(tight.as_slice()).unwrap();
+        let frame = FrameInfo {
+            source_id: None,
+            sequence: 0,
+            pts: tick().pts,
+            duration: Rational::frame_period(FrameRate::new(30, 1)),
+            width: 3,
+            height: 3,
+            format,
+            colorimetry: Colorimetry::HD_BT709_LIMITED,
+            alpha: AlphaMode::Opaque,
+        }
+        .with_planes(planes);
+        let (_, data) = ReplayFrameCodec::RawRgba
+            .encode(&frame, ReplayCaptureProfile::Native, &mut scratch)
+            .unwrap();
+        assert_eq!(&data[..24], [0, 0, 0, 255].repeat(6), "{format:?}");
+        assert_eq!(&data[24..], [255, 1, 0, 255].repeat(3), "{format:?}");
+    }
+}
+
+#[test]
 fn ram_age_pressure_and_pins_across_lanes() {
     let mut store = Store::default();
     let mut state = ReplayState::default();
@@ -258,6 +390,8 @@ fn export_mp4_and_probe() {
             )
             .unwrap();
     }
+    put(&mut coordinator.hub.store.lock(), &state, 1, 365_000, 1);
+    assert_eq!(coordinator.hub.store.lock().status.rolling_duration_ms(), 0);
     let (tx, rx) = crossbeam_channel::bounded(2);
     coordinator.export_clip(
         VideoCommand::ExportReplayClip {

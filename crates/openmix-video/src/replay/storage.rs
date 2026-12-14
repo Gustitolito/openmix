@@ -301,7 +301,8 @@ impl Store {
             extended.push(pin.clone());
             pins = &extended;
         }
-        self.prune(pins, u64::from(cfg.buffer_seconds) * 1000, limit);
+        let window = u64::from(cfg.buffer_seconds) * 1000;
+        self.prune(pins, window, limit);
         // When every older frame is pinned, reject new arrivals rather than
         // silently growing the store or destroying a saved highlight.
         if limit != 0 && self.ram_bytes > limit {
@@ -311,6 +312,7 @@ impl Store {
                 self.status.storage_used_bytes -= bytes;
             }
             self.status.buffer_end_ms = previous_end;
+            self.refresh_bounds(window);
             return Err(io::Error::other(
                 "replay memory budget exhausted by pinned events",
             ));
@@ -320,6 +322,7 @@ impl Store {
         } else {
             self.status.dropped_frames[camera] += 1;
             self.status.buffer_end_ms = previous_end;
+            self.refresh_bounds(window);
         }
         Ok(())
     }
@@ -347,6 +350,20 @@ impl Store {
                 }
             }
         }
+        self.refresh_bounds(window);
+    }
+    fn refresh_bounds(&mut self, window: u64) {
+        let s = &mut self.status;
+        let cutoff = s.buffer_end_ms.saturating_sub(window);
+        s.rolling_start_ms = self
+            .lanes
+            .iter()
+            .filter_map(|lane| {
+                let first = lane.index.partition_point(|entry| entry.ms < cutoff);
+                lane.index.get(first).map(|entry| entry.ms)
+            })
+            .min()
+            .unwrap_or(s.buffer_end_ms);
         s.buffer_start_ms = self
             .lanes
             .iter()

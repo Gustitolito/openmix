@@ -184,7 +184,11 @@ pub struct ReplayChannelState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ReplayRuntimeStatus {
+    /// Oldest retained frame, including pinned highlights.
     pub buffer_start_ms: u64,
+    /// First retained frame inside the live capture window.
+    #[serde(default)]
+    pub rolling_start_ms: u64,
     pub buffer_end_ms: u64,
     pub captured_frames: [u64; MAX_REPLAY_CAMERAS],
     pub dropped_frames: [u64; MAX_REPLAY_CAMERAS],
@@ -220,6 +224,38 @@ pub struct ReplayState {
     #[serde(default)]
     pub runtime: ReplayRuntimeStatus,
 }
+impl ReplayRuntimeStatus {
+    #[must_use]
+    pub fn rolling_window_start_ms(&self) -> u64 {
+        self.rolling_start_ms
+            .max(self.buffer_start_ms)
+            .min(self.buffer_end_ms)
+    }
+
+    #[must_use]
+    pub fn rolling_duration_ms(&self) -> u64 {
+        self.buffer_end_ms
+            .saturating_sub(self.rolling_window_start_ms())
+    }
+}
+
+impl ReplayState {
+    /// Older highlights have their own seekable interval across a gap in storage.
+    #[must_use]
+    pub fn seek_bounds(&self, channel: &ReplayChannelState) -> (u64, u64) {
+        let start = self.runtime.rolling_window_start_ms();
+        if let Some(id) = channel.active_event_id
+            && let Some(event) = self
+                .events
+                .iter()
+                .find(|e| e.id == id && e.mark_in_ms < start)
+        {
+            return (event.mark_in_ms, event.mark_out_ms);
+        }
+        (start, self.runtime.buffer_end_ms)
+    }
+}
+
 fn default_buffer_seconds() -> u32 {
     60
 }

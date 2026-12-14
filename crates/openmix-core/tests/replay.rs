@@ -61,6 +61,151 @@ fn mark(s: &mut StudioEngine) {
         },
     );
 }
+fn report_pinned(s: &mut StudioEngine) {
+    apply(
+        s,
+        C::ReportReplayRuntime {
+            status: ReplayRuntimeStatus {
+                buffer_start_ms: 7_017,
+                rolling_start_ms: 305_000,
+                buffer_end_ms: 365_000,
+                captured_frames: [500, 0, 0, 0],
+                ..ReplayRuntimeStatus::default()
+            },
+            channel_positions_ms: [365_000; 2],
+            channel_completed: [false; 2],
+        },
+    );
+}
+#[test]
+fn new_marks_stay_in_the_rolling_window() {
+    let mut s = setup();
+    report(&mut s, false);
+    mark(&mut s);
+    apply(
+        &mut s,
+        C::ReplayMarkIn {
+            at_ms: Some(11_000),
+        },
+    );
+    report_pinned(&mut s);
+    assert_eq!(s.state().replay.runtime.rolling_duration_ms(), 60_000);
+    reject(
+        &mut s,
+        C::ReplayMarkOut {
+            at_ms: None,
+            name: None,
+            bank: None,
+            camera: None,
+            speed: None,
+        },
+    );
+    reject(
+        &mut s,
+        C::ReplayMarkIn {
+            at_ms: Some(304_999),
+        },
+    );
+    apply(
+        &mut s,
+        C::ReplayMarkIn {
+            at_ms: Some(305_000),
+        },
+    );
+    apply(
+        &mut s,
+        C::ReplayMarkLastSeconds {
+            seconds: 120,
+            name: None,
+            bank: None,
+            camera: None,
+            speed: None,
+        },
+    );
+    assert_eq!(s.state().replay.events[1].mark_in_ms, 305_000);
+    apply(
+        &mut s,
+        C::ReplayChannelSeek {
+            channel: A,
+            position_ms: 9_000,
+        },
+    );
+    assert_eq!(s.state().replay.channels[0].position_ms, 305_000);
+}
+
+#[test]
+fn old_highlights_remain_editable_and_seekable() {
+    let mut s = setup();
+    report(&mut s, false);
+    mark(&mut s);
+    let id = s.state().replay.events[0].id;
+    report_pinned(&mut s);
+    apply(
+        &mut s,
+        C::ReplayPlayEvent {
+            channel: A,
+            event_id: id,
+            camera: None,
+            speed: None,
+            to_air: false,
+        },
+    );
+    assert_eq!(s.state().replay.channels[0].position_ms, 7_000);
+    apply(
+        &mut s,
+        C::UpdateReplayEvent {
+            id,
+            name: Some("Goal".into()),
+            bank: None,
+            mark_in_ms: Some(8_000),
+            mark_out_ms: None,
+            default_camera: None,
+            speed: Some(0.75),
+            favorite: None,
+        },
+    );
+    apply(
+        &mut s,
+        C::ReplayPlayEvent {
+            channel: A,
+            event_id: id,
+            camera: None,
+            speed: None,
+            to_air: false,
+        },
+    );
+    assert_eq!(s.state().replay.events[0].name, "Goal");
+    assert_eq!(
+        s.state().replay.channels[0].speed.to_bits(),
+        0.75_f32.to_bits()
+    );
+    apply(
+        &mut s,
+        C::ReplayChannelSeek {
+            channel: A,
+            position_ms: 100_000,
+        },
+    );
+    assert_eq!(s.state().replay.channels[0].position_ms, 12_000);
+    apply(
+        &mut s,
+        C::ReplayChannelJumpRelative {
+            channel: A,
+            delta_ms: -10_000,
+        },
+    );
+    assert_eq!(s.state().replay.channels[0].position_ms, 8_000);
+    apply(
+        &mut s,
+        C::ReplayPlayBank {
+            channel: A,
+            bank: 0,
+            to_air: false,
+        },
+    );
+    assert_eq!(s.state().replay.channels[0].active_event_id, Some(id));
+}
+
 #[test]
 fn validation_and_references() {
     let mut s = setup();

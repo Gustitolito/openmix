@@ -12,7 +12,7 @@ use crate::{
     iso_audio::{AudioTapConsumer, InputAudioRelay},
 };
 use arc_swap::ArcSwap;
-use codec::ReplayFrameCodec;
+use codec::{EncodeScratch, ReplayFrameCodec};
 use crossbeam_channel::{Sender, bounded};
 use openmix_core::{CoreCommand, InputId, ReplayState};
 use parking_lot::Mutex;
@@ -53,7 +53,7 @@ struct Job {
     ms: u64,
     pcm: Vec<f32>,
 }
-fn encode(hub: &ReplayHub, camera: usize, job: Job) {
+fn encode(hub: &ReplayHub, camera: usize, job: Job, scratch: &mut EncodeScratch) {
     if hub.halted.load(Ordering::Acquire) {
         return;
     }
@@ -62,7 +62,7 @@ fn encode(hub: &ReplayHub, camera: usize, job: Job) {
     let codec = ReplayFrameCodec::Jpeg {
         quality: config.jpeg_quality,
     };
-    let result = codec.encode(&job.frame, config.capture_profile);
+    let result = codec.encode(&job.frame, config.capture_profile, scratch);
     drop(job.frame);
     let mut store = hub.store.lock();
     let state = hub.state.load();
@@ -94,8 +94,9 @@ impl ReplayCoordinator {
                 thread::Builder::new()
                     .name(format!("replay-encode-{camera}"))
                     .spawn(move || {
+                        let mut scratch = EncodeScratch::default();
                         for job in rx {
-                            encode(&shared, camera, job);
+                            encode(&shared, camera, job, &mut scratch);
                         }
                     })
                     .expect("replay worker"),
