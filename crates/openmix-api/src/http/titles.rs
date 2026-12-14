@@ -124,18 +124,28 @@ pub(super) async fn upsert(State(state): State<Arc<ServerState>>, request: Reque
     execute(&state, command).await
 }
 
+fn source_id(value: &str) -> Result<DataSourceId, ApiError> {
+    uuid::Uuid::parse_str(value)
+        .map(DataSourceId)
+        .map_err(|_| ApiError::invalid("id", "expected a UUID"))
+}
+
 pub(super) async fn remove(
     State(state): State<Arc<ServerState>>,
-    Path(id): Path<DataSourceId>,
+    Path(id): Path<String>,
 ) -> Response {
-    execute(&state, Ok(C::RemoveDataSource { id })).await
+    execute(&state, source_id(&id).map(|id| C::RemoveDataSource { id })).await
 }
 
 pub(super) async fn refresh(
     State(state): State<Arc<ServerState>>,
-    Path(id): Path<DataSourceId>,
+    Path(id): Path<String>,
 ) -> Response {
-    execute(&state, Ok(C::RequestDataSourceRefresh { id })).await
+    execute(
+        &state,
+        source_id(&id).map(|id| C::RequestDataSourceRefresh { id }),
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -147,9 +157,13 @@ enum Row {
 
 pub(super) async fn row(
     State(state): State<Arc<ServerState>>,
-    Path(id): Path<DataSourceId>,
+    Path(id): Path<String>,
     request: Request,
 ) -> Response {
+    let id = match source_id(&id) {
+        Ok(id) => id,
+        Err(err) => return error(&err, HttpErrorMode::StrictSemantic, true),
+    };
     let command = read::<Row>(&state, request)
         .await
         .and_then(|body| match body {

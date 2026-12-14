@@ -1592,3 +1592,398 @@ fn output_settings_skip_invalid_stream_channels() {
         .collect();
     assert!(matches!(streams.as_slice(), [(label, _)] if label.starts_with("Stream 2 ")));
 }
+
+impl Harness {
+    fn press_control(&mut self, name: &str) {
+        self.click_text(name);
+        self.idle();
+    }
+
+    fn replace_text(&mut self, label: &str, value: &str) {
+        self.click_text(label);
+        self.key(Key::A, Modifiers::COMMAND);
+        self.frame(vec![Event::Text(value.into())]);
+        self.idle();
+    }
+
+    fn choose_file(&mut self, kind: FileDialogKind, path: PathBuf) {
+        self.press_control("Browse");
+        let request = self.backend.file_requests.lock().unwrap().pop().unwrap();
+        assert_eq!(request.kind, kind);
+        self.backend
+            .file_results
+            .lock()
+            .unwrap()
+            .push(FileDialogResult {
+                request_id: request.request_id,
+                kind,
+                path: Some(path),
+            });
+        self.idle();
+    }
+
+    fn open_title_card(&mut self) {
+        // The program monitor can also display the input's default name, "Title".
+        let control = self
+            .texts()
+            .into_iter()
+            .rev()
+            .find(|(s, _)| s == "Title")
+            .unwrap()
+            .1;
+        self.click(control);
+        self.idle();
+    }
+
+    fn submit_input(&mut self) {
+        let submit = self
+            .texts()
+            .into_iter()
+            .rev()
+            .find(|(s, _)| s == "Add Input")
+            .unwrap()
+            .1;
+        self.click(submit);
+        self.idle();
+    }
+
+    fn apply_commands(&mut self, studio: &mut StudioEngine) -> Vec<CoreCommand> {
+        let commands = self.take();
+        for command in &commands {
+            studio.apply(command.clone()).unwrap();
+        }
+        *self.backend.snapshot.lock().unwrap() = studio.snapshot();
+        self.idle();
+        commands
+    }
+}
+
+#[test]
+fn wave3_add_all_title_templates_and_initial_overrides() {
+    use openmix_core::{TitleAnimationKind, title::BUILTIN_TITLE_TEMPLATE_CATALOG};
+    let mut studio = StudioEngine::new(ProductionSettings::default());
+    for (template, label) in BUILTIN_TITLE_TEMPLATE_CATALOG.iter().zip([
+        "Lower Third Clean",
+        "Lower Third Accent",
+        "Scoreboard",
+        "Breaking Ticker",
+        "Corner Bug",
+        "Full Slate",
+    ]) {
+        let mut h = Harness::new(0);
+        h.press_control("+ Add Input");
+        h.press_control("Title / Graphic");
+        if label != "Lower Third Clean" {
+            h.press_control("Lower Third Clean");
+            h.press_control(label);
+        }
+        let schema = openmix_video::inspect_title_template(template.id).unwrap();
+        for key in schema.text_fields.keys().chain(schema.color_fields.keys()) {
+            h.text_pos(key);
+        }
+        if label == "Lower Third Clean" {
+            h.replace_text("Alex Morgan", "Studio guest");
+            h.press_control("Slide Left");
+            h.press_control("Fade");
+        }
+        h.submit_input();
+        let commands = h.apply_commands(&mut studio);
+        assert!(
+            !commands.is_empty(),
+            "No add command for {label}, modal {:?}",
+            h.app.state.open_modal
+        );
+        let CoreCommand::AddInput {
+            id: Some(id),
+            source: InputSourceConfig::Title { template_path },
+            ..
+        } = &commands[0]
+        else {
+            panic!("missing title add: {commands:?}");
+        };
+        assert_eq!(template_path, template.id);
+        let input = studio.state().input_by_id(*id).unwrap();
+        if label == "Lower Third Clean" {
+            assert_eq!(input.dynamic_fields.text["headline"], "Studio guest");
+            assert_eq!(
+                input.title_config.animation.intro_kind,
+                TitleAnimationKind::Fade
+            );
+        } else {
+            assert_eq!(commands.len(), 1);
+        }
+    }
+    assert_eq!(studio.state().inputs.len(), 6);
+}
+
+fn title_studio() -> (Harness, StudioEngine, InputId) {
+    let mut studio = StudioEngine::new(ProductionSettings::default());
+    let mut h = Harness::new(0);
+    h.press_control("+ Add Input");
+    h.press_control("Title / Graphic");
+    h.submit_input();
+    h.apply_commands(&mut studio);
+    let id = h.id(1);
+    h.open_title_card();
+    assert_eq!(
+        h.app.state.open_modal,
+        Some(ActiveModal::TitleEditor { input_id: id })
+    );
+    (h, studio, id)
+}
+
+#[test]
+fn wave3_preview_margins_transport_fields_and_motion() {
+    use openmix_core::{TitleAnimationKind, TitlePlaybackPhase as Phase};
+    let (mut h, mut studio, id) = title_studio();
+    h.text_pos("90% Action");
+    h.text_pos("80% Title");
+    let target = SurfaceTarget::Input(id);
+    h.app.surfaces.sync_mock(
+        &[SurfaceInfo {
+            target,
+            generation: 1,
+            width: 1280,
+            height: 720,
+        }],
+        &mut h.textures,
+    );
+    let texture = h.app.surfaces.get(target).unwrap().texture_id;
+    h.time += 0.016;
+    h.registered_frame(RawInput {
+        time: Some(h.time),
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, h.size)),
+        ..RawInput::default()
+    });
+    assert!(
+        h.shapes()
+            .iter()
+            .any(|shape| matches!(shape, Shape::Mesh(mesh) if mesh.texture_id == texture))
+    );
+    h.press_control("Safe Margins");
+    assert!(
+        h.texts()
+            .iter()
+            .all(|(s, _)| !matches!(s.as_str(), "90% Action" | "80% Title"))
+    );
+    h.press_control("Safe Margins");
+    h.text_pos("80% Title");
+    for (label, phase) in [
+        ("Play Intro", Phase::Intro),
+        ("Play Outro", Phase::Outro),
+        ("Hide", Phase::Hidden),
+        ("Hold", Phase::Hold),
+    ] {
+        h.press_control(label);
+        assert_eq!(
+            h.apply_commands(&mut studio),
+            [CoreCommand::TriggerTitleAnimation { id, phase }]
+        );
+    }
+    for (label, paused) in [("Pause", true), ("Resume", false)] {
+        h.press_control(label);
+        assert_eq!(
+            h.apply_commands(&mut studio),
+            [CoreCommand::SetTitleRenderPaused { id, paused }]
+        );
+        if paused {
+            h.text_pos("PAUSED");
+        }
+    }
+    h.replace_text("Alex Morgan", "Live");
+    h.frame(vec![Event::Text(" now".into())]);
+    h.apply_commands(&mut studio);
+    h.press_control("Visible");
+    h.apply_commands(&mut studio);
+    let fields = &studio.state().input_by_id(id).unwrap().dynamic_fields;
+    assert_eq!(fields.text["headline"], "Live now");
+    assert!(fields.hidden_fields.contains("headline"));
+    h.press_control("Typography & Motion");
+    h.replace_text("Custom font", "Studio Sans");
+    h.apply_commands(&mut studio);
+    h.press_control("Slide Left");
+    h.press_control("Wipe Left");
+    h.apply_commands(&mut studio);
+    h.press_control("Auto-animate on air");
+    h.apply_commands(&mut studio);
+    let config = &studio.state().input_by_id(id).unwrap().title_config;
+    assert_eq!(config.typography.font_family, "Studio Sans");
+    assert_eq!(config.animation.intro_kind, TitleAnimationKind::WipeLeft);
+    assert!(!config.animation.auto_animate_on_air);
+    h.press_control("Fields & Data");
+    h.text_pos("Live now");
+}
+
+#[test]
+fn wave3_data_sources_and_binding_round_trip() {
+    use openmix_core::{DataSourceHealth, DataSourceKind};
+    let (mut h, mut studio, id) = title_studio();
+    h.press_control("Manage Data Sources...");
+    assert_eq!(h.app.state.open_modal, Some(ActiveModal::DataSources));
+    h.replace_text("Source name", "Scores");
+    h.press_control("JSON File");
+    h.press_control("CSV File");
+    h.choose_file(FileDialogKind::SelectDataSourceFile, "match.tsv".into());
+    h.press_control("Add Source");
+    h.apply_commands(&mut studio);
+    let source = &studio.state().data_sources[0];
+    let source_id = source.id;
+    assert!(
+        matches!(&source.kind, DataSourceKind::CsvFile {path, delimiter:'\t', has_header:true, ..} if path == "match.tsv")
+    );
+    studio
+        .apply(CoreCommand::ReportDataSourceStatus {
+            id: source_id,
+            health: DataSourceHealth::Active,
+            row_count: 3,
+            last_updated_ms: Some(12),
+            preview_fields: [("points".into(), "41".into())].into(),
+        })
+        .unwrap();
+    h.apply_commands(&mut studio);
+    for label in ["ACTIVE", "Row 1 / 3", "points", "41", "Copy Selector"] {
+        h.text_pos(label);
+    }
+    h.press_control("Next");
+    h.apply_commands(&mut studio);
+    h.text_pos("Row 2 / 3");
+    h.press_control("Prev");
+    h.press_control("Refresh");
+    h.apply_commands(&mut studio);
+    assert_eq!(studio.state().data_sources[0].selected_row, 0);
+    assert_eq!(studio.state().data_sources[0].refresh_seq, 1);
+    h.press_control("Edit");
+    h.press_control("Has header row");
+    h.press_control("Save Changes");
+    h.apply_commands(&mut studio);
+    assert!(matches!(
+        studio.state().data_sources[0].kind,
+        DataSourceKind::CsvFile {
+            has_header: false,
+            ..
+        }
+    ));
+    h.press_control("Back to Title Editor");
+    h.press_control("Unbound");
+    h.press_control("Scores");
+    h.replace_text("home.score", "0");
+    h.replace_text("{value}", "{value} pts");
+    h.press_control("Bind");
+    h.apply_commands(&mut studio);
+    let binding = &studio.state().data_bindings[0];
+    assert_eq!(binding.input_id, id);
+    assert_eq!(binding.source_id, source_id);
+    assert_eq!(binding.field_name, "headline");
+    assert_eq!(binding.format_template, "{value} pts");
+    studio
+        .apply(CoreCommand::SetInputTextField {
+            id,
+            field_name: "headline".into(),
+            value: "41 pts".into(),
+        })
+        .unwrap();
+    h.apply_commands(&mut studio);
+    h.text_pos("Live   41 pts");
+    h.press_control("Unbind");
+    h.apply_commands(&mut studio);
+    assert_eq!(studio.state().data_bindings, []);
+    h.press_control("Manage Data Sources...");
+    h.press_control("Enabled");
+    h.apply_commands(&mut studio);
+    assert!(!studio.state().data_sources[0].enabled);
+    h.press_control("Delete");
+    h.apply_commands(&mut studio);
+    assert_eq!(studio.state().data_sources, []);
+}
+
+#[test]
+fn wave3_custom_svg_cache_and_image_picker() {
+    let path = std::env::temp_dir().join(format!("openmix-ui-{}.svg", InputId::new()));
+    std::fs::write(&path, r#"<svg xmlns="http://www.w3.org/2000/svg"><image data-openmix-image="logo" href="placeholder.png"/><text data-openmix-text="guest">Visitor</text></svg>"#).unwrap();
+    let mut studio = StudioEngine::new(ProductionSettings::default());
+    let mut h = Harness::new(0);
+    h.press_control("+ Add Input");
+    h.press_control("Title / Graphic");
+    h.choose_file(FileDialogKind::SelectTitleTemplate, path.clone());
+    h.text_pos("Visitor");
+    h.submit_input();
+    h.apply_commands(&mut studio);
+    let id = h.id(1);
+    studio
+        .apply(CoreCommand::SetInputTextField {
+            id,
+            field_name: "extra".into(),
+            value: "External field".into(),
+        })
+        .unwrap();
+    h.apply_commands(&mut studio);
+    h.open_title_card();
+    std::fs::remove_file(path).unwrap();
+    h.idle();
+    h.text_pos("Visitor");
+    h.text_pos("External field");
+    h.text_pos("placeholder.png");
+    h.choose_file(FileDialogKind::SelectTitleImage, "logo.webp".into());
+    assert_eq!(
+        h.apply_commands(&mut studio),
+        [CoreCommand::SetInputImageField {
+            id,
+            field_name: "logo".into(),
+            path: "logo.webp".into()
+        }]
+    );
+}
+
+#[test]
+fn wave3_data_source_network_forms_keep_credentials_private() {
+    use openmix_core::DataSourceKind;
+    let mut h = Harness::new(0);
+    let mut studio = StudioEngine::new(ProductionSettings::default());
+    h.press_control("Data");
+    h.replace_text("Source name", "Results");
+    h.press_control("JSON File");
+    h.press_control("HTTP JSON");
+    h.replace_text("https://", "https://example.test/live?token=private-query");
+    h.press_control("Add Header");
+    h.replace_text("Header name", "Authorization");
+    h.replace_text("Header value", "private-credential");
+    assert!(
+        h.texts()
+            .iter()
+            .all(|(label, _)| !label.contains("private-"))
+    );
+    assert!(!format!("{:?}", h.app).contains("private-"));
+    h.press_control("Add Source");
+    h.apply_commands(&mut studio);
+    h.press_control("Edit");
+    h.text_pos("[REDACTED]");
+    h.press_control("Save Changes");
+    let commands = h.apply_commands(&mut studio);
+    let [CoreCommand::UpsertDataSource { source }] = commands.as_slice() else {
+        panic!("expected update")
+    };
+    assert!(
+        matches!(&source.kind, DataSourceKind::HttpJson {url, headers, ..} if url == "[REDACTED]" && headers["Authorization"] == "[REDACTED]")
+    );
+    assert!(
+        matches!(&studio.state().data_sources[0].kind, DataSourceKind::HttpJson {url, headers, ..} if url.ends_with("private-query") && headers["Authorization"] == "private-credential")
+    );
+    h.press_control("JSON File");
+    h.press_control("WebSocket JSON");
+    h.replace_text("Source name", "Events");
+    h.replace_text("ws:// or wss://", "wss://example.test/events");
+    h.press_control("Add Source");
+    h.apply_commands(&mut studio);
+    assert!(matches!(
+        studio.state().data_sources[1].kind,
+        DataSourceKind::WebSocketJson { .. }
+    ));
+    h.replace_text("Source name", "Local");
+    h.choose_file(FileDialogKind::SelectDataSourceFile, "news.json".into());
+    h.press_control("Add Source");
+    h.apply_commands(&mut studio);
+    assert!(matches!(
+        studio.state().data_sources[2].kind,
+        DataSourceKind::JsonFile { .. }
+    ));
+}

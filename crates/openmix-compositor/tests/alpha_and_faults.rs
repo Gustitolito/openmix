@@ -28,6 +28,46 @@ fn frame<'a>(
 }
 
 #[test]
+fn title_surface_shares_the_native_rgba_upload_and_tracks_resizes() {
+    use openmix_compositor::UiTextureShare;
+    let _gpu = common::gpu_lock();
+    let mut studio = engine();
+    let id = common::add(
+        &mut studio,
+        1,
+        openmix_core::InputSourceConfig::Title {
+            template_path: "builtin://scoreboard".into(),
+        },
+    );
+    let snapshot = studio.snapshot();
+    let mut ctx = CompositorContext::new_headless(config()).unwrap();
+    let target = SurfaceTarget::Input(id);
+    render(&mut ctx, 1, &snapshot);
+    assert!(ctx.read_surface_blocking(target).is_none());
+    let mut generations = Vec::new();
+    for (tick, width) in [(2, 1), (3, 1), (4, 2)] {
+        let rgba = [42, 7, 8, 128].repeat(width);
+        let planes = [VideoPlaneRef {
+            data: &rgba,
+            offset: 0,
+            stride: rgba.len(),
+        }];
+        let mut input = frame(&planes, AlphaMode::Premultiplied, tick);
+        input.width = u32::try_from(width).unwrap();
+        ctx.submit_input_frame(id, input).unwrap();
+        render(&mut ctx, tick, &snapshot);
+        let handles = ctx.surface_handles();
+        let surface = handles.iter().find(|s| s.target == target).unwrap();
+        generations.push(surface.generation);
+        assert_eq!(ctx.read_surface_blocking(target).unwrap(), rgba);
+    }
+    assert_eq!(generations[0], generations[1]);
+    assert_ne!(generations[1], generations[2]);
+    ctx.remove_input(id);
+    assert!(!ctx.surface_handles().iter().any(|s| s.target == target));
+}
+
+#[test]
 fn source_over_blends_straight_and_premultiplied_in_linear_light() {
     let _gpu = common::gpu_lock();
     let mut studio = engine();

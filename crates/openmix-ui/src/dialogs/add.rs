@@ -4,23 +4,18 @@ use egui::Ui;
 use openmix_core::{
     CallReturnAudio, CallSourceConfig, CallVideoPreset, CoreCommand, FrameRate, InputCategory,
     InputId, InputSourceConfig, MixId, OutputRoutingSource, PlaylistEntry, ScreenCaptureTarget,
-    StreamProtocol, StudioSnapshot, TestPatternKind,
+    StreamProtocol, StudioSnapshot, TestPatternKind, TitleAnimationKind, TitleConfig,
+    title::BUILTIN_TITLE_TEMPLATE_CATALOG,
 };
-use openmix_video::{CallServerConfig, VideoCommand};
+use openmix_video::{CallServerConfig, TitleTemplateSchema, VideoCommand};
 
 use super::call::{return_fields, server_fields};
+use super::title::{Template, animation_picker, template_name};
 use super::{input_choice, text};
 use crate::app::StudioApp;
 use crate::backend::{CaptureDeviceOption, FileDialogKind};
 use crate::deck::choose;
 use crate::palette::CATEGORIES;
-
-const TITLE_TEMPLATES: [(&str, &str); 4] = [
-    ("Lower third", "builtin://lower-third-clean"),
-    ("Scoreboard", "builtin://scoreboard"),
-    ("Corner bug", "builtin://corner-bug"),
-    ("Full slate", "builtin://full-slate"),
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SourceGroup {
@@ -99,8 +94,10 @@ pub(crate) struct AddInputDraft {
     virtual_input: Option<InputId>,
     loop_enabled: bool,
     auto_play: bool,
-    title_text: String,
-    title_color: [u8; 4],
+    pub(crate) template_request: Option<u64>,
+    template: Template,
+    initial: TitleTemplateSchema,
+    intro: TitleAnimationKind,
 }
 
 impl Default for AddInputDraft {
@@ -114,8 +111,10 @@ impl Default for AddInputDraft {
             virtual_input: None,
             loop_enabled: false,
             auto_play: true,
-            title_text: String::new(),
-            title_color: [255; 4],
+            template_request: None,
+            template: Template::default(),
+            initial: TitleTemplateSchema::default(),
+            intro: TitleAnimationKind::default(),
         }
     }
 }
@@ -125,12 +124,12 @@ impl AddInputDraft {
         let value = path.to_string_lossy().into_owned();
         match (&mut self.source, kind) {
             (InputSourceConfig::VideoFile { path }, FileDialogKind::SelectMediaFile)
+            | (InputSourceConfig::Image { path }, FileDialogKind::SelectImageOrFolder)
             | (
-                InputSourceConfig::Image { path }
-                | InputSourceConfig::Title {
+                InputSourceConfig::Title {
                     template_path: path,
                 },
-                FileDialogKind::SelectImageOrFolder,
+                FileDialogKind::SelectTitleTemplate,
             )
             | (
                 InputSourceConfig::ImageSequence {
@@ -156,7 +155,36 @@ impl AddInputDraft {
         }
     }
 
+    fn title_overrides(&self, id: InputId) -> Vec<CoreCommand> {
+        let mut changes = Vec::new();
+        for (name, value) in &self.initial.text_fields {
+            if self.template.schema.text_fields.get(name) != Some(value) {
+                changes.push(CoreCommand::SetInputTextField {
+                    id,
+                    field_name: name.clone(),
+                    value: value.clone(),
+                });
+            }
+        }
+        for (name, &rgba) in &self.initial.color_fields {
+            if self.template.schema.color_fields.get(name) != Some(&rgba) {
+                changes.push(CoreCommand::SetInputColorField {
+                    id,
+                    field_name: name.clone(),
+                    rgba,
+                });
+            }
+        }
+        if self.intro != TitleAnimationKind::default() {
+            let mut config = TitleConfig::default();
+            config.animation.intro_kind = self.intro;
+            changes.push(CoreCommand::SetTitleConfig { id, config });
+        }
+        changes
+    }
+
     fn change_mode(&mut self, mode: SourceMode) {
+        self.template_request = None;
         self.mode = mode;
         self.source = default_source(mode);
     }
@@ -179,6 +207,7 @@ impl AddInputDraft {
                 .map(|source_input| InputSourceConfig::Virtual { source_input });
         }
         let filled = match &self.source {
+            InputSourceConfig::Title { template_path } => self.template.valid_for(template_path),
             InputSourceConfig::VideoFile { path }
             | InputSourceConfig::Image { path }
             | InputSourceConfig::AudioFile { path } => !path.trim().is_empty(),
@@ -262,7 +291,13 @@ impl StudioApp {
             self.video(VideoCommand::RefreshDevices);
         }
         if let Some(kind) = picker {
-            self.request_dialog(kind);
+            if kind == FileDialogKind::SelectTitleTemplate {
+                if let Some(request) = self.start_dialog(kind) {
+                    self.added.template_request = Some(request);
+                }
+            } else {
+                self.request_dialog(kind);
+            }
         }
         ui.separator();
         ui.horizontal(|ui| {
@@ -307,9 +342,8 @@ impl StudioApp {
         let category = self.added.category;
         let playback =
             source.kind().is_time_based() && (self.added.loop_enabled || !self.added.auto_play);
-        let title_override = matches!(source, InputSourceConfig::Title { .. })
-            && (!self.added.title_text.is_empty() || self.added.title_color != [255; 4]);
-        if !playback && !title_override {
+        let is_title = matches!(source, InputSourceConfig::Title { .. });
+        if !playback && !is_title {
             return self.add(title, category, source);
         }
         // Preassign an ID so ordered follow-up commands always address this exact input.
@@ -337,19 +371,10 @@ impl StudioApp {
                 auto_pause_out: false,
             });
         }
-        if self.added.mode == SourceMode::Title && !self.added.title_text.is_empty() {
-            self.core(CoreCommand::SetInputTextField {
-                id,
-                field_name: "headline".into(),
-                value: self.added.title_text.clone(),
-            });
-        }
-        if self.added.mode == SourceMode::Title && self.added.title_color != [255; 4] {
-            self.core(CoreCommand::SetInputColorField {
-                id,
-                field_name: "accent".into(),
-                rgba: self.added.title_color,
-            });
+        if is_title {
+            for command in self.added.title_overrides(id) {
+                self.core(command);
+            }
         }
         true
     }
@@ -415,7 +440,7 @@ fn default_source(mode: SourceMode) -> InputSourceConfig {
             relay_only: false,
         }),
         SourceMode::Title => InputSourceConfig::Title {
-            template_path: TITLE_TEMPLATES[0].1.to_owned(),
+            template_path: BUILTIN_TITLE_TEMPLATE_CATALOG[0].id.to_owned(),
         },
         SourceMode::Mix => InputSourceConfig::Mix { mix: MixId::Mix2 },
     }
@@ -657,26 +682,13 @@ fn source_form(
             );
         }
         InputSourceConfig::Title { template_path } => {
-            let selected = TITLE_TEMPLATES
-                .iter()
-                .find(|(_, path)| path == template_path)
-                .map_or("Custom SVG", |(title, _)| *title);
-            egui::ComboBox::from_label("Template")
-                .selected_text(selected)
-                .show_ui(ui, |ui| {
-                    for (title, path) in TITLE_TEMPLATES {
-                        ui.selectable_value(template_path, path.to_owned(), title);
-                    }
-                });
-            browse = path_field(
+            browse = title_form(
                 ui,
-                "Template path",
                 template_path,
-                FileDialogKind::SelectImageOrFolder,
+                &mut draft.template,
+                &mut draft.initial,
+                &mut draft.intro,
             );
-            text(ui, "Text override", &mut draft.title_text);
-            ui.label("Accent color");
-            rgba_editor(ui, &mut draft.title_color);
         }
         InputSourceConfig::Playlist { items, shuffle } => {
             let mut remove = None;
@@ -718,6 +730,71 @@ fn source_form(
         ui.checkbox(&mut draft.auto_play, "Auto-play on transition");
     }
     (browse, refresh)
+}
+
+fn title_form(
+    ui: &mut Ui,
+    path: &mut String,
+    template: &mut Template,
+    initial: &mut TitleTemplateSchema,
+    intro: &mut TitleAnimationKind,
+) -> Option<FileDialogKind> {
+    egui::ComboBox::from_label("Template")
+        .selected_text(template_name(path))
+        .show_ui(ui, |ui| {
+            for item in BUILTIN_TITLE_TEMPLATE_CATALOG {
+                ui.selectable_value(path, item.id.to_owned(), template_name(item.id))
+                    .on_hover_text(item.description);
+            }
+            if ui
+                .selectable_label(!path.starts_with("builtin://"), "Custom SVG")
+                .clicked()
+            {
+                path.clear();
+            }
+        });
+    let mut browse = None;
+    let mut typing = false;
+    ui.horizontal(|ui| {
+        typing = ui
+            .add(
+                egui::TextEdit::singleline(path)
+                    .hint_text("Local .svg path")
+                    .desired_width(220.0),
+            )
+            .has_focus();
+        if ui.button("Browse").clicked() {
+            browse = Some(FileDialogKind::SelectTitleTemplate);
+        }
+    });
+    if !typing && template.path != *path {
+        *template = Template::load(path);
+        initial.clone_from(&template.schema);
+    }
+    if !template.valid_for(path) {
+        if !typing && let Some(error) = &template.error {
+            ui.colored_label(crate::palette::STATUS_WARN, error);
+        }
+        return browse;
+    }
+    animation_picker(ui, "Intro Animation", intro);
+    ui.separator();
+    egui::Grid::new("initial title fields").show(ui, |ui| {
+        for (name, value) in &mut initial.text_fields {
+            ui.label(name);
+            ui.add(egui::TextEdit::singleline(value).desired_width(200.0));
+            ui.end_row();
+        }
+        for (name, value) in &mut initial.color_fields {
+            ui.label(name);
+            let mut color = *value;
+            if rgba_editor(ui, &mut color) {
+                *value = color;
+            }
+            ui.end_row();
+        }
+    });
+    browse
 }
 
 pub(super) fn rgba_editor(ui: &mut Ui, rgba: &mut [u8; 4]) -> bool {

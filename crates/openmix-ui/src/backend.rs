@@ -59,6 +59,9 @@ pub enum FileDialogKind {
     SelectImageOrFolder,
     SelectImageFolder,
     SelectAudioFile,
+    SelectTitleTemplate,
+    SelectTitleImage,
+    SelectDataSourceFile,
     SelectRecordDirectory,
     SelectIsoDirectory,
 }
@@ -188,6 +191,10 @@ pub enum OutputSettingsTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveModal {
     AddInput,
+    TitleEditor {
+        input_id: InputId,
+    },
+    DataSources,
     CallManager {
         input_id: InputId,
     },

@@ -17,7 +17,7 @@ use crate::backend::{
     OutputSettingsTab, PendingPresetAction, ShortcutHandled, StudioUiState, TelemetrySnapshot,
     ToastMessage, ToastSeverity, UiBackend, UiDispatchError, UiKeyEvent, UiNotice,
 };
-use crate::dialogs::{AddInputDraft, ShortcutDraft};
+use crate::dialogs::{AddInputDraft, DataDraft, ShortcutDraft, TitleDraft};
 use crate::fullscreen::{FullscreenViewportState, MonitorDescriptor};
 use crate::palette::{BORDER_SUBTLE, STATUS_WARN, TALLY_PROGRAM, TEXT_PRIMARY, icon, install};
 use crate::{SurfaceCache, TextureRegistry};
@@ -61,6 +61,8 @@ pub struct StudioApp {
     pub(crate) fullscreen_viewports: [Arc<FullscreenViewportState>; 2],
     pub(crate) backend: Arc<dyn UiBackend>,
     pub(crate) added: AddInputDraft,
+    pub(crate) title_editor: Option<TitleDraft>,
+    pub(crate) data: Option<DataDraft>,
     pub(crate) call_server: CallServerConfig,
     pub(crate) call_server_draft: CallServerConfig,
     pub(crate) call_cue: String,
@@ -96,6 +98,8 @@ impl StudioApp {
             fullscreen_viewports: std::array::from_fn(|_| Arc::default()),
             backend,
             added: AddInputDraft::default(),
+            title_editor: None,
+            data: None,
             call_server,
             call_server_draft: CallServerConfig::default(),
             call_cue: String::new(),
@@ -198,6 +202,15 @@ impl StudioApp {
         self.keyboard(&ctx, &frame.snapshot, keyboard_was_focused);
         if !matches!(self.state.open_modal, Some(ActiveModal::OutputSettings(_))) {
             self.output = None;
+        }
+        if self.state.open_modal != Some(ActiveModal::DataSources) {
+            self.data = None;
+        }
+        if !matches!(
+            self.state.open_modal,
+            Some(ActiveModal::TitleEditor { .. } | ActiveModal::DataSources)
+        ) {
+            self.title_editor = None;
         }
         self.toast_area(&ctx);
         if is_animating(&frame) {
@@ -309,6 +322,22 @@ impl StudioApp {
                 );
             }
             ui.separator();
+            if ui
+                .button("Data")
+                .on_hover_text("Manage Data Sources")
+                .clicked()
+            {
+                self.state.open_modal = Some(ActiveModal::DataSources);
+            }
+            if !snapshot.data_sources.is_empty() {
+                let active = snapshot
+                    .data_sources
+                    .iter()
+                    .filter(|s| s.enabled && s.health == openmix_core::DataSourceHealth::Active)
+                    .count();
+                ui.weak(format!("{active}/{}", snapshot.data_sources.len()))
+                    .on_hover_text("Active data sources");
+            }
             if ui.button("Shortcuts").clicked() {
                 self.state.open_modal = Some(ActiveModal::ShortcutsAndTriggers);
             }
@@ -466,8 +495,12 @@ impl StudioApp {
     }
 
     pub(crate) fn request_dialog(&mut self, kind: FileDialogKind) {
+        self.start_dialog(kind);
+    }
+
+    pub(crate) fn start_dialog(&mut self, kind: FileDialogKind) -> Option<u64> {
         if self.dialogs.values().any(|pending| *pending == kind) {
-            return;
+            return None;
         }
         self.next_dialog_id += 1;
         self.dialogs.insert(self.next_dialog_id, kind.clone());
@@ -475,6 +508,7 @@ impl StudioApp {
             request_id: self.next_dialog_id,
             kind,
         });
+        Some(self.next_dialog_id)
     }
 
     fn file_result(&mut self, result: FileDialogResult) {
@@ -490,6 +524,17 @@ impl StudioApp {
                 Err(notice) => self.notice(notice),
             },
             FileDialogKind::SavePresetAs => self.save_at(path),
+            FileDialogKind::SelectTitleImage => self.accept_title_image(result.request_id, &path),
+            FileDialogKind::SelectDataSourceFile => {
+                if let Some(draft) = &mut self.data {
+                    draft.accept_file(result.request_id, &path);
+                }
+            }
+            FileDialogKind::SelectTitleTemplate => {
+                if self.added.template_request == Some(result.request_id) {
+                    self.added.accept_file(result.kind, &path);
+                }
+            }
             FileDialogKind::SelectMediaFile
             | FileDialogKind::SelectImageOrFolder
             | FileDialogKind::SelectImageFolder

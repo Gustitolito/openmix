@@ -1,13 +1,17 @@
 mod add;
 mod call;
+mod data;
 mod output;
-pub(crate) use output::{route_choice, route_name};
 mod settings;
 mod shortcuts;
+mod title;
 
 pub(crate) use add::AddInputDraft;
+pub(crate) use data::DataDraft;
+pub(crate) use output::{route_choice, route_name};
 pub(crate) use settings::{crop_fields, transform_fields};
 pub(crate) use shortcuts::ShortcutDraft;
+pub(crate) use title::TitleDraft;
 
 use egui::{Context, Ui};
 use openmix_core::{CoreCommand, InputId, StudioSnapshot};
@@ -22,6 +26,8 @@ impl StudioApp {
         };
         let title = match modal {
             ActiveModal::AddInput => "Add Input",
+            ActiveModal::TitleEditor { .. } => "Title Editor",
+            ActiveModal::DataSources => "Data Sources",
             ActiveModal::CallManager { .. } => "Call Manager",
             ActiveModal::InputSettings { .. } => "Input Settings",
             ActiveModal::BusDsp { .. } => "Bus DSP",
@@ -34,10 +40,27 @@ impl StudioApp {
         let mut open = true;
         egui::Window::new(title)
             .id(egui::Id::unique(("studio modal", title)))
-            .default_width(540.0)
+            .default_width(match modal {
+                ActiveModal::TitleEditor { .. } => 620.0,
+                ActiveModal::DataSources => 680.0,
+                _ => 540.0,
+            })
+            .default_height(
+                match modal {
+                    ActiveModal::TitleEditor { .. } => 920.0_f32,
+                    ActiveModal::DataSources => 720.0,
+                    ActiveModal::AddInput => 640.0,
+                    _ => 420.0,
+                }
+                .min((ctx.content_rect().height() - 24.0).max(120.0)),
+            )
             .constrain(true)
             .open(&mut open)
             .show(ctx, |ui| {
+                if matches!(modal, ActiveModal::TitleEditor { .. }) {
+                    self.modal_body(ui, snapshot, modal);
+                    return;
+                }
                 egui::ScrollArea::vertical()
                     .max_height((ctx.content_rect().height() - 95.0).max(120.0))
                     .show(ui, |ui| {
@@ -56,6 +79,8 @@ impl StudioApp {
     fn modal_body(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, modal: ActiveModal) {
         match modal {
             ActiveModal::AddInput => self.add_modal(ui, snapshot),
+            ActiveModal::TitleEditor { input_id } => self.title_editor(ui, snapshot, input_id),
+            ActiveModal::DataSources => self.data_sources(ui, snapshot),
             ActiveModal::CallManager { input_id } => self.call_manager(ui, snapshot, input_id),
             ActiveModal::InputSettings { input_id, tab } => {
                 self.input_settings(ui, snapshot, input_id, tab);

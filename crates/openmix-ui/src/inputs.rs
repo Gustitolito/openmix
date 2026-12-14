@@ -357,6 +357,9 @@ impl StudioApp {
                     self.core(command);
                 }
             }
+            if input.kind() == InputKind::Title && ui.button("Title").clicked() {
+                self.state.open_modal = Some(ActiveModal::TitleEditor { input_id: id });
+            }
         });
         ui.horizontal(|ui| {
             if ui
@@ -414,6 +417,10 @@ impl StudioApp {
                 self.core(cmd);
                 ui.close();
             }
+        }
+        if input.kind() == InputKind::Title && ui.button("Edit Title...").clicked() {
+            self.state.open_modal = Some(ActiveModal::TitleEditor { input_id: id });
+            ui.close();
         }
         if ui.button("Reset Input").clicked() {
             for cmd in [
