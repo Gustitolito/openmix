@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" font-family="sans-serif">
+  <rect x="963" y="38" width="264" height="62" rx="31" fill="#102335" data-openmix-fill="background"/>
+  <circle cx="996" cy="69" r="9" fill="#fa495e" data-openmix-fill="accent"/>
+  <text x="1020" y="79" font-size="28" font-weight="bold" fill="#ffffff" data-openmix-text="headline">LIVE</text>
+  <path d="M1102 54V84" stroke="#63788d" data-openmix-field="subtitle"/>
+  <text x="1161" y="79" text-anchor="middle" font-size="27" fill="#d5e3ee" data-openmix-text="subtitle" data-openmix-delay-ms="75">{{clock:HH:MM}}</text>
+</svg>

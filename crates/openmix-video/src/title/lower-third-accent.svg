@@ -1,0 +1,9 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" font-family="sans-serif">
+  <rect x="56" y="540" width="912" height="120" rx="60" fill="#19213c" data-openmix-fill="background"/>
+  <rect x="64" y="548" width="192" height="104" rx="52" fill="#cf304b" data-openmix-fill="accent" data-openmix-delay-ms="45"/>
+  <circle cx="107" cy="600" r="7" fill="#ffffff" data-openmix-field="badge"/>
+  <text x="175" y="610" text-anchor="middle" font-size="29" font-weight="bold" fill="#ffffff" data-openmix-text="badge" data-openmix-delay-ms="80">LIVE</text>
+  <text x="294" y="598" font-size="40" font-weight="bold" fill="#ffffff" data-openmix-text="headline" data-openmix-fill="text_color" data-openmix-delay-ms="95">The evening report</text>
+  <text x="296" y="635" font-size="23" fill="#ccd5eb" data-openmix-text="subtitle" data-openmix-delay-ms="120">From our newsroom</text>
+</svg>

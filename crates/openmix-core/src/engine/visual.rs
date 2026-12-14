@@ -10,7 +10,7 @@ use crate::visual::{ColorCorrectionConfig, LayerConfig, Transform2D3D};
 use super::tx::Tx;
 use super::{Dispatch, StudioEngine};
 
-fn validate_field_name(field_name: &str) -> Result<(), CoreError> {
+pub(super) fn validate_field_name(field_name: &str) -> Result<(), CoreError> {
     if field_name.trim().is_empty() {
         Err(CoreError::InvalidParameter {
             field: "field_name",
@@ -28,6 +28,39 @@ impl StudioEngine {
         tx: &mut Tx,
     ) -> Result<Dispatch, CoreError> {
         match cmd {
+            CoreCommand::SetInputFieldVisibility {
+                id,
+                field_name,
+                visible,
+            } => {
+                validate_field_name(&field_name)?;
+                self.update_input_config(id, tx, |r| {
+                    if visible {
+                        r.dynamic_fields.hidden_fields.remove(&field_name);
+                    } else {
+                        r.dynamic_fields.hidden_fields.insert(field_name);
+                    }
+                })?;
+            }
+            CoreCommand::SetTitleConfig { id, config } => {
+                config.validate()?;
+                self.update_input_config(id, tx, |r| {
+                    // A settings edit must not replay or roll back a transport request.
+                    r.title_config.animation = config.animation;
+                    r.title_config.typography = config.typography;
+                })?;
+            }
+            CoreCommand::TriggerTitleAnimation { id, phase } => {
+                self.update_input_config(id, tx, |r| {
+                    r.title_config.trigger_seq = r.title_config.trigger_seq.saturating_add(1);
+                    r.title_config.desired_phase = phase;
+                })?;
+            }
+            CoreCommand::SetTitleRenderPaused { id, paused } => {
+                self.update_input_config(id, tx, |r| {
+                    r.title_config.animation.render_paused = paused;
+                })?;
+            }
             CoreCommand::SetInputTransform { id, transform } => {
                 self.require_input(id)?;
                 transform.validate()?;

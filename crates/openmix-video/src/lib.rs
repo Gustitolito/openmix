@@ -25,6 +25,7 @@ pub mod router;
 pub mod source;
 pub mod streaming;
 pub mod synthetic;
+pub mod title;
 pub mod visual;
 
 pub use bridge::*;
@@ -43,6 +44,7 @@ pub use router::*;
 pub use source::*;
 pub use streaming::*;
 pub use synthetic::*;
+pub use title::*;
 pub use visual::*;
 
 #[cfg(test)]

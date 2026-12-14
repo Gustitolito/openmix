@@ -1,0 +1,7 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" font-family="sans-serif">
+  <rect y="622" width="1280" height="70" fill="#101d31" data-openmix-fill="background"/>
+  <path d="M0 622H263L239 692H0Z" fill="#d6203e" data-openmix-fill="accent"/>
+  <text x="124" y="667" text-anchor="middle" font-size="28" font-weight="bold" fill="#ffffff" data-openmix-text="badge">BREAKING</text>
+  <text x="280" y="667" font-size="29" fill="#ffffff" data-openmix-text="headline" data-openmix-fill="text_color" data-openmix-ticker="headline" data-openmix-delay-ms="75">Latest headlines from the newsroom   •   Stay with us for live coverage</text>
+</svg>

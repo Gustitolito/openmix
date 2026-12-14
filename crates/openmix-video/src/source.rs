@@ -39,6 +39,8 @@ pub enum SourceControl {
     SelectPlaylistIndex(usize),
     UpdateColor([u8; 4]),
     UpdateDynamicFields(InputDynamicFields),
+    UpdateTitleConfig(openmix_core::TitleConfig),
+    SetTitleOnAir(bool),
 }
 
 #[derive(Debug, Clone, PartialEq)]

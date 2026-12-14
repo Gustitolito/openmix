@@ -1,6 +1,7 @@
 //! The deterministic, single-writer `StudioEngine` state machine.
 
 mod audio;
+mod data;
 mod outputs;
 mod overlays;
 mod playback;
@@ -124,7 +125,7 @@ impl Before {
 #[derive(Debug, Clone)]
 pub struct StudioEngine {
     config: EngineConfig,
-    state: StudioSnapshot,
+    state: crate::StudioState,
     timers: Timers,
 }
 
@@ -204,7 +205,11 @@ impl StudioEngine {
     /// Clones the current state into an immutable snapshot.
     #[must_use]
     pub fn snapshot(&self) -> StudioSnapshot {
-        self.state.clone()
+        let mut snapshot = self.state.clone();
+        for source in &mut snapshot.data_sources {
+            source.kind.redact();
+        }
+        snapshot
     }
 
     /// Borrows the current state without cloning.
@@ -261,8 +266,9 @@ impl StudioEngine {
 
     /// Routes a non-`Tick` command to its handler group (`Tick` is handled by `apply`).
     fn dispatch(&mut self, cmd: CoreCommand, tx: &mut Tx) -> Result<(), CoreError> {
-        const ROUTES: [Route; 8] = [
+        const ROUTES: [Route; 9] = [
             StudioEngine::dispatch_rack,
+            StudioEngine::dispatch_data,
             StudioEngine::dispatch_playback,
             StudioEngine::dispatch_visual,
             StudioEngine::dispatch_switcher,

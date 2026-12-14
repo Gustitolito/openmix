@@ -419,6 +419,8 @@ pub struct InputDynamicFields {
     pub text: BTreeMap<String, String>,
     pub image: BTreeMap<String, String>,
     pub color: BTreeMap<String, [u8; 4]>,
+    #[serde(default)]
+    pub hidden_fields: std::collections::BTreeSet<String>,
 }
 
 /// Complete domain record for a single input inside the production.
@@ -441,6 +443,8 @@ pub struct InputRecord {
     pub color_correction: ColorCorrectionConfig,
     pub layers: LayerStack,
     pub dynamic_fields: InputDynamicFields,
+    #[serde(default)]
+    pub title_config: crate::TitleConfig,
     pub audio: InputAudioState,
 }
 

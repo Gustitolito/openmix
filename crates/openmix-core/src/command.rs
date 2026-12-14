@@ -1,6 +1,11 @@
 //! The `CoreCommand` enum: every studio state mutation.
 
+use crate::{
+    DataBindingTargetKind, DataFieldBinding, DataSourceHealth, DataSourceId, DataSourcePreset,
+    DynamicFieldUpdate, TitleConfig, TitlePlaybackPhase,
+};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::audio::{
     AudioBusId, AudioBusRouting, AudioChannelMode, AudioDspConfig, HeadphonesState,
@@ -76,6 +81,60 @@ pub enum CoreCommand {
     SetInputCategory {
         id: InputId,
         category: InputCategory,
+    },
+
+    // --- Titles and data feeds ---
+    SetInputFieldVisibility {
+        id: InputId,
+        field_name: String,
+        visible: bool,
+    },
+    SetTitleConfig {
+        id: InputId,
+        config: TitleConfig,
+    },
+    TriggerTitleAnimation {
+        id: InputId,
+        phase: TitlePlaybackPhase,
+    },
+    SetTitleRenderPaused {
+        id: InputId,
+        paused: bool,
+    },
+    UpsertDataSource {
+        source: DataSourcePreset,
+    },
+    RemoveDataSource {
+        id: DataSourceId,
+    },
+    SetDataSourceRow {
+        id: DataSourceId,
+        row: usize,
+    },
+    StepDataSourceRow {
+        id: DataSourceId,
+        delta: isize,
+    },
+    RequestDataSourceRefresh {
+        id: DataSourceId,
+    },
+    ReportDataSourceStatus {
+        id: DataSourceId,
+        health: DataSourceHealth,
+        row_count: usize,
+        last_updated_ms: Option<u64>,
+        preview_fields: BTreeMap<String, String>,
+    },
+    UpsertDataBinding {
+        binding: DataFieldBinding,
+    },
+    RemoveDataBinding {
+        input_id: InputId,
+        field_name: String,
+        target_kind: DataBindingTargetKind,
+    },
+    ApplyDynamicFieldBatch {
+        updates: Vec<DynamicFieldUpdate>,
     },
 
     // --- Call Configuration & Telemetry ---

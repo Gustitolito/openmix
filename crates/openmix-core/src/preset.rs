@@ -99,6 +99,8 @@ pub struct InputPreset {
     pub color_correction: ColorCorrectionConfig,
     pub layers: LayerStack,
     pub dynamic_fields: InputDynamicFields,
+    #[serde(default)]
+    pub title_config: crate::TitleConfig,
     pub audio: InputAudioPreset,
 }
 
@@ -160,6 +162,10 @@ pub struct StudioPreset {
     pub production: ProductionSettings,
     /// Strictly ordered by `SlotNumber` `1..=N`.
     pub inputs: Vec<InputPreset>,
+    #[serde(default)]
+    pub data_sources: Vec<crate::DataSourcePreset>,
+    #[serde(default)]
+    pub data_bindings: Vec<crate::DataFieldBinding>,
     pub switcher: SwitcherPreset,
     pub overlays: [OverlayPreset; 4],
     pub transitions: TransitionBankState,
@@ -188,6 +194,12 @@ impl StudioPreset {
                 created_with: format!("openmix-core {}", env!("CARGO_PKG_VERSION")),
             },
             production: snapshot.production.clone(),
+            data_sources: snapshot
+                .data_sources
+                .iter()
+                .map(crate::DataSourcePreset::from)
+                .collect(),
+            data_bindings: snapshot.data_bindings.clone(),
             inputs: snapshot
                 .inputs
                 .iter()
@@ -276,6 +288,7 @@ fn input_to_preset(record: &InputRecord) -> InputPreset {
         color_correction: record.color_correction,
         layers: record.layers.clone(),
         dynamic_fields: record.dynamic_fields.clone(),
+        title_config: record.title_config.clone(),
         audio: InputAudioPreset {
             has_audio: audio.has_audio,
             volume: audio.volume,
@@ -320,6 +333,7 @@ fn preset_to_input(preset: InputPreset) -> InputRecord {
         color_correction: preset.color_correction,
         layers: preset.layers,
         dynamic_fields: preset.dynamic_fields,
+        title_config: preset.title_config,
         audio: InputAudioState::from(preset.audio),
     }
 }
@@ -358,6 +372,14 @@ fn visit_input(input: &mut InputPreset, f: &mut FloatVisitor<'_>) -> Result<(), 
     f("playback_rate", &mut input.playback.playback_rate)?;
     visit_transform(&mut input.transform, f)?;
     visit_crop(&mut input.crop, f)?;
+    let style = &mut input.title_config.typography;
+    f("font_scale", &mut style.font_scale)?;
+    f("offset_x", &mut style.offset_x)?;
+    f("offset_y", &mut style.offset_y)?;
+    f(
+        "ticker_speed_px_per_sec",
+        &mut input.title_config.animation.ticker_speed_px_per_sec,
+    )?;
     let chroma = &mut input.chroma_key;
     f("chroma_key.similarity", &mut chroma.similarity)?;
     f("chroma_key.smoothness", &mut chroma.smoothness)?;
@@ -491,6 +513,10 @@ fn check_input(input: &InputPreset, index: usize) -> Result<(), CoreError> {
         )));
     }
     input.source.validate()?;
+    input.title_config.validate()?;
+    for key in &input.dynamic_fields.hidden_fields {
+        crate::data::nonempty("field_name", key)?;
+    }
     PlaybackState::validate_rate(input.playback.playback_rate)?;
     PlaybackState::validate_marks(input.playback.mark_in_ms, input.playback.mark_out_ms)?;
     input.transform.validate()?;
@@ -552,6 +578,28 @@ fn check_input_refs(preset: &StudioPreset, ids: &BTreeSet<InputId>) -> Result<()
     for source in [outputs.fullscreen_source_1, outputs.fullscreen_source_2] {
         if let OutputRoutingSource::Input(id) = source {
             check_ref(ids, id)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_data(preset: &StudioPreset, ids: &BTreeSet<InputId>) -> Result<(), CoreError> {
+    let mut sources = BTreeSet::new();
+    for source in &preset.data_sources {
+        source.validate()?;
+        if !sources.insert(source.id) {
+            return Err(invalid("duplicate data source"));
+        }
+    }
+    let mut targets = BTreeSet::new();
+    for binding in &preset.data_bindings {
+        binding.validate()?;
+        check_ref(ids, binding.input_id)?;
+        if !sources.contains(&binding.source_id) {
+            return Err(invalid("unknown data source"));
+        }
+        if !targets.insert(binding.target()) {
+            return Err(invalid("duplicate data binding target"));
         }
     }
     Ok(())
@@ -626,6 +674,7 @@ pub(crate) fn build_state(preset: StudioPreset) -> Result<StudioSnapshot, CoreEr
     }
     check_input_refs(&preset, &ids)?;
     check_globals(&preset)?;
+    check_data(&preset, &ids)?;
 
     let inputs: Vec<Arc<InputRecord>> = preset
         .inputs
@@ -638,6 +687,8 @@ pub(crate) fn build_state(preset: StudioPreset) -> Result<StudioSnapshot, CoreEr
 
     let mut state = StudioSnapshot::new(preset.production);
     state.inputs = inputs;
+    state.data_sources = preset.data_sources.into_iter().map(Into::into).collect();
+    state.data_bindings = preset.data_bindings;
     state.mixes = preset.switcher.mixes.map(|mix| {
         let mut bus = MixBusState::new(mix.id);
         bus.program = mix.program;

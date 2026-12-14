@@ -12,6 +12,7 @@
 pub mod audio;
 pub mod call;
 pub mod command;
+pub mod data;
 pub mod engine;
 pub mod error;
 pub mod event;
@@ -23,6 +24,7 @@ pub mod preset;
 pub mod snapshot;
 pub mod store;
 pub mod switcher;
+pub mod title;
 pub mod visual;
 
 mod graph;
@@ -39,6 +41,16 @@ pub use crate::call::{
     CallConnectionState, CallReturnAudio, CallRuntimeStatus, CallSourceConfig, CallVideoPreset,
 };
 pub use crate::command::CoreCommand;
+pub use crate::data::{
+    DataBindingTargetKind, DataFieldBinding, DataSourceHealth, DataSourceId, DataSourceKind,
+    DataSourcePreset, DataSourceRecord, DynamicFieldUpdate,
+};
+pub use crate::title::{
+    TitleAnimationConfig, TitleAnimationKind, TitleConfig, TitleEasing, TitlePlaybackPhase,
+    TitleTypographyConfig,
+};
+/// The single writer uses the same layout as published snapshots.
+pub type StudioState = StudioSnapshot;
 pub use crate::engine::StudioEngine;
 pub use crate::error::CoreError;
 pub use crate::event::{

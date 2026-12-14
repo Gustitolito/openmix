@@ -26,6 +26,10 @@ pub struct StudioSnapshot {
     /// Ordered by `SlotNumber` `1..=N`. Each record is `Arc`-wrapped for O(1) structural
     /// sharing across snapshot revisions when only unrelated state mutates.
     pub inputs: Vec<Arc<InputRecord>>,
+    #[serde(default)]
+    pub data_sources: Vec<crate::DataSourceRecord>,
+    #[serde(default)]
+    pub data_bindings: Vec<crate::DataFieldBinding>,
     /// Indexed by `MixId as usize` (`0..=3`).
     pub mixes: [MixBusState; 4],
     /// Indexed by `(OverlayChannel as usize) - 1` (`0..=3`).
@@ -49,6 +53,8 @@ impl StudioSnapshot {
             preset_dirty: false,
             production,
             inputs: Vec::new(),
+            data_sources: Vec::new(),
+            data_bindings: Vec::new(),
             mixes: MixId::ALL.map(MixBusState::new),
             overlays: OverlayChannel::ALL.map(OverlayChannelState::new),
             transitions: TransitionBankState::default(),

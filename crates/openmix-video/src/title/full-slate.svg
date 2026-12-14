@@ -1,0 +1,10 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" font-family="sans-serif">
+  <rect width="1280" height="720" fill="#0d1c31" data-openmix-fill="background"/>
+  <path d="M0 0H520L0 520ZM1280 720H760L1280 200Z" fill="#ffffff" fill-opacity="0.035"/>
+  <path d="M0 0H226L0 226ZM1280 720H1054L1280 494Z" fill="#ffffff" fill-opacity="0.045"/>
+  <rect x="596" y="230" width="88" height="7" rx="3" fill="#49dcc8" data-openmix-fill="accent" data-openmix-delay-ms="50"/>
+  <text x="640" y="350" text-anchor="middle" font-size="78" font-weight="bold" fill="#ffffff" data-openmix-text="headline" data-openmix-fill="text_color" data-openmix-delay-ms="90">Coming up next</text>
+  <text x="640" y="418" text-anchor="middle" font-size="32" fill="#bfd3ea" data-openmix-text="subtitle" data-openmix-delay-ms="125">Live from the studio</text>
+  <text x="640" y="647" text-anchor="middle" font-size="20" letter-spacing="4" fill="#bdd3ea" data-openmix-text="footer" data-openmix-delay-ms="160">OPENMIX</text>
+</svg>
