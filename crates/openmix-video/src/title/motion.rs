@@ -52,9 +52,8 @@ impl Motion {
         if self.outro { 1.0 - eased } else { eased }
     }
 
-    fn group(self, view: ViewBox, progress: f64, id: usize) -> String {
-        let opacity = progress.clamp(0.0, 1.0);
-        if opacity <= 0.0 {
+    fn spatial_group(self, view: ViewBox, progress: f64, id: usize) -> String {
+        if progress <= 0.0 {
             return r#"<g display="none">"#.to_owned();
         }
         let (w, h) = (view.w, view.h);
@@ -78,7 +77,7 @@ impl Motion {
                 )
             }
             Kind::WipeLeft | Kind::WipeRight => {
-                let width = w * opacity;
+                let width = w * progress.min(1.0);
                 let x = if (self.kind == Kind::WipeLeft) ^ self.outro {
                     view.x + w - width
                 } else {
@@ -86,9 +85,17 @@ impl Motion {
                 };
                 return clip(view, x, width, id, "wipe");
             }
-            Kind::None | Kind::Fade => String::new(),
+            Kind::None | Kind::Fade => unreachable!("non-spatial motion"),
         };
-        format!(r#"<g opacity="{opacity}" transform="{transform}">"#)
+        format!(r#"<g transform="{transform}">"#)
+    }
+
+    fn target_opacity(self, delay: f64, max_delay: f64) -> Option<f64> {
+        if delay == 0.0 && matches!(self.kind, Kind::WipeLeft | Kind::WipeRight) {
+            None
+        } else {
+            Some(self.progress(delay, max_delay))
+        }
     }
 }
 
@@ -105,17 +112,19 @@ fn delay(node: Node<'_, '_>) -> f64 {
         .map_or(0.0, f64::from)
 }
 
-// Walk renderable subtrees in document order. Text is a single target, since
-// inserting a group around its spans would break SVG text layout.
-fn motion_nodes<'a, 'input>(root: Node<'a, 'input>) -> impl Iterator<Item = Node<'a, 'input>> {
-    let skipped = |node: &Node<'_, '_>| {
-        matches!(
+fn renderable(node: &Node<'_, '_>) -> bool {
+    node.is_element()
+        && !matches!(
             node.tag_name().name(),
             "defs" | "style" | "clipPath" | "mask" | "metadata" | "title" | "desc"
         )
-    };
+}
+
+// Walk renderable subtrees in document order. Text is a single target, since
+// inserting a group around its spans would break SVG text layout.
+fn motion_nodes<'a, 'input>(root: Node<'a, 'input>) -> impl Iterator<Item = Node<'a, 'input>> {
     std::iter::successors(Some(root), move |node| {
-        if !skipped(node)
+        if renderable(node)
             && node.tag_name().name() != "text"
             && let Some(child) = node.first_element_child()
         {
@@ -126,7 +135,7 @@ fn motion_nodes<'a, 'input>(root: Node<'a, 'input>) -> impl Iterator<Item = Node
             .find_map(|n| n.next_sibling_element())
     })
     .skip(1)
-    .filter(move |node| !skipped(node))
+    .filter(renderable)
 }
 
 #[derive(Debug)]
@@ -221,7 +230,35 @@ impl Layout {
         let root = doc.root_element();
         let mut out = String::with_capacity(svg.len() + 512);
         let mut cursor = 0;
-        for node in motion_nodes(root) {
+        let base_progress = motion.map_or(1.0, |m| m.progress(0.0, 0.0));
+        let spatial = motion.filter(|m| !matches!(m.kind, Kind::None | Kind::Fade));
+        for child in root.children().filter(renderable) {
+            let range = child.range();
+            out.push_str(&svg[cursor..range.start]);
+            // Apply geometry in viewBox coordinates, outside any template transforms.
+            if let Some(m) = spatial {
+                out.push_str(&m.spatial_group(self.view, base_progress, range.start));
+            }
+            self.render_targets(&mut out, svg, child, motion, scroll);
+            if spatial.is_some() {
+                out.push_str("</g>");
+            }
+            cursor = range.end;
+        }
+        out.push_str(&svg[cursor..]);
+        Ok(out)
+    }
+
+    fn render_targets(
+        &self,
+        out: &mut String,
+        svg: &str,
+        root: Node<'_, '_>,
+        motion: Option<Motion>,
+        scroll: f64,
+    ) {
+        let mut cursor = root.range().start;
+        for node in std::iter::once(root).chain(motion_nodes(root)) {
             let range = node.range();
             if range.start < cursor {
                 continue;
@@ -238,12 +275,13 @@ impl Layout {
             }
             out.push_str(&svg[cursor..range.start]);
             let raw = &svg[range.clone()];
-            if let Some(m) = motion {
-                out.push_str(&m.group(
-                    self.view,
-                    m.progress(delay(node), self.max_delay),
-                    range.start,
-                ));
+            let opacity = motion.and_then(|m| m.target_opacity(delay(node), self.max_delay));
+            if let Some(opacity) = opacity {
+                if opacity <= 0.0 {
+                    out.push_str(r#"<g display="none">"#);
+                } else {
+                    write!(out, r#"<g opacity="{}">"#, opacity.min(1.0)).unwrap();
+                }
             }
             if let Some(m) = ticker {
                 // The bound text may already have id="om-ticker-{start}".
@@ -256,12 +294,11 @@ impl Layout {
             } else {
                 out.push_str(raw);
             }
-            if motion.is_some() {
+            if opacity.is_some() {
                 out.push_str("</g>");
             }
             cursor = range.end;
         }
-        out.push_str(&svg[cursor..]);
-        Ok(out)
+        out.push_str(&svg[cursor..root.range().end]);
     }
 }

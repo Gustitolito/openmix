@@ -254,19 +254,12 @@ fn safe_margins(ui: &Ui, rect: Rect) {
             5.0,
             4.0,
         ));
-        let pos = r.left_top() + vec2(4.0, 1.0);
-        painter.rect_filled(
-            Rect::from_min_size(pos, vec2(62.0, 12.0)),
-            2.0,
-            Color32::from_black_alpha(155),
-        );
-        painter.text(
-            pos + vec2(2.0, 0.0),
-            Align2::LEFT_TOP,
-            label,
-            FontId::monospace(9.0),
-            color,
-        );
+        let pos = r.center_top() + vec2(0.0, 2.0);
+        let galley = painter.layout_no_wrap(label.to_owned(), FontId::proportional(9.0), color);
+        let text_rect = Align2::CENTER_TOP.anchor_size(pos, galley.size());
+        let pill = text_rect.expand2(vec2(3.0, 1.0));
+        painter.rect_filled(pill, pill.height() / 2.0, Color32::from_black_alpha(200));
+        painter.galley(text_rect.min, galley, color);
     }
 }
 
