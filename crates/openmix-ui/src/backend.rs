@@ -1,8 +1,8 @@
 use openmix_audio::{AudioCommand, AudioTarget};
 use openmix_compositor::SharedTextureHandle;
 use openmix_core::{
-    AudioBusId, AudioMeterFrame, CoreCommand, InputCategory, InputId, MixId, StudioEvent,
-    StudioSnapshot,
+    AudioBusId, AudioMeterFrame, CoreCommand, InputCategory, InputId, MixId, ReplayEventId,
+    StudioEvent, StudioSnapshot,
 };
 use openmix_video::VideoCommand;
 
@@ -29,8 +29,20 @@ pub struct TelemetrySnapshot {
 /// App-level notifications delivered to `openmix-ui` outside `openmix-core::StudioEvent`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiNotice {
-    RecoveryAvailable { timestamp: String },
-    PresetSaved { path: std::path::PathBuf },
+    RecoveryAvailable {
+        timestamp: String,
+    },
+    PresetSaved {
+        path: std::path::PathBuf,
+    },
+    ReplayExportFinished {
+        event_id: ReplayEventId,
+        path: std::path::PathBuf,
+    },
+    ReplayExportFailed {
+        event_id: ReplayEventId,
+        reason: String,
+    },
     DispatchFailed(UiDispatchError),
     FileIoError(String),
 }

@@ -90,6 +90,25 @@ pub fn render_snapshot(
     }
     xml.end("transitions");
     render_outputs(&mut xml, snapshot);
+    let replay = &snapshot.replay;
+    xml.start(
+        "replay",
+        &[
+            ("recording", if replay.recording { "true" } else { "false" }),
+            ("channel", replay.selected_channel.label()),
+            ("bank", &(replay.selected_bank + 1).to_string()),
+            ("events", &replay.events.len().to_string()),
+            (
+                "bufferMs",
+                &replay
+                    .runtime
+                    .buffer_end_ms
+                    .saturating_sub(replay.runtime.buffer_start_ms)
+                    .to_string(),
+            ),
+        ],
+        true,
+    );
     for mix in MixId::ALL.into_iter().skip(1) {
         render_mix(&mut xml, snapshot, mix);
     }

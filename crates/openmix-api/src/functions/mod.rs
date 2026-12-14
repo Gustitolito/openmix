@@ -3,6 +3,7 @@ mod audio;
 mod catalog;
 mod input;
 mod output;
+mod replay;
 mod switcher;
 mod visual;
 
@@ -140,7 +141,15 @@ impl ApiDispatcher {
             events: Vec::new(),
             audio_deltas: Vec::new(),
         };
-        for mix in mixes {
+        // Replay uses the selected channel, independently of the switcher mix list.
+        for mix in mixes
+            .into_iter()
+            .take(if entry.category == Category::Replay {
+                1
+            } else {
+                usize::MAX
+            })
+        {
             let snapshot = self.sink.snapshot();
             let value = substitute_dynamic_value(
                 &params.value,
@@ -164,6 +173,7 @@ impl ApiDispatcher {
                 }
                 Category::Audio => audio::commands(&context)?,
                 Category::Playback => input::commands(&context)?,
+                Category::Replay => vec![replay::command(&context)?],
                 Category::Visual => visual::commands(&context)?,
                 Category::Title => visual::title(&context)?,
                 Category::DataSource => vec![visual::data_source(&context)?],

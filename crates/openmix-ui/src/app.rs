@@ -397,6 +397,14 @@ impl StudioApp {
                 },
             ),
             UiNotice::FileIoError(error) => (ToastSeverity::Error, error),
+            UiNotice::ReplayExportFinished { path, .. } => (
+                ToastSeverity::Info,
+                format!("Replay clip exported to {}", path.display()),
+            ),
+            UiNotice::ReplayExportFailed { reason, .. } => (
+                ToastSeverity::Error,
+                format!("Replay clip export failed: {reason}"),
+            ),
         };
         if let Some(last) = self.state.toasts.last_mut()
             && last.text == text

@@ -41,7 +41,7 @@ button[aria-pressed="true"] { border-color: var(--amber); background: #473618; c
 .status[data-state="retry"] { background: #503711; color: #ffd47c; }
 .outputs { flex-basis: 100%; }
 .outputs button { flex: 1; font-weight: 700; font-size: .83rem; }
-.outputs button[aria-pressed="true"], #ftb[aria-pressed="true"] {
+.outputs button[aria-pressed="true"], #ftb[aria-pressed="true"], #replay-record[aria-pressed="true"] {
   border-color: var(--red); background: #572223; color: #fff0ee;
 }
 #ftb[aria-pressed="true"] { animation: pulse 1.5s ease-in-out infinite alternate; }
@@ -107,21 +107,20 @@ h2 { font-size: 1rem; }
 .notice { padding: .55rem .75rem; border: 1px solid var(--red); border-radius: .5rem; overflow-wrap: anywhere; }
 .tabs { display: flex; gap: .5rem; }
 .tabs button { flex: 1; }
+main:not([data-view="switcher"]) #switcher, main:not([data-view="audio"]) #audio,
+main:not([data-view="titles"]) #titles, main:not([data-view="replay"]) #replay { display: none; }
 dialog { width: min(26rem, calc(100% - 2rem)); padding: 1.25rem; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: .75rem; }
 dialog::backdrop { background: #0009; }
 dialog form, dialog label { display: grid; gap: .5rem; }
 dialog form { gap: .85rem; }
 dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: .4rem; }
 @media (max-width: 699px) {
-  main:not([data-view="switcher"]) #switcher, main:not([data-view="audio"]) #audio,
-  main:not([data-view="titles"]) #titles { display: none; }
   .tabs button { padding-inline: .25rem; font-size: .9rem; }
 }
 @media (min-width: 700px) {
-  main { grid-template-columns: minmax(0, 1.45fr) minmax(17rem, 1fr); }
-  .tabs { display: none; }
-  #notice, #titles { grid-column: 1 / -1; }
   #titles { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(17rem, 1fr); gap: 1rem; }
+  #strips { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem; }
+  .strip + .strip { margin-top: 0; }
 }
 @media (min-width: 1050px) {
   .deck { grid-template-columns: repeat(6, minmax(0, 1fr)); }
@@ -139,6 +138,13 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
 #titles .editor[data-dirty="true"] input { border-color: var(--amber); }
 #titles .stepper { font-variant-numeric: tabular-nums; font-size: .86rem; }
 #titles .status[data-state="error"] { background: #792521; }
+#replay > .row { margin-bottom: .65rem; }
+#replay .row button { flex: 0 1 auto; }
+#replay-buffer { font-variant-numeric: tabular-nums; }
+#replay-events { max-height: 22rem; overflow-y: auto; }
+.replay-event { padding: .55rem 0; border-top: 1px solid var(--line); }
+.replay-event strong { flex: 1; min-width: 5rem; overflow-wrap: anywhere; }
+.replay-event small { color: var(--muted); }
 </style>
 </head>
 <body>
@@ -160,6 +166,7 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
     <button type="button" data-view="switcher" data-text="switcher" aria-controls="switcher" aria-pressed="true">Switcher</button>
     <button type="button" data-view="audio" data-text="audio" aria-controls="audio" aria-pressed="false">Audio mixer</button>
     <button type="button" data-view="titles" data-text="titles" aria-controls="titles" aria-pressed="false">Titles</button>
+    <button type="button" data-view="replay" data-text="replay" aria-controls="replay" aria-pressed="false">Replay</button>
   </nav>
   <section class="panel" id="switcher" aria-labelledby="switcher-title">
     <div class="section-head">
@@ -194,6 +201,37 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
       <p class="empty" id="no-sources" data-text="noSources">No enabled sources</p>
     </div>
   </section>
+  <section class="panel" id="replay" aria-labelledby="replay-title">
+    <div class="section-head">
+      <h2 id="replay-title" data-text="replay">Replay</h2>
+      <div class="row">
+        <output class="status" id="replay-buffer" aria-live="off">0.0 s</output>
+        <button type="button" id="replay-record" data-text="replayRecord" aria-pressed="false">REC Buffer</button>
+      </div>
+    </div>
+    <div class="row" role="group" aria-labelledby="replay-marks-label">
+      <span id="replay-marks-label" data-text="replayMarks">Quick marks</span>
+      <button type="button" id="replay-mark-5">-5s</button>
+      <button type="button" id="replay-mark-10">-10s</button>
+      <button type="button" id="replay-mark-20">-20s</button>
+      <button type="button" id="replay-mark-in" data-text="markIn">Mark In</button>
+      <button type="button" id="replay-mark-out" data-text="markOut">Mark Out</button>
+      <button type="button" id="replay-mark-cancel" data-text="cancel">Cancel</button>
+    </div>
+    <div class="row" id="replay-cameras" role="group"></div>
+    <div class="row" id="replay-speeds" role="group"></div>
+    <div class="row" role="group" aria-labelledby="replay-transport-label">
+      <span id="replay-transport-label" data-text="replayTransport">Transport</span>
+      <button type="button" id="replay-play" data-text="playPause" aria-pressed="false">Play/Pause</button>
+      <button type="button" id="replay-live" data-text="replayLive" aria-pressed="false">Live</button>
+      <button type="button" id="replay-last" data-text="lastAir">Last → AIR</button>
+      <button type="button" id="replay-bank-air" data-text="bankAir">Bank → AIR</button>
+      <button type="button" id="replay-return" data-text="returnLive">Return Live</button>
+    </div>
+    <div class="row" id="replay-banks" role="group"></div>
+    <div id="replay-events"></div>
+    <p class="empty" id="replay-empty" data-text="noReplayEvents">No events in this bank</p>
+  </section>
 </main>
 <dialog id="login" aria-labelledby="login-title">
   <form id="credentials" method="dialog">
@@ -225,6 +263,11 @@ const labels = {
     record: 'Recording', stream: 'Streaming', iso: 'ISO recording', external: 'External output',
     fullscreen: 'Fullscreen', black: 'Fade to black', mute: 'Mute', solo: 'Solo',
     afv: 'Audio follows video', level: 'Fader level', left: 'Left peak', right: 'Right peak',
+    replay: 'Replay', replayRecord: 'REC Buffer', replayBuffer: 'Buffered video', replayMarks: 'Quick marks',
+    markIn: 'Mark In', markOut: 'Mark Out', replayTransport: 'Transport',
+    replayCameras: 'Camera angle', replaySpeeds: 'Speed', replayBanks: 'Event banks',
+    playPause: 'Play/Pause', replayLive: 'Live', lastAir: 'Last → AIR', bankAir: 'Bank → AIR',
+    returnLive: 'Return Live', replayPlay: 'Play', replayAir: 'AIR', noReplayEvents: 'No events in this bank',
   },
   pt: {
     titles: 'Títulos', sources: 'Fontes de dados', intro: 'Entrada', outro: 'Saída', apply: 'Aplicar',
@@ -238,6 +281,11 @@ const labels = {
     air: 'NO AR', prv: 'PRV', ovr: 'SOB', off: 'OFF', overlay: 'Sobreposição', progress: 'Progresso da transição',
     record: 'Gravação', stream: 'Transmissão', iso: 'Gravação ISO', external: 'Saída externa',
     fullscreen: 'Tela cheia', black: 'Esmaecer para preto', mute: 'Silenciar', solo: 'Solo',
+    replay: 'Replay', replayRecord: 'Gravar buffer', replayBuffer: 'Vídeo no buffer', replayMarks: 'Marcas rápidas',
+    markIn: 'Marcar início', markOut: 'Marcar fim', replayTransport: 'Reprodução',
+    replayCameras: 'Ângulo da câmera', replaySpeeds: 'Velocidade', replayBanks: 'Bancos de eventos',
+    playPause: 'Reproduzir/Pausar', replayLive: 'Ao vivo', lastAir: 'Último → NO AR', bankAir: 'Banco → NO AR',
+    returnLive: 'Voltar ao vivo', replayPlay: 'Reproduzir', replayAir: 'NO AR', noReplayEvents: 'Nenhum evento neste banco',
     afv: 'Áudio segue vídeo', level: 'Nível do fader', left: 'Pico esquerdo', right: 'Pico direito',
   },
 };
@@ -272,6 +320,7 @@ let direct = false;
 let baseline = -1;
 let revision = -1;
 let tallyRevision = -1;
+let replayRevision = -1;
 let tally = '';
 let socket;
 let epoch = 0;
@@ -556,6 +605,84 @@ function reconcile(parent, views, ids, create, update, element) {
     cursor = child.nextElementSibling;
   }
 }
+
+const replayViews = new Map();
+function replayPresets(id, values, text, action) {
+  return values.map((value) => {
+    const control = button(text(value), () => run(action, { Value: value }));
+    $(id).append(control);
+    return [control, value];
+  });
+}
+const replayCameras = replayPresets('replay-cameras', [1, 2, 3, 4], (n) => 'Cam ' + n, 'ReplaySelectCamera');
+const replaySpeeds = replayPresets('replay-speeds', [.25, .5, .75, 1], (n) => n.toFixed(2) + 'x', 'ReplaySetSpeed');
+const replayBanks = replayPresets('replay-banks', [1, 2, 3, 4, 5, 6, 7, 8], (n) => 'B' + n, 'ReplaySelectBank');
+const replayActions = [
+  ['record', 'ReplayToggleRecording'], ['mark-in', 'ReplayMarkIn'],
+  ['mark-out', 'ReplayMarkOut'], ['mark-cancel', 'ReplayMarkCancel'],
+  ['play', 'ReplayPlayPause'], ['live', 'ReplayLive'], ['last', 'ReplayPlayLastEventToOutput'],
+  ['bank-air', 'ReplayPlayAllEventsToOutput'], ['return', 'ReplayReturnToLive'],
+  ...[5, 10, 20].map((n) => ['mark-' + n, 'ReplayMarkInOut', n]),
+];
+for (const [id, action, seconds] of replayActions) {
+  $('replay-' + id).onclick = () => run(action, seconds === undefined ? {} : { Value: seconds });
+}
+function makeReplayEvent(eventId) {
+  const root = node('div', 'row replay-event');
+  const name = node('strong');
+  const duration = node('small');
+  const playEvent = (toAir) => send({ type: 'command', command: { ReplayPlayEvent: {
+    channel: studio.replay.selected_channel, event_id: eventId, to_air: toAir,
+  } } });
+  const play = button('', () => playEvent(false));
+  const air = button('', () => playEvent(true));
+  root.append(name, duration, play, air);
+  return { root, name, duration, play, air };
+}
+function replaySeconds(ms) {
+  return (Math.max(0, ms) / 1000).toLocaleString(lang === 'pt' ? 'pt-BR' : 'en', {
+    minimumFractionDigits: 1, maximumFractionDigits: 1,
+  }) + ' s';
+}
+function renderReplay() {
+  const replay = studio?.replay;
+  const channel = replay?.channels[replay.selected_channel === 'b' ? 1 : 0];
+  const active = Boolean(replay) && online();
+  const events = new Map((replay?.events ?? []).filter((event) => event.bank === replay.selected_bank)
+    .map((event) => [event.id, event]));
+  const buffer = $('replay-buffer');
+  const duration = replay ? replay.runtime.buffer_end_ms - replay.runtime.buffer_start_ms : 0;
+  buffer.textContent = replaySeconds(duration);
+  label(buffer, t('replayBuffer') + ' ' + buffer.textContent);
+  for (const [id] of replayActions) $('replay-' + id).disabled = !active;
+  $('replay-mark-out').disabled ||= replay?.pending_mark_in_ms == null;
+  $('replay-mark-cancel').disabled ||= replay?.pending_mark_in_ms == null;
+  $('replay-last').disabled ||= !replay?.events.length;
+  $('replay-bank-air').disabled ||= !events.size;
+  pressed($('replay-record'), Boolean(replay?.recording));
+  pressed($('replay-play'), Boolean(channel?.playing));
+  pressed($('replay-live'), Boolean(channel?.live_follow));
+  for (const [presets, selection] of [
+    [replayCameras, (channel?.active_camera ?? -1) + 1], [replaySpeeds, channel?.speed],
+    [replayBanks, (replay?.selected_bank ?? -1) + 1],
+  ]) {
+    for (const [control, value] of presets) {
+      control.disabled = !active;
+      pressed(control, value === selection);
+    }
+  }
+  reconcile($('replay-events'), replayViews, [...events.keys()], makeReplayEvent, (view, id) => {
+    const event = events.get(id);
+    view.name.textContent = event.name;
+    view.duration.textContent = replaySeconds(event.mark_out_ms - event.mark_in_ms);
+    view.play.textContent = t('replayPlay');
+    view.air.textContent = t('replayAir');
+    view.play.disabled = view.air.disabled = !active;
+    pressed(view.play, channel?.active_event_id === id && channel?.playing);
+  }, (view) => view.root);
+  $('replay-empty').hidden = !replay || events.size > 0;
+}
+
 const titleViews = new Map();
 const sourceViews = new Map();
 let templates;
@@ -724,6 +851,7 @@ function renderSnapshot() {
     }, (strip) => strip.root);
   renderTitles();
   renderSources();
+  renderReplay();
   if (studio && ((!sources.length && studio.data_sources?.length) || (titleViews.size && !templates))) loadSources();
   $('empty').hidden = !studio || ordered.length > 0;
   renderOutputs();
@@ -754,6 +882,8 @@ function snapshotTally(snapshot) {
   return snapshot.inputs.map(({ id }) => program.has(id) ? '1' : preview.has(id) ? '2' : '0').join('');
 }
 function applySnapshot(snapshot, readings) {
+  if (studio && snapshot.revision < replayRevision) snapshot.replay = studio.replay;
+  else replayRevision = snapshot.revision;
   studio = snapshot;
   meters = readings;
   baseline = revision = tallyRevision = snapshot.revision;
@@ -898,6 +1028,11 @@ function receive(frame) {
     case 'event':
       if (studio && frame.revision > baseline && frame.revision >= revision) {
         revision = frame.revision;
+        if (frame.replay && frame.replay_revision >= replayRevision) {
+          replayRevision = frame.replay_revision;
+          studio.replay = frame.replay;
+          renderReplay();
+        }
         applyEvent(frame.event, frame.revision);
       }
       break;
@@ -966,6 +1101,7 @@ function retry(current) {
   renderSwitcher();
   renderTitles();
   renderSources();
+  renderReplay();
   for (const strip of strips.values()) {
     strip.dragging = null;
     strip.committing = null;
@@ -1052,6 +1188,9 @@ function localize() {
   for (const { control, description } of transports) label(control, t(description));
   label(ftb, t('black'));
   label($('transition-progress'), t('progress'));
+  for (const [id, key] of [['cameras', 'replayCameras'], ['speeds', 'replaySpeeds'], ['banks', 'replayBanks']]) {
+    $('replay-' + id).setAttribute('aria-label', t(key));
+  }
   $('secret-label').textContent = t(scheme === 'basic' ? 'password' : 'token');
   $('login-error').textContent = loginProblem ? t(loginProblem) : '';
   $('login-error').hidden = !loginProblem;
@@ -1059,6 +1198,7 @@ function localize() {
   renderSwitcher();
   renderTitles();
   renderSources();
+  renderReplay();
   for (const strip of strips.values()) localizeStrip(strip);
   for (const card of inputCards.values()) localizeMeter(card.peaks);
 }

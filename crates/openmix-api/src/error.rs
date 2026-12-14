@@ -24,6 +24,8 @@ pub enum ApiDispatchError {
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ApiError {
+    #[error("{0}")]
+    BadRequest(String),
     #[error("missing required parameter 'Function'")]
     MissingFunction,
     #[error("unknown function: {0}")]
@@ -80,6 +82,7 @@ impl ApiError {
 
     const fn classification(&self) -> (StatusCode, &'static str) {
         match self {
+            Self::BadRequest(_) => (StatusCode::BAD_REQUEST, "BadRequest"),
             Self::MissingFunction | Self::InvalidParameter { .. } => {
                 (StatusCode::BAD_REQUEST, "InvalidParameter")
             }

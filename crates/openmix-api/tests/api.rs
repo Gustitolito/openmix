@@ -47,6 +47,9 @@ use tokio_tungstenite::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+#[path = "support/replay.rs"]
+mod replay;
+
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const DEADLINE: Duration = Duration::from_secs(2);
 
@@ -422,6 +425,13 @@ async fn controller_aliases_serve_the_same_secret_free_shell_with_strict_csp() {
             "TitlePlayOutro",
             "DataSourceRefresh",
             "SetText",
+            "data-view=\"replay\"",
+            "id=\"replay-events\"",
+            "REC Buffer",
+            "Gravar buffer",
+            "Marcar início",
+            "ReplayPlayLastEventToOutput",
+            "ReplayPlayAllEventsToOutput",
         ] {
             assert!(response.body.contains(marker), "{marker}");
         }

@@ -5,7 +5,10 @@ use std::{
     time::Duration,
 };
 
-use openmix_api::{ApiDispatchError, BoxFuture, CallControlAction, CommandSink, DispatchResult};
+use openmix_api::{
+    ApiDispatchError, ApiError, BoxFuture, CallControlAction, CommandSink, DispatchResult,
+    ReplayControlAction,
+};
 use openmix_audio::AudioCommand;
 use openmix_core::{
     AudioMeterFrame, CommandOutcome, CoreCommand, InputId, InputSourceConfig, MixId, StudioEngine,
@@ -104,6 +107,22 @@ impl CommandSink for Gateway {
             CallControlAction::SendCue { id, text } => VideoCommand::SendCallCue { id, text },
         };
         self.send(Request::Video(Box::new(command)))
+    }
+
+    fn dispatch_replay_action(&self, action: ReplayControlAction) -> Result<(), ApiError> {
+        let ReplayControlAction::ExportClip {
+            event_id,
+            camera,
+            speed,
+            output_path,
+        } = action;
+        self.send(Request::Video(Box::new(VideoCommand::ExportReplayClip {
+            event_id,
+            camera,
+            speed,
+            output_path,
+        })))?;
+        Ok(())
     }
 
     fn snapshot(&self) -> Arc<StudioSnapshot> {
@@ -211,26 +230,35 @@ impl Actor {
             .send_replace(Some((media_us, self.video.telemetry())));
         self.ui.stats.store(self.video.telemetry());
         for event in self.video.poll_events() {
-            if let VideoEvent::DevicesEnumerated {
-                capture_devices, ..
-            } = event
-            {
-                let devices = capture_devices
-                    .into_iter()
-                    .map(|device| CaptureDeviceOption {
-                        id: device.device_id,
-                        label: device.display_name,
-                        audio: false,
-                        formats: device.formats,
-                    })
-                    .collect();
-                self.ui.devices.store(Arc::new(devices));
-            } else if let VideoEvent::ScreenSourcesEnumerated { displays, windows } = event {
-                self.ui
-                    .screens
-                    .store(Arc::new(openmix_ui::ScreenSources { displays, windows }));
-            } else {
-                tracing::debug!(?event, "Video engine event");
+            match event {
+                VideoEvent::DevicesEnumerated {
+                    capture_devices, ..
+                } => {
+                    let devices = capture_devices
+                        .into_iter()
+                        .map(|device| CaptureDeviceOption {
+                            id: device.device_id,
+                            label: device.display_name,
+                            audio: false,
+                            formats: device.formats,
+                        })
+                        .collect();
+                    self.ui.devices.store(Arc::new(devices));
+                }
+                VideoEvent::ScreenSourcesEnumerated { displays, windows } => {
+                    self.ui
+                        .screens
+                        .store(Arc::new(openmix_ui::ScreenSources { displays, windows }));
+                }
+                VideoEvent::ReplayExportFinished { event_id, path } => {
+                    self.ui
+                        .notice(UiNotice::ReplayExportFinished { event_id, path });
+                }
+                VideoEvent::ReplayExportFailed { event_id, reason } => {
+                    self.ui
+                        .notice(UiNotice::ReplayExportFailed { event_id, reason });
+                }
+                _ => tracing::debug!(?event, "Video engine event"),
             }
         }
     }

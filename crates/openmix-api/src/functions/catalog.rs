@@ -7,6 +7,7 @@ pub enum Category {
     Overlay,
     Audio,
     Playback,
+    Replay,
     Visual,
     Title,
     DataSource,
@@ -67,6 +68,8 @@ static CATALOG: std::sync::LazyLock<Vec<FunctionDefinition>> = std::sync::LazyLo
         Playback [Input] Play Pause PlayPause Restart LoopOn LoopOff MarkIn MarkOut MarkReset MarkResetIn MarkResetOut AutoPlayOn AutoPlayOff AutoPauseOn AutoPauseOff AutoRestartOn AutoRestartOff RemoveInput NextItem PreviousItem CreateVirtualInput ResetInput;
         Playback [Input,Value] SetPosition SetRate MoveInput SetInputName SelectIndex;
         Playback [Value] AddInput;
+        Replay [] ReplayStartRecording ReplayStopRecording ReplayToggleRecording ReplayMarkIn ReplayMarkOut ReplayMarkCancel ReplayPlay ReplayPause ReplayPlayPause ReplayStop ReplayPlayLastEvent ReplayPlayLastEventToOutput ReplayPlayAllEvents ReplayPlayAllEventsToOutput ReplayLive ReplayTransitionToAir ReplayReturnToLive;
+        Replay [Value] ReplayMarkInOut ReplayPlayEventByIndex ReplayPlayEventByIndexToOutput ReplaySetSpeed ReplayChangeSpeed ReplaySelectCamera ReplayJumpFrames ReplayJumpSeconds ReplaySelectBank ReplaySelectChannel;
         Visual [Input,Value] SetLayer SetMultiViewOverlay MoveLayer MoveMultiViewOverlay LayerOnOff MultiViewOverlay LayerOn MultiViewOverlayOn LayerOff MultiViewOverlayOff SetZoom SetPanX SetPanY SetCCLiftRGB SetCCLiftR SetCCLiftG SetCCLiftB SetCCGammaRGB SetCCGammaR SetCCGammaG SetCCGammaB SetCCGainRGB SetCCGainR SetCCGainG SetCCGainB SetCCSaturation SetCCHue;
         Visual [Input,Value,SelectedIndex] SetAlpha;
         Visual [Input] ColourCorrectionReset;

@@ -417,6 +417,12 @@ Register in `crates/openmix-api/src/functions/catalog.rs` and dispatch in `crate
 - `POST /api/v1/replay/channel/{channel}/transport` — unified transport endpoint (`action`: `play` | `pause` | `toggle` | `stop` | `seek` | `jump_relative` | `step_frames` | `live` | `speed` | `camera` | `loop` | `play_event` | `play_last` | `play_bank` | `to_air` | `return_to_live`).
 - `POST /api/v1/replay/events/{id}/export` — triggers clip export (validating `output_path` against path-traversal / sandboxed export directory when configured).
 
+REST requests number banks from 1 to 8 and cameras from 1 to 4. Channel paths accept `A` or `B` case-insensitively. Replay state and event responses serialize the core types with zero-based indices.
+
+Transport requests use `position_ms` for `seek`, `delta_ms` for `jump_relative`, `delta_frames` for `step_frames`, and `enabled` for `loop`. `stop` accepts `return_to_live`. `play_event` takes `event_id`, and `play_bank` takes `bank`. The three event and bank playback actions accept `to_air`; single-event playback also accepts `camera` and `speed`.
+
+Export accepts `output_path` with an MP4, MKV, or MOV extension and returns HTTP 202 when queued. Optional `camera` and `speed` default to the event values. Relative paths resolve under the configured Replay storage directory, or under the server's working directory when no directory is configured.
+
 ### 3.4 XML Snapshot & Web Controller (`src/xml/snapshot.rs`, `src/http/controller.html`)
 - Add compact `<replay recording="true|false" channel="A" bank="1" events="3" bufferMs="45000" />` element to legacy XML snapshot.
 - Add bilingual (`PT-BR` / `EN`) **Replay** tab (`data-view="replay"`) in `controller.html` (maintaining strict dynamic SHA-256 CSP, zero external dependencies):

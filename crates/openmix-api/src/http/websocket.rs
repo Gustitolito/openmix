@@ -207,8 +207,16 @@ async fn push_event(
     event: &StudioEvent,
 ) -> bool {
     let revision = event.revision;
-    if streams.events && !send(outbound, json!({"type":"event","revision":revision,"timestamp_us":event.timestamp_us,"event":event.kind}), state).await {
-        return false;
+    if streams.events {
+        let mut frame = json!({"type":"event","revision":revision,"timestamp_us":event.timestamp_us,"event":event.kind});
+        if matches!(event.kind, StudioEventKind::ReplayStateChanged) {
+            let snapshot = state.dispatcher().sink().snapshot();
+            frame["replay"] = json!(snapshot.replay);
+            frame["replay_revision"] = json!(snapshot.revision);
+        }
+        if !send(outbound, frame, state).await {
+            return false;
+        }
     }
     if !streams.tally {
         return true;

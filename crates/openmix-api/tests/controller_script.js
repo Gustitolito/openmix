@@ -202,6 +202,69 @@ async function test() {
   $('language').onclick();
   assert.equal(stepper.children[1].textContent, 'Linha 2/3');
   assert.equal(heading.children[1].textContent, 'Entrada');
+
+  const replay = snapshot.replay;
+  replay.recording = true;
+  replay.selected_bank = 2;
+  replay.selected_channel = 'b';
+  replay.pending_mark_in_ms = 5000;
+  replay.runtime.buffer_start_ms = 1000;
+  replay.runtime.buffer_end_ms = 6000;
+  Object.assign(replay.channels[1], { active_camera: 1, speed: .5, playing: true });
+  replay.events = [
+    { id: 'other-bank', bank: 0, name: 'Other', mark_in_ms: 2000, mark_out_ms: 3000 },
+    { id: 'highlight', bank: 2, name: '<b>Highlight</b>', mark_in_ms: 2000, mark_out_ms: 5000 },
+  ];
+  client.receive(JSON.stringify({
+    type: 'event', event: 'ReplayStateChanged', revision: revision + 1,
+    replay_revision: revision + 1, replay,
+  }));
+  assert.equal($('replay-buffer').textContent, '5,0 s');
+  assert.equal($('replay-record').attributes.get('aria-pressed'), 'true');
+  assert.equal($('replay-mark-out').disabled, false);
+  assert.equal($('replay-play').attributes.get('aria-pressed'), 'true');
+  assert.equal($('replay-cameras').children[1].attributes.get('aria-pressed'), 'true');
+  assert.equal($('replay-speeds').children[1].attributes.get('aria-pressed'), 'true');
+  assert.equal($('replay-banks').children[2].attributes.get('aria-pressed'), 'true');
+  assert.equal($('replay-events').children.length, 1);
+  const [name, duration, play, air] = $('replay-events').firstElementChild.children;
+  assert.equal(name.textContent, '<b>Highlight</b>');
+  assert.equal(duration.textContent, '3,0 s');
+  assert.equal(play.textContent, 'Reproduzir');
+  assert.equal(air.textContent, 'NO AR');
+  for (const [control, action, value] of [
+    [$('replay-record'), 'ReplayToggleRecording'],
+    [$('replay-mark-5'), 'ReplayMarkInOut', 5],
+    [$('replay-mark-10'), 'ReplayMarkInOut', 10],
+    [$('replay-mark-20'), 'ReplayMarkInOut', 20],
+    [$('replay-mark-in'), 'ReplayMarkIn'],
+    [$('replay-mark-out'), 'ReplayMarkOut'],
+    [$('replay-mark-cancel'), 'ReplayMarkCancel'],
+    [$('replay-cameras').children[3], 'ReplaySelectCamera', 4],
+    [$('replay-speeds').children[2], 'ReplaySetSpeed', .75],
+    [$('replay-play'), 'ReplayPlayPause'],
+    [$('replay-live'), 'ReplayLive'],
+    [$('replay-last'), 'ReplayPlayLastEventToOutput'],
+    [$('replay-bank-air'), 'ReplayPlayAllEventsToOutput'],
+    [$('replay-return'), 'ReplayReturnToLive'],
+    [$('replay-banks').children[7], 'ReplaySelectBank', 8],
+  ]) {
+    control.onclick();
+    const command = sent.pop();
+    assert.equal(command.function, action);
+    assert.equal(command.params.Value, value);
+  }
+  for (const [control, toAir] of [[play, false], [air, true]]) {
+    control.onclick();
+    const command = sent.pop();
+    assert.equal(command.type, 'command');
+    assert.deepEqual(command.command.ReplayPlayEvent, {
+      channel: 'b', event_id: 'highlight', to_air: toAir,
+    });
+  }
+  $('language').onclick();
+  assert.equal(play.textContent, 'Play');
+  assert.equal(air.textContent, 'AIR');
 }
 
 test().catch((error) => {

@@ -930,7 +930,7 @@ impl Coordinator {
             }
             for command in commands.try_iter().take(128) {
                 match command {
-                    EngineMessage::Video(command) => self.command(*command),
+                    EngineMessage::Video(command) => self.command(*command, shared),
                     EngineMessage::Step(done) => {
                         if self.mode == ClockMode::ManualStep {
                             self.sync_outputs(&snapshot);
@@ -967,10 +967,12 @@ impl Coordinator {
         self.shutdown();
     }
 
-    fn command(&mut self, command: VideoCommand) {
+    fn command(&mut self, command: VideoCommand, shared: &EngineShared) {
         match command {
             VideoCommand::ExportReplayClip { .. } => self.replay.export_clip(
                 command,
+                // A newly marked event can be exported before the next capture tick.
+                &shared.snapshot.load().replay,
                 self.context.backend.clone(),
                 self.context.production.frame_rate,
                 self.context.events.clone(),

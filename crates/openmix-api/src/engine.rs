@@ -1,9 +1,9 @@
 //! Bounded command bridge and single-writer studio task.
-use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc, time::Duration};
 
 use openmix_core::{
-    AudioMeterFrame, CommandOutcome, CoreCommand, InputId, StudioEngine, StudioEvent,
-    StudioSnapshot, StudioStore,
+    AudioMeterFrame, CommandOutcome, CoreCommand, InputId, ReplayEventId, StudioEngine,
+    StudioEvent, StudioSnapshot, StudioStore,
 };
 use tokio::{
     sync::{broadcast, mpsc, oneshot},
@@ -12,10 +12,20 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::ApiDispatchError;
+use crate::{ApiDispatchError, ApiError};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub type DispatchResult = Result<CommandOutcome, ApiDispatchError>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReplayControlAction {
+    ExportClip {
+        event_id: ReplayEventId,
+        camera: u8,
+        speed: f32,
+        output_path: PathBuf,
+    },
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum CallControlAction {
@@ -57,6 +67,11 @@ pub trait CommandSink: Send + Sync + std::fmt::Debug {
     fn dispatch(&self, cmd: CoreCommand) -> BoxFuture<'_, DispatchResult>;
     fn dispatch_call_action(&self, _action: CallControlAction) -> Result<(), ApiDispatchError> {
         Err(ApiDispatchError::CallControlUnsupported)
+    }
+    fn dispatch_replay_action(&self, _action: ReplayControlAction) -> Result<(), ApiError> {
+        Err(ApiError::BadRequest(
+            "replay clip export unavailable".into(),
+        ))
     }
     fn snapshot(&self) -> Arc<StudioSnapshot>;
     fn meters(&self) -> Arc<AudioMeterFrame>;

@@ -8,7 +8,10 @@ use crate::{
     recording::{EncodeTarget, EncoderOptions, EncoderWorker, GRACEFUL_DRAIN_TIMEOUT},
 };
 use crossbeam_channel::Sender;
-use openmix_core::{FrameRate, MAX_REPLAY_SPEED, MIN_REPLAY_SPEED, ReplayEvent, ReplaySlowMoMode};
+use openmix_core::{
+    FrameRate, MAX_REPLAY_SPEED, MIN_REPLAY_SPEED, ReplayAudioMode, ReplayEvent, ReplaySlowMoMode,
+    ReplayState,
+};
 use std::{
     fs, io,
     path::PathBuf,
@@ -21,11 +24,14 @@ struct Clip {
     speed: f32,
     path: PathBuf,
     fps: FrameRate,
+    slow_mo_mode: ReplaySlowMoMode,
+    audio_mode: ReplayAudioMode,
 }
 impl ReplayCoordinator {
     pub fn export_clip(
         &mut self,
         command: VideoCommand,
+        state: &ReplayState,
         backend: FfmpegCliBackend,
         fps: FrameRate,
         events: Sender<VideoEvent>,
@@ -49,15 +55,7 @@ impl ReplayCoordinator {
             fail("export already in progress");
             return;
         }
-        let Some(event) = self
-            .hub
-            .state
-            .load()
-            .events
-            .iter()
-            .find(|e| e.id == event_id)
-            .cloned()
-        else {
+        let Some(event) = state.events.iter().find(|e| e.id == event_id).cloned() else {
             fail("unknown replay event");
             return;
         };
@@ -74,6 +72,8 @@ impl ReplayCoordinator {
             speed,
             path: output_path,
             fps,
+            slow_mo_mode: state.config.slow_mo_mode,
+            audio_mode: state.config.audio_mode,
         };
         let hub = self.hub.clone();
         self.export = Some(thread::spawn(move || {
@@ -166,8 +166,7 @@ impl Clip {
         reason = "bounded positive clip times and sample offsets are rounded to whole ticks"
     )]
     fn render(&self, hub: &ReplayHub, encoder: &mut EncoderWorker) -> io::Result<()> {
-        let config = hub.state.load().config.clone();
-        let blend = self.speed < 0.99 && config.slow_mo_mode == ReplaySlowMoMode::Blend;
+        let blend = self.speed < 0.99 && self.slow_mo_mode == ReplaySlowMoMode::Blend;
         let mut sampler = Sampler::default();
         let mut n = 0u64;
         // FFmpeg can request PCM before draining the raw video pipe.
@@ -192,7 +191,7 @@ impl Clip {
                     self.cam,
                     time,
                     self.speed,
-                    config.audio_mode,
+                    self.audio_mode,
                     count as usize,
                 )?;
                 encoder

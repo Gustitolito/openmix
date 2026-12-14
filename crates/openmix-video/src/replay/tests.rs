@@ -258,7 +258,6 @@ fn export_mp4_and_probe() {
             )
             .unwrap();
     }
-    coordinator.hub.state.store(Arc::new(state));
     let (tx, rx) = crossbeam_channel::bounded(2);
     coordinator.export_clip(
         VideoCommand::ExportReplayClip {
@@ -267,6 +266,7 @@ fn export_mp4_and_probe() {
             speed: 0.5,
             output_path: path.clone(),
         },
+        &state,
         backend.clone(),
         FrameRate::new(30, 1),
         tx,

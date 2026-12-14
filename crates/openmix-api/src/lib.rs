@@ -24,8 +24,9 @@ pub mod functions;
 pub mod server;
 pub use engine::{
     BoxFuture, CallControlAction, CommandSink, DispatchResult, EngineActor, EngineCommandSink,
-    SnapshotCaptureSink, TestEngineActor,
+    ReplayControlAction, SnapshotCaptureSink, TestEngineActor,
 };
 pub use functions::ApiDispatcher;
 pub use server::{ApiServer, ApiServerHandle};
 mod outbound;
+mod replay_params;
