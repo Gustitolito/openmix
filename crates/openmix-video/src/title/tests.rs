@@ -310,6 +310,175 @@ fn motion_skips_descriptive_subtrees_and_treats_text_as_one_target() {
     assert_eq!(group.attribute("opacity"), Some("0.5"));
 }
 
+fn alpha_bounds(frame: &VideoFrame) -> (std::ops::Range<usize>, std::ops::Range<usize>) {
+    let planes = frame.cpu_planes().unwrap();
+    let stride = planes.plane_layout(0).unwrap().stride_bytes;
+    let (mut left, mut top) = (usize::MAX, usize::MAX);
+    let (mut right, mut bottom) = (0, 0);
+    for (y, row) in pixels(frame).chunks_exact(stride).enumerate() {
+        for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
+            if pixel[3] != 0 {
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x + 1);
+                bottom = bottom.max(y + 1);
+            }
+        }
+    }
+    assert!(left < right && top < bottom, "expected visible scoreboard");
+    (left..right, top..bottom)
+}
+
+#[test]
+fn scoreboard_spatial_motion_keeps_staggered_text_aligned() {
+    let mut source = open("builtin://scoreboard", 1280, 720);
+    let mut fields = InputDynamicFields::default();
+    fields.text.extend(
+        [
+            ("home_team", "BRA"),
+            ("away_team", "ARG"),
+            ("home_score", "3"),
+            ("away_score", "2"),
+        ]
+        .map(|(key, value)| (key.into(), value.into())),
+    );
+    source
+        .control(SourceControl::UpdateDynamicFields(fields))
+        .unwrap();
+    let mut config = source.config.clone();
+    config.typography.font_scale = 1.45;
+    config.animation.intro_kind = Kind::SlideUp;
+    config.animation.easing = TitleEasing::Linear;
+    config.animation.intro_ms = 2000;
+    source
+        .control(SourceControl::UpdateTitleConfig(config.clone()))
+        .unwrap();
+
+    let held = step(&mut source, 0);
+    let (hold_x, hold_y) = alpha_bounds(&held);
+    trigger(&mut source, Phase::Intro);
+    for shift in [540, 360, 180] {
+        let (x, y) = alpha_bounds(&step(&mut source, 500));
+        assert!(
+            x.start >= hold_x.start
+                && x.end <= hold_x.end
+                && y.start >= hold_y.start + shift
+                && y.end <= hold_y.end + shift,
+            "SlideUp shifted by {shift}px escaped the Hold bounds: {x:?}, {y:?}"
+        );
+    }
+    assert_eq!(pixels(&step(&mut source, 500)), pixels(&held));
+    assert_eq!(source.phase(), Phase::Hold);
+
+    let scene = &source.scene;
+    let mut animation = config.animation;
+    for kind in [
+        Kind::SlideUp,
+        Kind::SlideDown,
+        Kind::SlideLeft,
+        Kind::SlideRight,
+        Kind::ScalePop,
+    ] {
+        animation.intro_kind = kind;
+        let mut previous_text_opacity = 0.0;
+        for (elapsed_ms, distance) in [(500_u32, 0.75), (1000, 0.5), (1500, 0.25)] {
+            let transform = match kind {
+                Kind::SlideUp => format!("translate(0 {})", 720.0 * distance),
+                Kind::SlideDown => format!("translate(0 {})", -720.0 * distance),
+                Kind::SlideLeft => format!("translate({} 0)", 1280.0 * distance),
+                Kind::SlideRight => format!("translate({} 0)", -1280.0 * distance),
+                Kind::ScalePop => format!(
+                    "translate(640 360) scale({}) translate(-640 -360)",
+                    0.82 + 0.18 * (1.0 - distance)
+                ),
+                _ => unreachable!(),
+            };
+            let motion = Motion::new(&animation, Phase::Intro, u64::from(elapsed_ms) * 1000);
+            let svg = scene.layout.render(&scene.svg, motion, 0.0).unwrap();
+            let doc = template::parse(&svg).unwrap();
+            let mut text_opacity = None;
+            let mut box_opacity = None;
+            for node in doc.descendants().filter(|n| {
+                matches!(n.tag_name().name(), "rect" | "path")
+                    || n.attribute("data-openmix-text") == Some("home_team")
+            }) {
+                let mut transforms = node.ancestors().filter_map(|n| n.attribute("transform"));
+                assert_eq!(transforms.next(), Some(transform.as_str()), "{kind:?}");
+                assert_eq!(transforms.next(), None, "{kind:?}");
+                if node.attribute("data-openmix-text") == Some("home_team") {
+                    text_opacity = Some(effective_opacity(node));
+                } else {
+                    box_opacity = Some(effective_opacity(node));
+                }
+            }
+            let text_opacity = text_opacity.unwrap();
+            let expected = (f64::from(elapsed_ms) - 70.0) / 1885.0;
+            assert!((text_opacity - expected).abs() < f64::EPSILON);
+            assert!(text_opacity > previous_text_opacity && text_opacity < box_opacity.unwrap());
+            previous_text_opacity = text_opacity;
+        }
+    }
+}
+
+fn effective_opacity(node: roxmltree::Node<'_, '_>) -> f64 {
+    node.ancestors()
+        .filter_map(|n| n.attribute("opacity"))
+        .map(|value| value.parse::<f64>().unwrap())
+        .product()
+}
+
+#[test]
+fn wipes_share_a_reveal_edge_and_fade_staggers_in_both_directions() {
+    let svg = r#"<svg viewBox="0 0 100 60"><rect id="box"/><text id="label" data-openmix-delay-ms="100">Live</text></svg>"#;
+    let layout = Layout::new(svg).unwrap();
+    for kind in [Kind::WipeLeft, Kind::WipeRight, Kind::Fade] {
+        for outro in [false, true] {
+            let motion = Motion {
+                kind,
+                easing: TitleEasing::Linear,
+                elapsed_ms: 250.0,
+                duration_ms: 1000.0,
+                outro,
+            };
+            let rendered = layout.render(svg, Some(motion), 0.0).unwrap();
+            let doc = template::parse(&rendered).unwrap();
+            let by_id = |id| {
+                doc.descendants()
+                    .find(|n| n.attribute("id") == Some(id))
+                    .unwrap()
+            };
+            let (background, foreground) = (by_id("box"), by_id("label"));
+            let delayed = if outro { 650.0 } else { 150.0 } / 900.0;
+            assert!((effective_opacity(foreground) - delayed).abs() < f64::EPSILON);
+            if kind == Kind::Fade {
+                let expected = if outro { 750.0 } else { 250.0 } / 900.0;
+                assert!((effective_opacity(background) - expected).abs() < f64::EPSILON);
+            } else {
+                let (width, remainder) = if outro { ("75", "25") } else { ("25", "75") };
+                let x = if (kind == Kind::WipeLeft) ^ outro {
+                    remainder
+                } else {
+                    "0"
+                };
+                for node in [background, foreground] {
+                    let clip = node
+                        .ancestors()
+                        .find_map(|n| n.attribute("clip-path"))
+                        .unwrap();
+                    let id = clip
+                        .strip_prefix("url(#")
+                        .unwrap()
+                        .strip_suffix(')')
+                        .unwrap();
+                    let rect = by_id(id).first_element_child().unwrap();
+                    assert_eq!(rect.attribute("x"), Some(x));
+                    assert_eq!(rect.attribute("width"), Some(width));
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn invalid_dimensions_and_opacity_use_finite_defaults() {
     for size in ["NaN", "inf", "-2", "0"] {
@@ -372,7 +541,7 @@ fn hold_refreshes_only_for_supported_clock_and_date_patterns() {
 fn every_motion_and_easing_reaches_endpoints() {
     let mut source = open("builtin://full-slate", 128, 72);
     let held = step(&mut source, 0);
-    for (index, kind) in [
+    for kind in [
         Kind::None,
         Kind::Fade,
         Kind::SlideLeft,
@@ -382,31 +551,36 @@ fn every_motion_and_easing_reaches_endpoints() {
         Kind::ScalePop,
         Kind::WipeLeft,
         Kind::WipeRight,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let mut config = source.config.clone();
-        config.animation.intro_kind = kind;
-        config.animation.outro_kind = kind;
-        config.animation.easing = [
+    ] {
+        for easing in [
             TitleEasing::Linear,
             TitleEasing::EaseOutCubic,
             TitleEasing::EaseInOutCubic,
             TitleEasing::BackOut,
-        ][index % 4];
-        source
-            .control(SourceControl::UpdateTitleConfig(config))
-            .unwrap();
-        trigger(&mut source, Phase::Intro);
-        let early = step(&mut source, 60);
-        if kind != Kind::None {
-            assert!(pixels(&early) != pixels(&held), "{kind:?}");
-            assert_eq!(source.phase(), Phase::Intro);
+        ] {
+            let mut config = source.config.clone();
+            config.animation.intro_kind = kind;
+            config.animation.outro_kind = kind;
+            config.animation.easing = easing;
+            source
+                .control(SourceControl::UpdateTitleConfig(config))
+                .unwrap();
+            trigger(&mut source, Phase::Intro);
+            let early = step(&mut source, 60);
+            if kind != Kind::None {
+                assert!(pixels(&early) != pixels(&held), "{kind:?} {easing:?}");
+                assert_eq!(source.phase(), Phase::Intro);
+            }
+            assert_eq!(
+                pixels(&held),
+                pixels(&step(&mut source, 390)),
+                "{kind:?} {easing:?}"
+            );
+            assert_eq!(source.phase(), Phase::Hold);
+            trigger(&mut source, Phase::Outro);
+            assert!(pixels(&step(&mut source, 350)).iter().all(|p| *p == 0));
+            assert_eq!(source.phase(), Phase::Hidden);
         }
-        assert_eq!(pixels(&held), pixels(&step(&mut source, 390)));
-        trigger(&mut source, Phase::Outro);
-        assert!(pixels(&step(&mut source, 350)).iter().all(|p| *p == 0));
     }
 }
 
