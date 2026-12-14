@@ -105,6 +105,30 @@ fn delay(node: Node<'_, '_>) -> f64 {
         .map_or(0.0, f64::from)
 }
 
+// Walk renderable subtrees in document order. Text is a single target, since
+// inserting a group around its spans would break SVG text layout.
+fn motion_nodes<'a, 'input>(root: Node<'a, 'input>) -> impl Iterator<Item = Node<'a, 'input>> {
+    let skipped = |node: &Node<'_, '_>| {
+        matches!(
+            node.tag_name().name(),
+            "defs" | "style" | "clipPath" | "mask" | "metadata" | "title" | "desc"
+        )
+    };
+    std::iter::successors(Some(root), move |node| {
+        if !skipped(node)
+            && node.tag_name().name() != "text"
+            && let Some(child) = node.first_element_child()
+        {
+            return Some(child);
+        }
+        node.ancestors()
+            .take_while(|n| *n != root)
+            .find_map(|n| n.next_sibling_element())
+    })
+    .skip(1)
+    .filter(move |node| !skipped(node))
+}
+
 #[derive(Debug)]
 pub(super) struct Marquee {
     pub start: usize,
@@ -132,6 +156,7 @@ impl Layout {
                 let size = |key: &str| {
                     root.attribute(key)
                         .and_then(|s| s.trim_end_matches("px").parse::<f64>().ok())
+                        .filter(|v| v.is_finite() && *v > 0.0)
                 };
                 ViewBox {
                     x: 0.0,
@@ -143,7 +168,7 @@ impl Layout {
         let mut marquees = Vec::new();
         let mut max_delay = 0.0_f64;
         let mut measured = None;
-        for node in doc.descendants().filter(Node::is_element) {
+        for node in motion_nodes(root) {
             max_delay = max_delay.max(delay(node));
             if node.has_attribute("data-openmix-ticker")
                 && node.attribute("display") != Some("none")
@@ -196,29 +221,18 @@ impl Layout {
         let root = doc.root_element();
         let mut out = String::with_capacity(svg.len() + 512);
         let mut cursor = 0;
-        for node in root.descendants().filter(Node::is_element).skip(1) {
+        for node in motion_nodes(root) {
             let range = node.range();
-            if range.start < cursor
-                || matches!(
-                    node.tag_name().name(),
-                    "defs" | "style" | "clipPath" | "mask" | "metadata" | "title" | "desc"
-                )
-            {
+            if range.start < cursor {
                 continue;
             }
             let ticker = self.marquees.iter().find(|m| m.start == range.start);
             // Descend through container groups when a child owns a stagger or ticker.
             if ticker.is_none()
-                && node.descendants().skip(1).any(|n| {
+                && motion_nodes(node).any(|n| {
                     n.has_attribute("data-openmix-delay-ms")
                         || n.has_attribute("data-openmix-ticker")
                 })
-            {
-                continue;
-            }
-            if node
-                .ancestors()
-                .any(|n| matches!(n.tag_name().name(), "defs" | "clipPath" | "mask"))
             {
                 continue;
             }
@@ -232,7 +246,8 @@ impl Layout {
                 ));
             }
             if let Some(m) = ticker {
-                out.push_str(&clip(self.view, m.x, m.width, m.start, "ticker"));
+                // The bound text may already have id="om-ticker-{start}".
+                out.push_str(&clip(self.view, m.x, m.width, m.start, "ticker-clip"));
                 let shift = scroll.rem_euclid(m.period);
                 for x in [-shift, m.period - shift] {
                     write!(out, r#"<g transform="translate({x} 0)">{raw}</g>"#).unwrap();

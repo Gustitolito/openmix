@@ -169,6 +169,8 @@ impl From<&DataSourceRecord> for DataSourcePreset {
     }
 }
 
+const REDACTED_VALUE: &str = "[REDACTED]";
+
 fn sensitive(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     ["auth", "token", "key", "secret", "cookie"]
@@ -197,11 +199,30 @@ fn serialize_public_kind<S: serde::Serializer>(
 }
 
 impl DataSourceKind {
-    pub(crate) fn redact(&mut self) {
+    // An editor can round-trip a public record without knowing its credentials.
+    pub(crate) fn restore_redacted_headers(&mut self, previous: &Self) {
+        if let (
+            Self::HttpJson { headers, .. },
+            Self::HttpJson {
+                headers: stored, ..
+            },
+        ) = (self, previous)
+        {
+            for (name, value) in headers {
+                if value == REDACTED_VALUE
+                    && let Some(old) = stored.get(name)
+                {
+                    value.clone_from(old);
+                }
+            }
+        }
+    }
+
+    fn redact(&mut self) {
         if let Self::HttpJson { headers, .. } = self {
             for (name, value) in headers {
                 if sensitive(name) {
-                    *value = "[REDACTED]".into();
+                    *value = REDACTED_VALUE.into();
                 }
             }
         }
@@ -242,7 +263,7 @@ impl fmt::Debug for DataSourceKind {
                         (
                             k,
                             if sensitive(k) {
-                                "[REDACTED]"
+                                REDACTED_VALUE
                             } else {
                                 v.as_str()
                             },
@@ -250,14 +271,14 @@ impl fmt::Debug for DataSourceKind {
                     })
                     .collect();
                 f.debug_struct("HttpJson")
-                    .field("url", &"[REDACTED]")
+                    .field("url", &REDACTED_VALUE)
                     .field("headers", &safe)
                     .field("poll_interval_ms", poll_interval_ms)
                     .finish()
             }
             Self::WebSocketJson { .. } => f
                 .debug_struct("WebSocketJson")
-                .field("url", &"[REDACTED]")
+                .field("url", &REDACTED_VALUE)
                 .finish(),
         }
     }
@@ -275,9 +296,10 @@ pub(crate) fn nonempty(field: &'static str, value: &str) -> Result<(), CoreError
 }
 
 fn validate_url(value: &str, schemes: [&str; 2]) -> Result<(), CoreError> {
-    if value
-        .split_once("://")
-        .is_some_and(|(scheme, rest)| schemes.contains(&scheme) && !rest.starts_with('/'))
+    if !value.contains(['\r', '\n'])
+        && value.split_once("://").is_some_and(|(scheme, rest)| {
+            schemes.iter().any(|s| scheme.eq_ignore_ascii_case(s)) && !rest.starts_with('/')
+        })
         && url::Url::parse(value).is_ok_and(|url| url.has_host())
     {
         Ok(())
@@ -316,9 +338,18 @@ impl DataSourcePreset {
             DataSourceKind::HttpJson {
                 url,
                 poll_interval_ms,
-                ..
+                headers,
             } => {
                 validate_url(url, ["http", "https"])?;
+                for (name, value) in headers {
+                    nonempty("headers", name)?;
+                    if name.contains(['\r', '\n']) || value.contains(['\r', '\n']) {
+                        return Err(CoreError::InvalidParameter {
+                            field: "headers",
+                            detail: "header names and values must not contain line breaks".into(),
+                        });
+                    }
+                }
                 int_range("poll_interval_ms", *poll_interval_ms, 250, 300_000)
             }
             DataSourceKind::WebSocketJson { url } => validate_url(url, ["ws", "wss"]),

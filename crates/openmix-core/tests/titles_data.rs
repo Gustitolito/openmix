@@ -3,7 +3,8 @@ use common::{add, apply, engine, id, reject};
 use openmix_core::{
     CoreCommand as C, DataBindingTargetKind, DataFieldBinding, DataSourceHealth, DataSourceId,
     DataSourceKind, DataSourcePreset, DynamicFieldUpdate, InputSourceConfig, PresetFormat,
-    StudioEngine, TitleConfig, TitlePlaybackPhase, deserialize_preset, serialize_preset,
+    StudioEngine, StudioPreset, TitleConfig, TitlePlaybackPhase, deserialize_preset,
+    serialize_preset,
 };
 
 fn studio() -> StudioEngine {
@@ -98,16 +99,19 @@ fn local_roundtrip_and_public_redaction() {
             .contains("private-credential")
     );
     let snapshot = e.snapshot();
-    assert_eq!(
-        snapshot.data_sources[0],
-        e.state().data_sources[0].redacted_for_api()
-    );
+    assert_eq!(snapshot.data_sources, e.state().data_sources);
+    // SavePreset builds the local preset from a reader's snapshot.
+    let saved = StudioPreset::from_snapshot(&snapshot, "Match", "");
+    assert_eq!(saved, preset);
+    let debug = format!("{snapshot:?}");
+    assert!(!debug.contains("private-credential"));
+    assert!(debug.contains("[REDACTED]"));
     let public = serde_json::to_string(&snapshot).unwrap();
     assert!(!public.contains("private-credential"));
     assert_eq!(public.matches("[REDACTED]").count(), 5);
     assert!(public.contains("application/json"));
     for format in [PresetFormat::Json, PresetFormat::Toml] {
-        let raw = serialize_preset(&preset, format).unwrap();
+        let raw = serialize_preset(&saved, format).unwrap();
         assert!(raw.contains("private-credential"));
         let restored = deserialize_preset(&raw, format).unwrap();
         let mut copy = engine();
@@ -118,6 +122,74 @@ fn local_roundtrip_and_public_redaction() {
             },
         );
         assert_eq!(copy.export_preset("Match", ""), preset);
+    }
+}
+
+#[test]
+fn upsert_preserves_masked_headers_and_applies_explicit_edits() {
+    let mut e = studio();
+    apply(&mut e, C::UpsertDataSource { source: feed() });
+    let mut source = DataSourcePreset::from(&e.snapshot().data_sources[0].redacted_for_api());
+    let revision = e.revision();
+    apply(
+        &mut e,
+        C::UpsertDataSource {
+            source: source.clone(),
+        },
+    );
+    assert_eq!(e.revision(), revision);
+    let DataSourceKind::HttpJson { headers, .. } = &mut source.kind else {
+        unreachable!()
+    };
+    assert_eq!(headers["AUTHorization"], "[REDACTED]");
+    headers.insert("X-Token".into(), "replacement".into());
+    headers.remove("Secret");
+    apply(&mut e, C::UpsertDataSource { source });
+    let DataSourceKind::HttpJson { headers, .. } = &e.state().data_sources[0].kind else {
+        unreachable!()
+    };
+    assert_eq!(headers["AUTHorization"], "private-credential");
+    assert_eq!(headers["X-Token"], "replacement");
+    assert!(!headers.contains_key("Secret"));
+}
+
+#[test]
+fn feed_urls_and_headers_reject_line_breaks_and_blank_names() {
+    for (scheme, websocket) in [
+        ("Http", false),
+        ("HTTPS", false),
+        ("Ws", true),
+        ("WSS", true),
+    ] {
+        for suffix in ["", "\rpath", "\npath"] {
+            let url = format!("{scheme}://example.org/{suffix}");
+            let kind = if websocket {
+                DataSourceKind::WebSocketJson { url }
+            } else {
+                DataSourceKind::HttpJson {
+                    url,
+                    poll_interval_ms: 500,
+                    headers: std::collections::BTreeMap::new(),
+                }
+            };
+            let source = DataSourcePreset { kind, ..feed() };
+            assert_eq!(source.validate().is_ok(), suffix.is_empty());
+        }
+    }
+    for (name, value) in [
+        ("", "a"),
+        (" \t", "a"),
+        ("X\rName", "a"),
+        ("X\nName", "a"),
+        ("X", "a\rb"),
+        ("X", "a\nb"),
+    ] {
+        let mut source = feed();
+        let DataSourceKind::HttpJson { headers, .. } = &mut source.kind else {
+            unreachable!()
+        };
+        headers.insert(name.into(), value.into());
+        assert!(source.validate().is_err());
     }
 }
 

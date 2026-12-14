@@ -203,13 +203,11 @@ impl StudioEngine {
     }
 
     /// Clones the current state into an immutable snapshot.
+    /// Trusted readers need the configured headers. Record serialization and
+    /// `Debug` redact them at the public boundary.
     #[must_use]
     pub fn snapshot(&self) -> StudioSnapshot {
-        let mut snapshot = self.state.clone();
-        for source in &mut snapshot.data_sources {
-            source.kind.redact();
-        }
-        snapshot
+        self.state.clone()
     }
 
     /// Borrows the current state without cloning.

@@ -24,7 +24,152 @@ fn binds_missing_attributes_on_prefixed_svg_elements() {
 
 use crate::{ClockMode, MasterClock, frame_rates::FPS_60, tests::Fixture};
 use openmix_core::{TitleAnimationKind as Kind, TitleEasing};
-use std::{fs, time::Instant};
+use std::{fs, path::Path, time::Instant};
+
+fn bind(svg: &str, fields: &InputDynamicFields, dir: Option<&Path>) -> Result<String, VideoError> {
+    binding::bind_svg(
+        svg,
+        fields,
+        dir,
+        &openmix_core::TitleTypographyConfig::default(),
+    )
+}
+
+#[cfg(windows)]
+#[test]
+fn only_local_drive_prefixes_are_allowed() {
+    for path in [
+        r"\\server\share\image.png",
+        r"\\?\UNC\server\share\image.png",
+        r"\\.\pipe\image",
+        r"\\?\GLOBALROOT\Device\image",
+        "//server/share/image.png",
+    ] {
+        assert!(
+            template::check_local_path(Path::new(path)).is_err(),
+            "{path}"
+        );
+    }
+    for path in [r"C:\image.png", r"\\?\C:\image.png", "image.png"] {
+        template::check_local_path(Path::new(path)).unwrap();
+    }
+}
+
+#[test]
+fn bare_template_has_a_directory_but_builtins_do_not() {
+    let filename = format!("title-{}.svg", InputId::new());
+    fs::write(&filename, "<svg/>").unwrap();
+    let loaded = template::load(&filename);
+    fs::remove_file(&filename).unwrap();
+    assert_eq!(loaded.unwrap().1.as_deref(), Some(Path::new(".")));
+    let (_, dir) = template::load("builtin://scoreboard").unwrap();
+    assert!(dir.is_none());
+    let result = bind(
+        r#"<svg><image href="logo.png"/></svg>"#,
+        &InputDynamicFields::default(),
+        dir.as_deref(),
+    );
+    assert!(
+        matches!(result, Err(VideoError::TitleRenderError { reason }) if reason.contains("template directory"))
+    );
+}
+
+#[test]
+fn only_raster_image_data_uris_are_bound() {
+    let mut fields = InputDynamicFields::default();
+    let svg = r#"<svg><image data-openmix-image="logo"/></svg>"#;
+    for mime in [
+        "png", "JPEG", "WebP", "svg+xml", "SVG+XML", "gif", "png-fake",
+    ] {
+        let uri = format!("data:image/{mime};base64,AAAA");
+        fields.image.insert("logo".into(), uri.clone());
+        let allowed = matches!(mime, "png" | "JPEG" | "WebP");
+        assert_eq!(bind(svg, &fields, None).is_ok(), allowed);
+        let literal = format!(r#"<svg><image href="{uri}"/></svg>"#);
+        assert_eq!(bind(&literal, &fields, None).is_ok(), allowed);
+    }
+}
+
+#[test]
+fn static_images_stay_local_and_only_image_fields_allow_absolute_paths() {
+    let dir = Fixture::new();
+    let image = dir.path().join("image.png");
+    image::RgbaImage::new(1, 1).save(&image).unwrap();
+    let absolute = image.to_str().unwrap();
+    let path = dir.path().join("custom.svg");
+    fs::write(
+        &path,
+        format!(
+            r#"<svg><image data-openmix-image="logo" href="{}"/></svg>"#,
+            absolute.replace('&', "&amp;")
+        ),
+    )
+    .unwrap();
+    let (svg, directory) = template::load(path.to_str().unwrap()).unwrap();
+    let root = directory.as_deref();
+    let mut fields = InputDynamicFields::default();
+    assert!(bind(&svg, &fields, root).is_err());
+    let token = r#"<svg><image href="{{logo}}"/></svg>"#;
+    fields.text.insert("logo".into(), absolute.into());
+    assert!(bind(token, &fields, root).is_err());
+    fields.image.insert("logo".into(), absolute.into());
+    for source in [&svg[..], token, r#"<svg><image href="image.png"/></svg>"#] {
+        assert!(
+            bind(source, &fields, root)
+                .unwrap()
+                .contains("data:image/png;")
+        );
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&image)
+        .unwrap()
+        .set_len(16 * 1024 * 1024 + 1)
+        .unwrap();
+    assert!(matches!(
+        bind(&svg, &fields, root),
+        Err(VideoError::TitleRenderError { .. })
+    ));
+    fields.image.insert("logo".into(), ".".into());
+    assert!(bind(&svg, &fields, root).is_err());
+}
+
+#[test]
+fn both_href_attributes_receive_the_approved_image() {
+    let mut fields = InputDynamicFields::default();
+    let uri = "data:image/png;base64,AAAA";
+    fields.image.insert("logo".into(), uri.into());
+    for attrs in [
+        r#"href="old" xlink:href="other""#,
+        r#"xlink:href="other" href="old""#,
+    ] {
+        let svg = format!(
+            r#"<svg xmlns:xlink="http://www.w3.org/1999/xlink"><image data-openmix-image="logo" {attrs}/></svg>"#
+        );
+        let bound = bind(&svg, &fields, None).unwrap();
+        let doc = template::parse(&bound).unwrap();
+        let image = doc.root_element().first_element_child().unwrap();
+        assert_eq!(image.attribute("href"), Some(uri));
+        assert_eq!(
+            image.attribute(("http://www.w3.org/1999/xlink", "href")),
+            Some(uri)
+        );
+    }
+}
+
+#[test]
+fn empty_cdata_and_quoted_tag_delimiters_survive_binding() {
+    let svg = r#"<svg><text a='x > y' b="z /> w" data-openmix-text="line"><![CDATA[]]></text><text/></svg>"#;
+    let mut fields = InputDynamicFields::default();
+    fields.text.insert("line".into(), "Hello & goodbye".into());
+    let bound = bind(svg, &fields, None).unwrap();
+    let doc = template::parse(&bound).unwrap();
+    let text = doc.root_element().first_element_child().unwrap();
+    assert_eq!(text.attribute("a"), Some("x > y"));
+    assert_eq!(text.attribute("b"), Some("z /> w"));
+    assert_eq!(text.text(), Some("Hello & goodbye"));
+    assert!(text.next_sibling_element().is_some());
+}
 
 fn open(path: &str, w: u32, h: u32) -> TitleSource {
     TitleSource::open(
@@ -122,6 +267,87 @@ fn static_hold_hidden_pause_and_explicit_restart() {
     assert_eq!(pixels(&mid), pixels(&step(&mut source, 180)));
     trigger(&mut source, Phase::Hidden);
     assert!(Arc::ptr_eq(&hidden, &step(&mut source, 16)));
+}
+
+#[test]
+fn motion_skips_descriptive_subtrees_and_treats_text_as_one_target() {
+    let metadata = r#"<metadata xmlns:rdf="urn:rdf"><rdf:RDF data-openmix-delay-ms="900" data-openmix-ticker="ignored"/></metadata>"#;
+    let text = r#"<text><tspan data-openmix-delay-ms="800">Live</tspan></text>"#;
+    let svg = format!("<svg>{metadata}{text}</svg>");
+    let layout = Layout::new(&svg).unwrap();
+    assert!(!layout.has_ticker());
+    let motion = Motion {
+        kind: Kind::Fade,
+        easing: TitleEasing::Linear,
+        elapsed_ms: 500.0,
+        duration_ms: 1000.0,
+        outro: false,
+    };
+    let rendered = layout.render(&svg, Some(motion), 0.0).unwrap();
+    assert!(rendered.contains(metadata));
+    assert!(rendered.contains(text));
+    let doc = template::parse(&rendered).unwrap();
+    let group = doc.root_element().last_element_child().unwrap();
+    assert_eq!(group.tag_name().name(), "g");
+    assert_eq!(group.attribute("opacity"), Some("0.5"));
+}
+
+#[test]
+fn invalid_dimensions_and_opacity_use_finite_defaults() {
+    for size in ["NaN", "inf", "-2", "0"] {
+        let svg = format!(r#"<svg width="{size}" height="{size}px"/>"#);
+        let view = Layout::new(&svg).unwrap().view;
+        assert!((view.w - 1280.0).abs() < f64::EPSILON);
+        assert!((view.h - 720.0).abs() < f64::EPSILON);
+    }
+    let dir = Fixture::new();
+    let path = dir.path().join("opacity.svg");
+    fs::write(
+        &path,
+        r#"<svg><rect data-openmix-fill="bar" fill-opacity="NaN"/></svg>"#,
+    )
+    .unwrap();
+    let schema = inspect_title_template(path.to_str().unwrap()).unwrap();
+    assert_eq!(schema.color_fields["bar"][3], 255);
+}
+
+#[test]
+fn centered_ticker_uses_vector_rendering() {
+    let dir = Fixture::new();
+    let path = dir.path().join("ticker.svg");
+    fs::write(&path, r#"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180">
+        <text x="120" y="90" font-family="sans-serif" font-size="24" text-anchor="middle" data-openmix-ticker="line">News today</text>
+    </svg>"#).unwrap();
+    let mut source = open(path.to_str().unwrap(), 320, 180);
+    assert!(matches!(source.scene.ticker.get(), Some(None)));
+    let frame = step(&mut source, 0);
+    assert!(pixels(&frame).iter().any(|b| *b != 0));
+    assert!(pixels(&frame) != pixels(&step(&mut source, 100)));
+}
+
+#[test]
+fn hold_refreshes_only_for_supported_clock_and_date_patterns() {
+    let dir = Fixture::new();
+    let path = dir.path().join("clock.svg");
+    fs::write(&path, r#"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><text y="90">{{free}}</text></svg>"#).unwrap();
+    let mut source = open(path.to_str().unwrap(), 320, 180);
+    for (value, live) in [
+        ("{{clock:HH:MM:SS}}", true),
+        ("{{clock:HH:MM}}", true),
+        ("{{date:YYYY-MM-DD}}", true),
+        ("{{clock:unsupported}} {{date:unknown}}", false),
+        ("{{clock:HH:MM", false),
+    ] {
+        let mut fields = InputDynamicFields::default();
+        fields.text.insert("free".into(), value.into());
+        source
+            .control(SourceControl::UpdateDynamicFields(fields))
+            .unwrap();
+        let frame = step(&mut source, 0);
+        assert_eq!(source.scene.live, live);
+        source.second = -1;
+        assert_eq!(!Arc::ptr_eq(&frame, &step(&mut source, 1000)), live);
+    }
 }
 
 #[test]

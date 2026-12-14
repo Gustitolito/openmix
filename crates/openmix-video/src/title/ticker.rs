@@ -51,6 +51,9 @@ impl Strip {
         let bounds = text.abs_layer_bounding_box()?;
         let sx = width as f32 / measured.size().width();
         let sy = height as f32 / measured.size().height();
+        if bounds.x() * sx < x as f32 {
+            return None;
+        }
         let top = (bounds.y() * sy + style.offset_y * height as f32).floor() - 1.0;
         let rows = (bounds.height() * sy).ceil() + 3.0;
         if top < 0.0 || top + rows > height as f32 || period * f64::from(rows) > 8_388_608.0 {

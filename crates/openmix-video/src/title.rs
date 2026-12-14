@@ -74,7 +74,12 @@ fn parse_tree(svg: &str) -> Result<usvg::Tree, VideoError> {
         // Binding already embedded every approved file. Never reopen arbitrary hrefs.
         image_href_resolver: usvg::ImageHrefResolver {
             resolve_string: Box::new(|_, _| None),
-            ..Default::default()
+            resolve_data: Box::new(|mime, data, _| match mime {
+                "image/png" => Some(usvg::ImageKind::PNG(data)),
+                "image/jpeg" => Some(usvg::ImageKind::JPEG(data)),
+                "image/webp" => Some(usvg::ImageKind::WEBP(data)),
+                _ => None,
+            }),
         },
         ..usvg::Options::default()
     };
@@ -98,7 +103,7 @@ impl Scene {
     ) -> Result<Self, VideoError> {
         let svg = binding::bind_svg(template, fields, directory, &config.typography)?;
         let layout = Layout::new(&svg)?;
-        let live = svg.contains("{{clock:") || svg.contains("{{date:");
+        let live = LIVE_MACROS.iter().any(|(pattern, _)| svg.contains(pattern));
         Ok(Self {
             svg,
             layout,
@@ -121,16 +126,18 @@ impl Scene {
     }
 }
 
+const LIVE_MACROS: [(&str, &str); 3] = [
+    ("{{clock:HH:MM:SS}}", "%H:%M:%S"),
+    ("{{clock:HH:MM}}", "%H:%M"),
+    ("{{date:YYYY-MM-DD}}", "%Y-%m-%d"),
+];
+
 /// Broadcast clock macros use UTC, matching the recording timestamps.
 fn expand_time(svg: &mut String, second: i64) {
     if let Some(now) = chrono::DateTime::from_timestamp(second, 0) {
-        for key in ["clock:HH:MM:SS", "clock:HH:MM", "date:YYYY-MM-DD"] {
-            let pattern = format!("{{{{{key}}}}}");
-            if svg.contains(&pattern) {
-                *svg = svg.replace(
-                    &pattern,
-                    &now.format(template::macro_format(key).unwrap()).to_string(),
-                );
+        for (pattern, format) in LIVE_MACROS {
+            if svg.contains(pattern) {
+                *svg = svg.replace(pattern, &now.format(format).to_string());
             }
         }
     }

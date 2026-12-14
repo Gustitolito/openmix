@@ -4,7 +4,7 @@ use roxmltree::Node;
 use std::{
     collections::BTreeMap,
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf, Prefix},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -59,18 +59,28 @@ pub const BUILTIN_TITLE_TEMPLATES: &[BuiltinTitleTemplate] = &[
     ),
 ];
 
+// Reject remote and device prefixes before any file access, including canonicalization.
+pub(super) fn check_local_path(path: &Path) -> Result<(), VideoError> {
+    if let Some(Component::Prefix(prefix)) = path.components().next()
+        && !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    {
+        return Err(title_error("expected a local disk path"));
+    }
+    Ok(())
+}
+
 pub(super) fn load(path: &str) -> Result<(String, Option<PathBuf>), VideoError> {
     if let Some(item) = BUILTIN_TITLE_TEMPLATES.iter().find(|item| item.id == path) {
         return Ok((item.svg.to_owned(), None));
     }
     let path = Path::new(path);
+    check_local_path(path)?;
     let svg = fs::read_to_string(path).map_err(|_| title_error("template could not be read"))?;
-    Ok((
-        svg,
-        path.parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(Path::to_owned),
-    ))
+    let directory = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Ok((svg, Some(directory.to_owned())))
 }
 
 /// Each map associates the editable field name with its template default.
@@ -92,18 +102,14 @@ pub(super) fn parse(svg: &str) -> Result<roxmltree::Document<'_>, VideoError> {
 }
 
 pub(super) fn href<'a>(node: Node<'a, '_>) -> Option<&'a str> {
-    node.attributes()
-        .find(|a| a.name() == "href")
-        .map(|a| a.value())
+    node.attribute("href")
+        .or_else(|| node.attribute(("http://www.w3.org/1999/xlink", "href")))
 }
 
-pub(super) fn macro_format(key: &str) -> Option<&'static str> {
-    match key {
-        "clock:HH:MM:SS" => Some("%H:%M:%S"),
-        "clock:HH:MM" => Some("%H:%M"),
-        "date:YYYY-MM-DD" => Some("%Y-%m-%d"),
-        _ => None,
-    }
+pub(super) fn is_live_macro(key: &str) -> bool {
+    super::LIVE_MACROS
+        .iter()
+        .any(|(pattern, _)| pattern.trim_matches(['{', '}']) == key)
 }
 
 fn tokens(value: &str) -> impl Iterator<Item = &str> {
@@ -111,7 +117,7 @@ fn tokens(value: &str) -> impl Iterator<Item = &str> {
         .split("{{")
         .skip(1)
         .filter_map(|s| s.split_once("}}").map(|(key, _)| key.trim()))
-        .filter(|key| !key.is_empty() && macro_format(key).is_none())
+        .filter(|key| !key.is_empty() && !is_live_macro(key))
 }
 
 fn fill(node: Node<'_, '_>) -> [u8; 4] {
@@ -123,6 +129,7 @@ fn fill(node: Node<'_, '_>) -> [u8; 4] {
     let opacity = node
         .attribute("fill-opacity")
         .and_then(|s| s.parse::<f32>().ok())
+        .filter(|v| v.is_finite())
         .unwrap_or(1.0)
         .clamp(0.0, 1.0);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

@@ -1,13 +1,15 @@
 //! Resolve data at edit time, outside the per-tick animation path.
 use super::{
     VideoError,
-    template::{self, macro_format},
+    template::{self, is_live_macro},
     title_error,
 };
 use base64::Engine as _;
 use openmix_core::{InputDynamicFields, TitleTypographyConfig};
 use roxmltree::Node;
-use std::{collections::BTreeMap, fmt::Write as _, path::Path};
+use std::{collections::BTreeMap, fmt::Write as _, fs, io::Read, path::Path};
+
+const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 
 fn escape(value: &str) -> String {
     value
@@ -18,26 +20,64 @@ fn escape(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-fn image_href(value: &str, directory: Option<&Path>) -> Result<String, VideoError> {
-    if value.starts_with("data:image/") || value.is_empty() {
+fn image_href(value: &str, directory: Option<&Path>, operator: bool) -> Result<String, VideoError> {
+    if value.is_empty() {
         return Ok(value.to_owned());
     }
+    if value
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+    {
+        if ["data:image/png;", "data:image/jpeg;", "data:image/webp;"]
+            .iter()
+            .any(|prefix| {
+                value
+                    .get(..prefix.len())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+            })
+        {
+            return Ok(value.to_owned());
+        }
+        return Err(title_error("expected a PNG, JPEG or WebP data URI"));
+    }
     let path = Path::new(value);
+    template::check_local_path(path)?;
     let failure = || title_error("dynamic image could not be read");
     let path = if path.is_absolute() {
+        if !operator {
+            return Err(title_error(
+                "absolute image paths require an operator override",
+            ));
+        }
         path.to_owned()
     } else {
-        let root = directory
-            .unwrap_or_else(|| Path::new("."))
-            .canonicalize()
-            .map_err(|_| failure())?;
+        let directory =
+            directory.ok_or_else(|| title_error("relative image requires a template directory"))?;
+        template::check_local_path(directory)?;
+        let root = directory.canonicalize().map_err(|_| failure())?;
+        template::check_local_path(&root)?;
         let resolved = root.join(path).canonicalize().map_err(|_| failure())?;
         if !resolved.starts_with(root) {
             return Err(title_error("relative image escapes the template directory"));
         }
         resolved
     };
-    let bytes = std::fs::read(path).map_err(|_| failure())?;
+    let metadata = fs::metadata(&path).map_err(|_| failure())?;
+    if !metadata.is_file() || metadata.len() > MAX_IMAGE_BYTES {
+        return Err(title_error(
+            "expected a regular image file of at most 16 MiB",
+        ));
+    }
+    // Bound the read even if the file grows after the metadata check.
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(|_| failure())?
+        .take(MAX_IMAGE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| failure())?;
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(title_error("image exceeds 16 MiB"));
+    }
     let mime = match image::guess_format(&bytes) {
         Ok(image::ImageFormat::Png) => "png",
         Ok(image::ImageFormat::Jpeg) => "jpeg",
@@ -48,6 +88,21 @@ fn image_href(value: &str, directory: Option<&Path>) -> Result<String, VideoErro
         "data:image/{mime};base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)
     ))
+}
+
+// The first child can be absent or start inside CDATA. Scan the parsed opening
+// tag itself, ignoring delimiters inside attribute values.
+fn opening_tag_end(raw: &str) -> usize {
+    let mut quote = None;
+    for (i, byte) in raw.bytes().enumerate() {
+        match quote {
+            Some(q) if byte == q => quote = None,
+            None if matches!(byte, b'\'' | b'"') => quote = Some(byte),
+            None if matches!(byte, b'/' | b'>') => return i,
+            _ => {}
+        }
+    }
+    unreachable!("parsed XML element has an opening tag")
 }
 
 fn color([r, g, b, _]: [u8; 4]) -> String {
@@ -71,7 +126,7 @@ impl Binding<'_> {
             };
             out.push_str(before);
             let key = key.trim();
-            if macro_format(key).is_some() {
+            if is_live_macro(key) {
                 write!(out, "{{{{{key}}}}}").unwrap();
             } else if let Some(text) = self.fields.text.get(key) {
                 out.push_str(text);
@@ -113,13 +168,23 @@ impl Binding<'_> {
             attrs.insert("fill-opacity", (f32::from(rgba[3]) / 255.0).to_string());
         }
         if node.tag_name().name() == "image" {
+            let href = template::href(node);
+            // Only a direct image binding or whole image token carries the
+            // operator's authority. A template cannot construct an absolute path.
             let image = node
                 .attribute("data-openmix-image")
                 .and_then(|key| self.fields.image.get(key))
-                .cloned()
-                .or_else(|| template::href(node).map(|s| self.expand(s)));
+                .or_else(|| {
+                    let key = href?.strip_prefix("{{")?.strip_suffix("}}")?;
+                    self.fields.image.get(key.trim())
+                });
             if let Some(path) = image {
-                attrs.insert("href", image_href(&path, self.directory)?);
+                attrs.insert("href", image_href(path, self.directory, true)?);
+            } else if let Some(raw) = href {
+                attrs.insert(
+                    "href",
+                    image_href(&self.expand(raw), self.directory, false)?,
+                );
             }
         }
         if node.tag_name().name() == "text" && !self.style.font_family.is_empty() {
@@ -143,31 +208,30 @@ impl Binding<'_> {
             .unwrap_or(raw.len());
         let tag = &raw[1..end];
         out.push_str(&raw[..end]);
-        let mut attrs = self.overrides(node)?;
+        let attrs = self.overrides(node)?;
         let mut cursor = range.start + end;
         for attr in node.attributes() {
-            let value = attrs.remove(attr.name()).or_else(|| {
-                attr.value()
-                    .contains("{{")
-                    .then(|| self.expand(attr.value()))
-            });
-            if let Some(value) = value {
-                let r = attr.range_value();
-                out.push_str(&self.svg[cursor..r.start]);
-                out.push_str(&escape(&value));
-                cursor = r.end;
-            }
+            // Both href and xlink:href must carry the same approved value.
+            let expanded;
+            let value = if let Some(value) = attrs.get(attr.name()) {
+                value
+            } else if attr.value().contains("{{") {
+                expanded = self.expand(attr.value());
+                &expanded
+            } else {
+                continue;
+            };
+            let r = attr.range_value();
+            out.push_str(&self.svg[cursor..r.start]);
+            out.push_str(&escape(value));
+            cursor = r.end;
         }
-        let content_start = node.first_child().map_or_else(
-            || {
-                raw.rfind("</")
-                    .map_or(range.end - 2, |n| range.start + n - 1)
-            },
-            |n| n.range().start - 1,
-        );
+        let content_start = range.start + opening_tag_end(raw);
         out.push_str(&self.svg[cursor..content_start]);
         for (name, value) in attrs {
-            write!(out, " {name}=\"{}\"", escape(&value)).unwrap();
+            if !node.attributes().any(|attr| attr.name() == name) {
+                write!(out, " {name}=\"{}\"", escape(&value)).unwrap();
+            }
         }
         out.push('>');
         let key = node
