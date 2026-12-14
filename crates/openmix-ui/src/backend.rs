@@ -63,7 +63,7 @@ pub enum ShortcutHandled {
     Unhandled,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FileDialogKind {
     OpenPreset,
     SavePresetAs,
@@ -76,15 +76,21 @@ pub enum FileDialogKind {
     SelectDataSourceFile,
     SelectRecordDirectory,
     SelectIsoDirectory,
+    SelectReplayDirectory,
+    ExportReplayClip {
+        event_id: ReplayEventId,
+        camera: u8,
+        speed: f32,
+    },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FileDialogRequest {
     pub request_id: u64,
     pub kind: FileDialogKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FileDialogResult {
     pub request_id: u64,
     pub kind: FileDialogKind,
@@ -207,6 +213,7 @@ pub enum ActiveModal {
         input_id: InputId,
     },
     DataSources,
+    ReplayController,
     CallManager {
         input_id: InputId,
     },

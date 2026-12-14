@@ -156,7 +156,7 @@ impl PlaneSlab {
 pub struct PoolEntry {
     pub id: InputId,
     pub planes: Option<PlaneSlab>,
-    pub title_plane_id: Option<u64>,
+    pub display_plane_id: Option<u64>,
     pub norm: Option<GpuTexture>,
     pub canvas: GpuTexture,
     pub thumb_work: GpuTexture,
@@ -284,7 +284,7 @@ impl InputTexturePool {
         let entry = PoolEntry {
             id,
             planes: None,
-            title_plane_id: None,
+            display_plane_id: None,
             norm: None,
             canvas: set.canvas,
             thumb_work: set.thumb_work,

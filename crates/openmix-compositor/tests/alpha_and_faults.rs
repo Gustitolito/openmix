@@ -68,6 +68,52 @@ fn title_surface_shares_the_native_rgba_upload_and_tracks_resizes() {
 }
 
 #[test]
+fn replay_surface_publishes_the_native_rgba_frame_alongside_the_thumbnail() {
+    use openmix_compositor::UiTextureShare;
+
+    let _gpu = common::gpu_lock();
+    let mut studio = engine();
+    let replay = common::add(
+        &mut studio,
+        1,
+        openmix_core::InputSourceConfig::Replay(openmix_core::ReplayInputConfig::default()),
+    );
+    let snapshot = studio.snapshot();
+    let mut ctx = CompositorContext::new_headless(config()).unwrap();
+    let target = SurfaceTarget::Input(replay);
+    render(&mut ctx, 1, &snapshot);
+    assert!(
+        !ctx.surface_handles()
+            .iter()
+            .any(|surface| surface.target == target)
+    );
+
+    let rgba = [72, 129, 230, 255].repeat(128 * 72);
+    let planes = [VideoPlaneRef {
+        data: &rgba,
+        offset: 0,
+        stride: 128 * 4,
+    }];
+    let mut input = frame(&planes, AlphaMode::Opaque, 2);
+    (input.width, input.height) = (128, 72);
+    ctx.submit_input_frame(replay, input).unwrap();
+    render(&mut ctx, 2, &snapshot);
+
+    let handles = ctx.surface_handles();
+    let full = handles
+        .iter()
+        .find(|surface| surface.target == target)
+        .unwrap();
+    let thumb = handles
+        .iter()
+        .find(|surface| surface.target == SurfaceTarget::InputThumbnail(replay))
+        .unwrap();
+    assert_eq!((full.width, full.height), (128, 72));
+    assert_eq!((thumb.width, thumb.height), (64, 64));
+    assert_eq!(ctx.read_surface_blocking(target).unwrap(), rgba);
+}
+
+#[test]
 fn source_over_blends_straight_and_premultiplied_in_linear_light() {
     let _gpu = common::gpu_lock();
     let mut studio = engine();

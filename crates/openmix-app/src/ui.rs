@@ -17,7 +17,7 @@ use openmix_core::{AudioMeterFrame, CoreCommand, InputTarget, StudioEvent, Studi
 use openmix_ui::{
     ActivatorEvent, CaptureDeviceOption, FileDialogRequest, FileDialogResult, RuleTrigger,
     ShortcutEdit, ShortcutHandled, ShortcutRule, TelemetrySnapshot, UiBackend, UiDispatchError,
-    UiKeyEvent, UiNotice, desktop::spawn_file_dialog, request_fullscreen_repaint,
+    UiKeyEvent, UiNotice, desktop::spawn_file_dialog_in, request_fullscreen_repaint,
 };
 use openmix_video::{
     CallServerConfig, OutputSinkConfig, StreamStats, VideoCommand, VideoTelemetrySnapshot,
@@ -197,7 +197,18 @@ impl UiBackend for AppUiBackend {
 
     fn request_file_dialog(&self, request: FileDialogRequest) {
         if let Some(ctx) = self.context.lock().clone() {
-            let receiver = spawn_file_dialog(request.clone(), ctx);
+            let directory = matches!(
+                request.kind,
+                openmix_ui::FileDialogKind::SelectReplayDirectory
+                    | openmix_ui::FileDialogKind::ExportReplayClip { .. }
+            )
+            .then(|| {
+                let snapshot = self.snapshot();
+                let path = &snapshot.replay.config.storage_directory;
+                (!path.is_empty()).then(|| PathBuf::from(path))
+            })
+            .flatten();
+            let receiver = spawn_file_dialog_in(request.clone(), ctx, directory);
             self.dialogs.lock().push((request, receiver));
         }
     }

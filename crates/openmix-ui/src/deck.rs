@@ -573,6 +573,7 @@ impl StudioApp {
                     }
                 });
             }
+            self.replay_transport_status(ui, &frame.snapshot);
             ui.separator();
             telemetry(ui, frame);
         });

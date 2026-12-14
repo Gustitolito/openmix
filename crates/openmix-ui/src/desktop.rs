@@ -148,9 +148,24 @@ pub fn spawn_file_dialog(
     request: FileDialogRequest,
     ctx: egui::Context,
 ) -> mpsc::Receiver<FileDialogResult> {
+    spawn_file_dialog_in(request, ctx, None)
+}
+
+/// Run a native picker with an optional starting directory.
+#[must_use]
+pub fn spawn_file_dialog_in(
+    request: FileDialogRequest,
+    ctx: egui::Context,
+    directory: Option<std::path::PathBuf>,
+) -> mpsc::Receiver<FileDialogResult> {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let dialog = rfd::FileDialog::new();
+        let dialog = if let Some(directory) = directory {
+            dialog.set_directory(directory)
+        } else {
+            dialog
+        };
         let path = match request.kind {
             FileDialogKind::OpenPreset => dialog
                 .add_filter("OpenMix preset", &["json", "toml"])
@@ -161,7 +176,12 @@ pub fn spawn_file_dialog(
                 .save_file(),
             FileDialogKind::SelectImageFolder
             | FileDialogKind::SelectRecordDirectory
-            | FileDialogKind::SelectIsoDirectory => dialog.pick_folder(),
+            | FileDialogKind::SelectIsoDirectory
+            | FileDialogKind::SelectReplayDirectory => dialog.pick_folder(),
+            FileDialogKind::ExportReplayClip { .. } => dialog
+                .add_filter("Replay clip", &["mp4", "mkv", "mov"])
+                .set_file_name("Replay.mp4")
+                .save_file(),
             FileDialogKind::SelectTitleTemplate => {
                 dialog.add_filter("SVG template", &["svg"]).pick_file()
             }

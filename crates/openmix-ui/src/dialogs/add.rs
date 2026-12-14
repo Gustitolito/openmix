@@ -3,13 +3,14 @@ use std::path::Path;
 use egui::Ui;
 use openmix_core::{
     CallReturnAudio, CallSourceConfig, CallVideoPreset, CoreCommand, FrameRate, InputCategory,
-    InputId, InputSourceConfig, MixId, OutputRoutingSource, PlaylistEntry, ScreenCaptureTarget,
-    StreamProtocol, StudioSnapshot, TestPatternKind, TitleAnimationKind, TitleConfig,
-    title::BUILTIN_TITLE_TEMPLATE_CATALOG,
+    InputId, InputSourceConfig, MixId, OutputRoutingSource, PlaylistEntry, ReplayChannel,
+    ReplayInputConfig, ScreenCaptureTarget, StreamProtocol, StudioSnapshot, TestPatternKind,
+    TitleAnimationKind, TitleConfig, title::BUILTIN_TITLE_TEMPLATE_CATALOG,
 };
 use openmix_video::{CallServerConfig, TitleTemplateSchema, VideoCommand};
 
 use super::call::{return_fields, server_fields};
+use super::replay::{channel_label, replay_input, replay_title};
 use super::title::{Template, animation_picker, template_name};
 use super::{input_choice, text};
 use crate::app::StudioApp;
@@ -27,12 +28,13 @@ enum SourceGroup {
     Screen,
     Network,
     Call,
+    Replay,
     Title,
     Virtual,
 }
 
 impl SourceGroup {
-    const ALL: [(Self, &'static str); 10] = [
+    const ALL: [(Self, &'static str); 11] = [
         (Self::Pattern, "Color / Test Pattern"),
         (Self::Media, "Video / Media File"),
         (Self::Image, "Image / Sequence"),
@@ -41,13 +43,14 @@ impl SourceGroup {
         (Self::Screen, "Screen / Window"),
         (Self::Network, "Network Stream"),
         (Self::Call, "OpenMix Call"),
+        (Self::Replay, "Replay"),
         (Self::Title, "Title / Graphic"),
         (Self::Virtual, "Virtual / Mix"),
     ];
     const fn modes(self) -> &'static [SourceMode] {
         use SourceMode::{
             AudioDevice, AudioFile, Blank, Call, Capture, Color, Image, Mix, Network, Pattern,
-            Playlist, Screen, Sequence, Title, Video, Virtual,
+            Playlist, Replay, Screen, Sequence, Title, Video, Virtual,
         };
         match self {
             Self::Pattern => &[Color, Pattern, Blank],
@@ -58,6 +61,7 @@ impl SourceGroup {
             Self::Screen => &[Screen],
             Self::Network => &[Network],
             Self::Call => &[Call],
+            Self::Replay => &[Replay],
             Self::Title => &[Title],
             Self::Virtual => &[Virtual, Mix],
         }
@@ -79,6 +83,7 @@ enum SourceMode {
     Screen,
     Network,
     Call,
+    Replay,
     Title,
     Virtual,
     Mix,
@@ -254,7 +259,11 @@ impl StudioApp {
                 {
                     self.added.change_mode(mode);
                 }
-                text(ui, "Title", &mut self.added.title);
+                if let InputSourceConfig::Replay(config) = &mut self.added.source {
+                    replay_source_form(ui, snapshot, config, &mut self.added.title);
+                } else {
+                    text(ui, "Title", &mut self.added.title);
+                }
                 let categories = [InputCategory::None]
                     .into_iter()
                     .chain(CATEGORIES)
@@ -304,7 +313,13 @@ impl StudioApp {
             if ui.button("Cancel").clicked() {
                 self.state.open_modal = None;
             }
-            let source = self.added.source(&self.call_server_draft);
+            let source = self.added.source(&self.call_server_draft).filter(|source| {
+                !matches!(
+                    source,
+                    InputSourceConfig::Replay(config)
+                        if replay_input(snapshot, config.channel).is_some()
+                )
+            });
             if ui
                 .add_enabled(source.is_some(), egui::Button::new("Add Input"))
                 .clicked()
@@ -335,13 +350,17 @@ impl StudioApp {
             return self.add(title, self.added.category, InputSourceConfig::Call(call));
         }
         let title = if self.added.title.trim().is_empty() {
-            format!("{:?}", source.kind())
+            match &source {
+                InputSourceConfig::Replay(config) => replay_title(config.channel).to_owned(),
+                _ => format!("{:?}", source.kind()),
+            }
         } else {
             self.added.title.trim().to_owned()
         };
         let category = self.added.category;
-        let playback =
-            source.kind().is_time_based() && (self.added.loop_enabled || !self.added.auto_play);
+        let playback = source.kind().is_time_based()
+            && !matches!(source, InputSourceConfig::Replay(_))
+            && (self.added.loop_enabled || !self.added.auto_play);
         let is_title = matches!(source, InputSourceConfig::Title { .. });
         if !playback && !is_title {
             return self.add(title, category, source);
@@ -442,8 +461,32 @@ fn default_source(mode: SourceMode) -> InputSourceConfig {
         SourceMode::Title => InputSourceConfig::Title {
             template_path: BUILTIN_TITLE_TEMPLATE_CATALOG[0].id.to_owned(),
         },
+        SourceMode::Replay => InputSourceConfig::Replay(ReplayInputConfig::default()),
         SourceMode::Mix => InputSourceConfig::Mix { mix: MixId::Mix2 },
     }
+}
+
+fn replay_source_form(
+    ui: &mut Ui,
+    snapshot: &StudioSnapshot,
+    config: &mut ReplayInputConfig,
+    title: &mut String,
+) {
+    ui.horizontal(|ui| {
+        for channel in ReplayChannel::ALL {
+            let assigned = replay_input(snapshot, channel).is_some();
+            let label = if assigned {
+                format!("{} (Assigned)", channel_label(channel))
+            } else {
+                channel_label(channel).to_owned()
+            };
+            ui.selectable_value(&mut config.channel, channel, label);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Title");
+        ui.add(egui::TextEdit::singleline(title).hint_text(replay_title(config.channel)));
+    });
 }
 
 #[allow(clippy::too_many_lines)]
@@ -726,7 +769,7 @@ fn source_form(
             choose(ui, "Auxiliary mix", mix, &MixId::ALL[1..]);
         }
     }
-    if draft.source.kind().is_time_based() {
+    if draft.source.kind().is_time_based() && draft.mode != SourceMode::Replay {
         ui.checkbox(&mut draft.loop_enabled, "Loop");
         ui.checkbox(&mut draft.auto_play, "Auto-play on transition");
     }

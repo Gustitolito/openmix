@@ -360,6 +360,11 @@ impl StudioApp {
             if input.kind() == InputKind::Title && ui.button("Title").clicked() {
                 self.state.open_modal = Some(ActiveModal::TitleEditor { input_id: id });
             }
+            if let openmix_core::InputSourceConfig::Replay(config) = &input.source
+                && ui.button("Replay").clicked()
+            {
+                self.open_replay_channel(snapshot, config.channel);
+            }
         });
         ui.horizontal(|ui| {
             if ui

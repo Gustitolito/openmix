@@ -17,7 +17,7 @@ use crate::backend::{
     OutputSettingsTab, PendingPresetAction, ShortcutHandled, StudioUiState, TelemetrySnapshot,
     ToastMessage, ToastSeverity, UiBackend, UiDispatchError, UiKeyEvent, UiNotice,
 };
-use crate::dialogs::{AddInputDraft, DataDraft, ShortcutDraft, TitleDraft};
+use crate::dialogs::{AddInputDraft, DataDraft, ReplayDraft, ShortcutDraft, TitleDraft};
 use crate::fullscreen::{FullscreenViewportState, MonitorDescriptor};
 use crate::palette::{BORDER_SUBTLE, STATUS_WARN, TALLY_PROGRAM, TEXT_PRIMARY, icon, install};
 use crate::{SurfaceCache, TextureRegistry};
@@ -63,6 +63,7 @@ pub struct StudioApp {
     pub(crate) added: AddInputDraft,
     pub(crate) title_editor: Option<TitleDraft>,
     pub(crate) data: Option<DataDraft>,
+    pub(crate) replay: ReplayDraft,
     pub(crate) call_server: CallServerConfig,
     pub(crate) call_server_draft: CallServerConfig,
     pub(crate) call_cue: String,
@@ -100,6 +101,7 @@ impl StudioApp {
             added: AddInputDraft::default(),
             title_editor: None,
             data: None,
+            replay: ReplayDraft::default(),
             call_server,
             call_server_draft: CallServerConfig::default(),
             call_cue: String::new(),
@@ -205,6 +207,9 @@ impl StudioApp {
         }
         if self.state.open_modal != Some(ActiveModal::DataSources) {
             self.data = None;
+        }
+        if self.state.open_modal != Some(ActiveModal::ReplayController) {
+            self.replay = ReplayDraft::default();
         }
         if !matches!(
             self.state.open_modal,
@@ -338,6 +343,7 @@ impl StudioApp {
                 ui.weak(format!("{active}/{}", snapshot.data_sources.len()))
                     .on_hover_text("Active data sources");
             }
+            self.replay_button(ui, "Replay", snapshot.replay.recording);
             if ui.button("Shortcuts").clicked() {
                 self.state.open_modal = Some(ActiveModal::ShortcutsAndTriggers);
             }
@@ -350,6 +356,25 @@ impl StudioApp {
             }
         });
         ui.separator();
+    }
+
+    pub(crate) fn replay_button(&mut self, ui: &mut Ui, label: &str, dot: bool) -> bool {
+        let mut button = egui::Button::new(label);
+        if dot {
+            button = button.right_text("   ");
+        }
+        let response = ui.add(button).on_hover_text("Open Replay Controller");
+        if dot {
+            ui.painter().circle_filled(
+                pos2(response.rect.right() - 8.0, response.rect.center().y),
+                3.0,
+                TALLY_PROGRAM,
+            );
+        }
+        if response.clicked() {
+            self.state.open_modal = Some(ActiveModal::ReplayController);
+        }
+        response.clicked()
     }
 
     pub(crate) fn core(&mut self, cmd: CoreCommand) -> bool {
@@ -479,7 +504,7 @@ impl StudioApp {
             if self.dialogs.remove(&result.request_id).as_ref() != Some(&result.kind) {
                 continue;
             }
-            self.file_result(result);
+            self.file_result(result, snapshot);
         }
         for (id, color) in self.backend.poll_preview_colors() {
             if let Some(input) = snapshot.input_by_id(id) {
@@ -519,7 +544,7 @@ impl StudioApp {
         Some(self.next_dialog_id)
     }
 
-    fn file_result(&mut self, result: FileDialogResult) {
+    fn file_result(&mut self, result: FileDialogResult, snapshot: &StudioSnapshot) {
         let Some(path) = result.path else {
             if result.kind == FileDialogKind::SavePresetAs {
                 self.state.pending_preset_action = None;
@@ -557,6 +582,25 @@ impl StudioApp {
                         output.iso_recorder.directory = path;
                     }
                 }
+            }
+            FileDialogKind::SelectReplayDirectory => {
+                self.accept_replay_directory(snapshot, &path);
+            }
+            FileDialogKind::ExportReplayClip {
+                event_id,
+                camera,
+                speed,
+            } => {
+                let mut output_path = path;
+                if output_path.extension().is_none() {
+                    output_path.set_extension("mp4");
+                }
+                self.video(VideoCommand::ExportReplayClip {
+                    event_id,
+                    camera,
+                    speed,
+                    output_path,
+                });
             }
         }
     }
@@ -888,6 +932,12 @@ fn is_animating(frame: &FrameData) -> bool {
         || outputs.streaming.any_active()
         || outputs.iso_recorder.active
         || outputs.external.active
+        || snapshot.replay.recording
+        || snapshot
+            .replay
+            .channels
+            .iter()
+            .any(|channel| channel.playing)
 }
 
 pub(crate) fn timecode(ms: u64) -> String {

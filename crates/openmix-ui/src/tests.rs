@@ -15,6 +15,9 @@ use openmix_core::{
     SlotNumber, StreamProtocol, StudioEngine, StudioEvent, StudioEventKind, TBarState,
     TransitionSlotIndex,
 };
+use openmix_core::{
+    ReplayCaptureProfile, ReplayChannel, ReplayInputConfig, ReplayRuntimeStatus, TransitionKind,
+};
 use openmix_video::VideoCommand;
 
 use crate::palette::{
@@ -227,6 +230,389 @@ impl Harness {
         }
         self.pointer(at(*positions.last().unwrap()), false);
     }
+}
+
+fn replay_studio() -> (Harness, StudioEngine, InputId) {
+    let mut h = Harness::new(0);
+    let mut studio = StudioEngine::new(ProductionSettings::default());
+    let camera = InputId::new();
+    studio
+        .apply(CoreCommand::AddInput {
+            id: Some(camera),
+            title: "Game Camera".into(),
+            short_title: None,
+            category: InputCategory::None,
+            source: InputSourceConfig::Color {
+                rgba: [20, 40, 60, 255],
+            },
+            insert_at: None,
+            auto_assign_bus: true,
+        })
+        .unwrap();
+    *h.backend.snapshot.lock().unwrap() = studio.snapshot();
+    h.idle();
+    (h, studio, camera)
+}
+
+fn add_replay_channel(
+    h: &mut Harness,
+    studio: &mut StudioEngine,
+    channel: ReplayChannel,
+) -> InputId {
+    let id = InputId::new();
+    studio
+        .apply(CoreCommand::AddInput {
+            id: Some(id),
+            title: format!("Replay {}", channel.label()),
+            short_title: None,
+            category: InputCategory::None,
+            source: InputSourceConfig::Replay(ReplayInputConfig { channel }),
+            insert_at: None,
+            auto_assign_bus: false,
+        })
+        .unwrap();
+    *h.backend.snapshot.lock().unwrap() = studio.snapshot();
+    h.idle();
+    id
+}
+
+fn replay_telemetry(h: &mut Harness, studio: &mut StudioEngine, export_in_progress: bool) {
+    studio
+        .apply(CoreCommand::ReportReplayRuntime {
+            status: ReplayRuntimeStatus {
+                buffer_start_ms: 1_000,
+                buffer_end_ms: 46_200,
+                captured_frames: [100, 80, 0, 0],
+                dropped_frames: [1, 2, 0, 0],
+                storage_used_bytes: 50 * 1024 * 1024,
+                storage_limit_bytes: 512 * 1024 * 1024,
+                export_in_progress,
+                ..ReplayRuntimeStatus::default()
+            },
+            channel_positions_ms: [46_200; 2],
+            channel_completed: [false; 2],
+        })
+        .unwrap();
+    *h.backend.snapshot.lock().unwrap() = studio.snapshot();
+    h.idle();
+}
+
+#[test]
+fn replay_entry_points_create_inputs_and_select_the_on_air_channel() {
+    let (mut h, mut studio, _) = replay_studio();
+    h.press_control("+ Add Input");
+    let group = h
+        .texts()
+        .into_iter()
+        .rfind(|(s, _)| s == "Replay")
+        .unwrap()
+        .1;
+    h.click(group);
+    h.idle();
+    h.press_control("Channel B");
+    h.submit_input();
+    assert!(matches!(
+        h.apply_commands(&mut studio).as_slice(),
+        [CoreCommand::AddInput { title, source: InputSourceConfig::Replay(config), .. }]
+            if title == "Replay B" && config.channel == ReplayChannel::B
+    ));
+    let replay_b = h.id(2);
+
+    h.press_control("+ Add Input");
+    let group = h
+        .texts()
+        .into_iter()
+        .rfind(|(s, _)| s == "Replay")
+        .unwrap()
+        .1;
+    h.click(group);
+    h.idle();
+    h.press_control("Channel B (Assigned)");
+    h.submit_input();
+    assert_eq!(h.take(), []);
+    h.press_control("Cancel");
+
+    h.press_control("Replay");
+    assert_eq!(h.app.state.open_modal, Some(ActiveModal::ReplayController));
+    h.press_control("Add Replay A");
+    assert!(matches!(
+        h.apply_commands(&mut studio).as_slice(),
+        [CoreCommand::AddInput { title, source: InputSourceConfig::Replay(config), .. }]
+            if title == "Replay A" && config.channel == ReplayChannel::A
+    ));
+    h.app.state.open_modal = None;
+    h.idle();
+    let card = h
+        .texts()
+        .into_iter()
+        .filter(|(s, _)| s == "Replay")
+        .nth(1)
+        .unwrap()
+        .1;
+    h.click(card);
+    h.idle();
+    assert_eq!(h.app.state.open_modal, Some(ActiveModal::ReplayController));
+    assert_eq!(
+        h.apply_commands(&mut studio),
+        [CoreCommand::SelectReplayChannel {
+            channel: ReplayChannel::B
+        }]
+    );
+
+    let mut snapshot = studio.snapshot();
+    snapshot.mixes[0].program = Some(replay_b);
+    snapshot.replay.selected_channel = ReplayChannel::A;
+    *h.backend.snapshot.lock().unwrap() = snapshot;
+    h.app.state.open_modal = None;
+    h.idle();
+    h.press_control("Replay B ON AIR");
+    assert_eq!(h.app.state.open_modal, Some(ActiveModal::ReplayController));
+    assert_eq!(
+        h.take(),
+        [CoreCommand::SelectReplayChannel {
+            channel: ReplayChannel::B
+        }]
+    );
+}
+
+#[test]
+fn replay_setup_applies_config_and_directory_and_draws_ascii_labels() {
+    let (mut h, mut studio, camera) = replay_studio();
+    add_replay_channel(&mut h, &mut studio, ReplayChannel::B);
+    h.press_control("Replay");
+    h.press_control("Setup");
+    let unassigned = h.texts().into_iter().find(|(s, _)| s == "None").unwrap().1;
+    h.click(unassigned);
+    h.idle();
+    assert!(!h.texts().iter().any(|(label, _)| label == "#2 Replay B"));
+    h.press_control("#1 Game Camera");
+    h.press_control("720p");
+    h.press_control("Native");
+    let transition = h.texts().into_iter().find(|(s, _)| s == "Fade").unwrap().1;
+    h.click(transition);
+    h.idle();
+    h.press_control("Stinger 2");
+
+    let directory = PathBuf::from("replay-storage");
+    h.choose_file(FileDialogKind::SelectReplayDirectory, directory);
+    let commands = h.apply_commands(&mut studio);
+    assert!(
+        matches!(&commands[..], [CoreCommand::SetReplayConfig { config }]
+        if config.storage_directory == "replay-storage" && config.camera_inputs == [None; 4])
+    );
+    h.press_control("Apply");
+    let commands = h.apply_commands(&mut studio);
+    assert!(
+        matches!(&commands[..], [CoreCommand::SetReplayConfig { config }]
+        if config.camera_inputs[0] == Some(camera)
+            && config.storage_directory == "replay-storage"
+            && config.capture_profile == ReplayCaptureProfile::Native
+            && config.transition_in == TransitionKind::Stinger2)
+    );
+    h.press_control("Start Buffer");
+    assert_eq!(
+        h.apply_commands(&mut studio),
+        [CoreCommand::SetReplayRecording { active: true }]
+    );
+    h.text_pos("Replay BUF");
+    assert!(
+        h.shapes()
+            .into_iter()
+            .any(|shape| matches!(shape, Shape::Circle(circle)
+        if circle.fill == crate::palette::TALLY_PROGRAM && (circle.radius - 3.0).abs() < 0.01))
+    );
+
+    assert_replay_ascii(
+        &mut h,
+        &studio,
+        &["Stop Buffer", "Min Free Disk", "Playlist Crossfade"],
+    );
+    h.idle();
+    h.press_control("Setup");
+    assert_replay_ascii(
+        &mut h,
+        &studio,
+        &["Replay Controller", "Replay -> AIR", "B8 (0)"],
+    );
+}
+
+fn assert_replay_ascii(h: &mut Harness, studio: &StudioEngine, expected: &[&str]) {
+    let snapshot = studio.snapshot();
+    let ctx = Context::default();
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, h.size)),
+        ..RawInput::default()
+    };
+    ctx.run_ui(input.clone(), |ui| h.app.modals(ui.ctx(), &snapshot))
+        .textures_delta
+        .clear();
+    h.output = ctx.run_ui(input, |ui| h.app.modals(ui.ctx(), &snapshot));
+    h.output.textures_delta.clear();
+    for label in expected {
+        h.text_pos(label);
+    }
+    assert!(h.texts().iter().all(|(text, _)| text.is_ascii()));
+}
+
+#[test]
+fn replay_monitor_scrub_marks_speed_and_angles() {
+    let (mut h, mut studio, _) = replay_studio();
+    let replay = add_replay_channel(&mut h, &mut studio, ReplayChannel::A);
+    replay_telemetry(&mut h, &mut studio, false);
+    h.press_control("Replay");
+    h.text_pos("45.2s / 60s");
+    h.text_pos("50 / 512 MB | 3 dropped");
+    let target = SurfaceTarget::Input(replay);
+    h.app.surfaces.sync_mock(
+        &[SurfaceInfo {
+            target,
+            generation: 1,
+            width: 1280,
+            height: 720,
+        }],
+        &mut h.textures,
+    );
+    let texture = h.app.surfaces.get(target).unwrap().texture_id;
+    h.time += 0.016;
+    h.registered_frame(RawInput {
+        time: Some(h.time),
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, h.size)),
+        ..RawInput::default()
+    });
+    assert!(
+        h.shapes()
+            .into_iter()
+            .any(|shape| matches!(shape, Shape::Mesh(mesh) if mesh.texture_id == texture))
+    );
+
+    h.press_control("Cam 2");
+    assert_eq!(
+        h.apply_commands(&mut studio),
+        [CoreCommand::ReplayChannelSelectCamera {
+            channel: ReplayChannel::A,
+            camera: 1
+        }]
+    );
+    h.text_pos("CAM 2");
+    h.press_control("0.25x");
+    assert_eq!(
+        h.apply_commands(&mut studio),
+        [CoreCommand::ReplayChannelSetSpeed {
+            channel: ReplayChannel::A,
+            speed: 0.25
+        }]
+    );
+    let marker = h.shapes().into_iter().rfind(|shape| {
+        matches!(shape, Shape::Circle(c) if c.fill == crate::palette::TEXT_PRIMARY && (c.radius - 3.5).abs() < 0.01)
+    }).unwrap();
+    let Shape::Circle(marker) = marker else {
+        unreachable!()
+    };
+    let seek = marker.center - vec2(160.0, 0.0);
+    h.click(seek);
+    h.idle();
+    let commands = h.apply_commands(&mut studio);
+    assert!(
+        matches!(&commands[..], [CoreCommand::ReplayChannelSeek { channel: ReplayChannel::A, position_ms }]
+        if (1_000..46_200).contains(position_ms))
+    );
+    h.press_control("Mark In");
+    assert!(matches!(
+        h.apply_commands(&mut studio).as_slice(),
+        [CoreCommand::ReplayMarkIn { at_ms: Some(_) }]
+    ));
+    h.press_control("Cancel");
+    assert_eq!(
+        h.apply_commands(&mut studio),
+        [CoreCommand::ReplayMarkCancel]
+    );
+    h.press_control("Mark In");
+    h.apply_commands(&mut studio);
+    h.press_control("Live");
+    assert_eq!(
+        h.apply_commands(&mut studio),
+        [CoreCommand::ReplayChannelGoLive {
+            channel: ReplayChannel::A
+        }]
+    );
+    h.press_control("Mark Out");
+    assert!(matches!(
+        h.apply_commands(&mut studio).as_slice(),
+        [CoreCommand::ReplayMarkOut {
+            at_ms: None,
+            camera: Some(1),
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn replay_banks_edit_events_and_dispatch_export() {
+    let (mut h, mut studio, _) = replay_studio();
+    add_replay_channel(&mut h, &mut studio, ReplayChannel::A);
+    replay_telemetry(&mut h, &mut studio, false);
+    h.press_control("Replay");
+    h.press_control("Cam 2");
+    h.apply_commands(&mut studio);
+    h.press_control("B8 (0)");
+    assert_eq!(
+        h.apply_commands(&mut studio),
+        [CoreCommand::SelectReplayBank { bank: 7 }]
+    );
+    h.press_control("-5s");
+    assert!(matches!(
+        h.apply_commands(&mut studio).as_slice(),
+        [CoreCommand::ReplayMarkLastSeconds { seconds: 5, .. }]
+    ));
+    h.text_pos("B8 (1)");
+    let event_id = studio.snapshot().replay.events[0].id;
+    h.replace_text("Replay 1", "Final play");
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(
+        matches!(h.apply_commands(&mut studio).as_slice(), [CoreCommand::UpdateReplayEvent { id, name: Some(name), .. }]
+        if *id == event_id && name == "Final play")
+    );
+    h.press_control("Favorite");
+    assert!(
+        matches!(h.apply_commands(&mut studio).as_slice(), [CoreCommand::UpdateReplayEvent { id, favorite: Some(true), .. }]
+        if *id == event_id)
+    );
+    h.press_control("Export");
+    let request = h.backend.file_requests.lock().unwrap().pop().unwrap();
+    assert_eq!(
+        request.kind,
+        FileDialogKind::ExportReplayClip {
+            event_id,
+            camera: 1,
+            speed: 0.50
+        }
+    );
+    h.backend
+        .file_results
+        .lock()
+        .unwrap()
+        .push(FileDialogResult {
+            request_id: request.request_id,
+            kind: request.kind,
+            path: Some(PathBuf::from("highlight")),
+        });
+    h.idle();
+    assert!(
+        matches!(h.backend.video_commands.lock().unwrap().as_slice(),
+        [(_, VideoCommand::ExportReplayClip { event_id: id, camera: 1, speed, output_path })]
+            if *id == event_id && (*speed - 0.50).abs() < f32::EPSILON && output_path == &PathBuf::from("highlight.mp4"))
+    );
+
+    replay_telemetry(&mut h, &mut studio, true);
+    h.text_pos("Exporting...");
+    h.press_control("Export");
+    assert!(h.backend.file_requests.lock().unwrap().is_empty());
+    h.press_control("Clear Bank");
+    assert_eq!(
+        h.apply_commands(&mut studio),
+        [CoreCommand::ClearReplayBank { bank: 7 }]
+    );
+    h.text_pos("B8 (0)");
 }
 
 #[test]

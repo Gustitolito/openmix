@@ -863,19 +863,21 @@ impl CompositorContext {
                 continue;
             };
             let resident = entry.resident;
-            // TitleSource uploads egui-compatible RGBA. Share that view directly,
-            // without another full-canvas resolve, allocation, or GPU readback.
+            // TitleSource and ReplaySource produce display-ready RGBA. Share the
+            // native view without another resolve, allocation, or GPU readback.
             let plane = entry
                 .planes
                 .as_ref()
                 .filter(|slab| {
-                    record.kind() == openmix_core::InputKind::Title
-                        && slab.key.0 == crate::CompositorPixelFormat::Rgba8
+                    matches!(
+                        record.kind(),
+                        openmix_core::InputKind::Title | openmix_core::InputKind::Replay
+                    ) && slab.key.0 == crate::CompositorPixelFormat::Rgba8
                 })
                 .and_then(|slab| slab.planes.first())
                 .map(|texture| texture.id);
-            if entry.title_plane_id != plane {
-                entry.title_plane_id = plane;
+            if entry.display_plane_id != plane {
+                entry.display_plane_id = plane;
                 self.surfaces_dirty = true;
             }
             self.resources.inputs.ensure_norm(
@@ -1064,7 +1066,7 @@ impl CompositorContext {
                 entry.generation,
                 &entry.thumb_stable,
             ));
-            if let Some(id) = entry.title_plane_id
+            if let Some(id) = entry.display_plane_id
                 && let Some(plane) = entry.planes.as_ref().and_then(|p| p.planes.first())
             {
                 handles.push(stable_handle(SurfaceTarget::Input(entry.id), id, plane));
@@ -1246,7 +1248,7 @@ impl CompositorContext {
                     .resources
                     .inputs
                     .entry(self.resources.inputs.handle(id)?)?;
-                entry.title_plane_id?;
+                entry.display_plane_id?;
                 entry.planes.as_ref()?.planes.first()?
             }
             SurfaceTarget::InputThumbnail(id) => {

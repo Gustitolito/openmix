@@ -2,6 +2,7 @@ mod add;
 mod call;
 mod data;
 mod output;
+mod replay;
 mod settings;
 mod shortcuts;
 mod title;
@@ -9,6 +10,7 @@ mod title;
 pub(crate) use add::AddInputDraft;
 pub(crate) use data::DataDraft;
 pub(crate) use output::{route_choice, route_name};
+pub(crate) use replay::ReplayDraft;
 pub(crate) use settings::{crop_fields, transform_fields};
 pub(crate) use shortcuts::ShortcutDraft;
 pub(crate) use title::TitleDraft;
@@ -28,6 +30,7 @@ impl StudioApp {
             ActiveModal::AddInput => "Add Input",
             ActiveModal::TitleEditor { .. } => "Title Editor",
             ActiveModal::DataSources => "Data Sources",
+            ActiveModal::ReplayController => "Replay Controller",
             ActiveModal::CallManager { .. } => "Call Manager",
             ActiveModal::InputSettings { .. } => "Input Settings",
             ActiveModal::BusDsp { .. } => "Bus DSP",
@@ -43,12 +46,14 @@ impl StudioApp {
             .default_width(match modal {
                 ActiveModal::TitleEditor { .. } => 620.0,
                 ActiveModal::DataSources => 680.0,
+                ActiveModal::ReplayController => 760.0,
                 _ => 540.0,
             })
             .default_height(
                 match modal {
                     ActiveModal::TitleEditor { .. } => 920.0_f32,
                     ActiveModal::DataSources => 720.0,
+                    ActiveModal::ReplayController => 840.0,
                     ActiveModal::AddInput => 640.0,
                     _ => 420.0,
                 }
@@ -81,6 +86,7 @@ impl StudioApp {
             ActiveModal::AddInput => self.add_modal(ui, snapshot),
             ActiveModal::TitleEditor { input_id } => self.title_editor(ui, snapshot, input_id),
             ActiveModal::DataSources => self.data_sources(ui, snapshot),
+            ActiveModal::ReplayController => self.replay_controller(ui, snapshot),
             ActiveModal::CallManager { input_id } => self.call_manager(ui, snapshot, input_id),
             ActiveModal::InputSettings { input_id, tab } => {
                 self.input_settings(ui, snapshot, input_id, tab);
