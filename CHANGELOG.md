@@ -4,6 +4,13 @@ All notable changes to OpenMix are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-14
+
+### Fixed
+
+- **Animated Title Motion Alignment (`openmix-video`):** Locked spatial intro/outro motion (`SlideUp`, `SlideDown`, `SlideLeft`, `SlideRight`, `ScalePop`, `WipeLeft`, `WipeRight`) uniformly across the entire SVG graphic so background shapes and staggered text (`data-openmix-delay-ms`) never drift out of alignment during transitions; per-element delays now animate smoothly in opacity inside their aligned containers.
+- **Title Editor Safe Margins Labels (`openmix-ui`):** Centered the `90% Action` and `80% Title` guide badges along the top edge of their dashed frames so they no longer overlap the default top-left `Scoreboard` template in the editor preview.
+
 ## [0.4.0] - 2026-12-14
 
 **Animated Titles, Graphics & Live Data Sources** (Issue `#7`).

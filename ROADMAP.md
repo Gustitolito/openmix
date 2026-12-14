@@ -58,6 +58,12 @@ OpenMix follows [Semantic Versioning](https://semver.org/):
 
 ---
 
+## Shipped — `v0.4.1` — Animated Title Motion Alignment Fix
+
+- [x] Keep staggered animated title elements (`data-openmix-delay-ms`) spatially locked to their background geometry across all slide, scale, and wipe transitions, and center Title Editor Safe Margin guide badges clear of top-left templates.
+
+---
+
 ## `v0.5.0` — Instant Replay & Multi-Camera Buffer
 
 - [ ] **Multi-Camera Rolling Disk/RAM Buffer:** Continuous synchronized capture of up to 4 inputs for instant playback.
