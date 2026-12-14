@@ -213,7 +213,6 @@ impl ReplayCoordinator {
 }
 impl Drop for ReplayCoordinator {
     fn drop(&mut self) {
-        self.hub.halted.store(true, Ordering::Release);
         self.senders.clear();
         for worker in self.workers.drain(..) {
             let _ = worker.join();

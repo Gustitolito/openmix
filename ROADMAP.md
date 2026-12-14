@@ -64,10 +64,10 @@ OpenMix follows [Semantic Versioning](https://semver.org/):
 
 ---
 
-## `v0.5.0` — Instant Replay & Multi-Camera Buffer
+## Shipped — `v0.5.0` — Instant Replay & Multi-Camera Buffer
 
-- [ ] **Multi-Camera Rolling Disk/RAM Buffer:** Continuous synchronized capture of up to 4 inputs for instant playback.
-- [ ] **Replay Events & Slow Motion:** Mark In/Out hotkeys, variable speed playback (`0.25x`–`1.0x`), replay playlists/highlights, and stinger transitions in/out of replay.
+- [x] **Multi-Camera Rolling Disk/RAM Buffer:** Continuous synchronized capture of up to 4 inputs into bounded RAM or segmented `.omxr` disk buffers with event pinning and multi-consumer audio tapping.
+- [x] **Replay Events & Slow Motion:** Mark In/Out and quick-mark (`-5s`/`-10s`/`-20s`) hotkeys, variable speed playback (`0.10x`–`1.00x`) with frame blending, instant camera angle switching, 8 highlight banks/playlists, Stinger transitions in/out with auto-return to live, MP4/MKV/MOV clip export, Web Controller Replay tab, and Desktop Replay Controller UI.
 
 ---
 

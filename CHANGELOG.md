@@ -4,6 +4,26 @@ All notable changes to OpenMix are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-14
+
+**Instant Replay & Multi-Camera Rolling Buffer** (Issue `#8`).
+
+### Added
+
+- **Synchronized 4-Camera Rolling Buffer (`openmix-core`, `openmix-video`):**
+  - First-class `InputKind::Replay` channels (`Replay A` and `Replay B`) backed by up to 4 synchronized studio camera lanes on the rational `MasterClock` timeline, persisted backward-compatibly in `.omx` presets (`schema_version = 1`).
+  - Dual rolling storage backends: bounded **RAM** ring buffer (`max_memory_mb` + `buffer_seconds`) and segmented **Disk** `.omxr` store (5-second rotating segments with `O(log N)` binary-search random seek, `fs2` free-disk floor protection, and automatic shutdown cleanup).
+  - Non-blocking per-camera JPEG encode workers (`Native` / `720p` / `540p`, zero `FrameBufferPool` slab retention) and automatic **event pinning** so rolling eviction never destroys saved highlights.
+  - Multi-consumer `InputAudioRelay` allowing **ISO Recorder** and **Instant Replay** to simultaneously tap 48 kHz stereo PCM from the same camera inputs without sample starvation.
+- **Slow-Motion Playback, Highlight Banks, Stingers & Clip Export (`openmix-core`, `openmix-video`):**
+  - Variable slow-motion playback (`0.10x`–`1.00x`, presets `0.25x`/`0.50x`/`0.75x`/`1.00x`) with linear frame-blending (`Blend` / `Nearest`), 2-frame decode caching, frame-accurate `-1f`/`+1f` stepping, instant mid-playback camera-angle switching (`Cam 1`–`Cam 4`), live-follow mode, and selectable audio modes (`MuteInSlowMo`, `TimeScaled`, `Muted`).
+  - Eight highlight banks (`B1`–`B8`), `Mark In`/`Mark Out`, instant `-5s`/`-10s`/`-20s` quick marks, inline clip trimming, sequential highlight playlist playback, configurable Transition In/Out (including `Stinger 1`–`4`), and automatic return to the live Program input on completion.
+  - Background FFmpeg clip export (`MP4` / `MKV` / `MOV`) with strict path-traversal and directory-sandbox enforcement.
+- **Replay Control API, Mobile Web Controller & Desktop UI (`openmix-api`, `openmix-compositor`, `openmix-ui`, `openmix-app`):**
+  - 27 `Category::Replay` shortcut functions, 10 native REST endpoints under `/api/v1/replay/*`, live WebSocket replay state frames, legacy XML `<replay>` telemetry, and a bilingual (`EN`/`PT-BR`) **Replay** tab in the mobile Web Controller (`/controller`) under strict SHA-256 CSP.
+  - Zero-copy full-resolution GPU preview (`SurfaceTarget::Input`) for Replay inputs in `openmix-compositor`.
+  - Dedicated Desktop **Replay Controller** modal (accessible from Top Bar, Footer status pill, and Input Rack) with live GPU monitor, interactive scrub timeline, 4 clickable live camera angle tiles, transport/speed/mark deck, highlight banks, setup drawer, and native folder/export dialogs.
+
 ## [0.4.1] - 2026-12-14
 
 ### Fixed
