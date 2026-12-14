@@ -32,7 +32,7 @@ use crate::{
     video::VideoBridge,
 };
 
-type Dialog = mpsc::Receiver<FileDialogResult>;
+type Dialog = (FileDialogRequest, mpsc::Receiver<FileDialogResult>);
 
 /// Desktop controls and read models backed by the same production actor as the API.
 #[derive(Debug)]
@@ -197,7 +197,8 @@ impl UiBackend for AppUiBackend {
 
     fn request_file_dialog(&self, request: FileDialogRequest) {
         if let Some(ctx) = self.context.lock().clone() {
-            self.dialogs.lock().push(spawn_file_dialog(request, ctx));
+            let receiver = spawn_file_dialog(request.clone(), ctx);
+            self.dialogs.lock().push((request, receiver));
         }
     }
 
@@ -205,13 +206,21 @@ impl UiBackend for AppUiBackend {
         let mut completed = Vec::new();
         self.dialogs
             .lock()
-            .retain(|dialog| match dialog.try_recv() {
+            .retain(|(request, dialog)| match dialog.try_recv() {
                 Ok(result) => {
                     completed.push(result);
                     false
                 }
                 Err(mpsc::TryRecvError::Empty) => true,
-                Err(mpsc::TryRecvError::Disconnected) => false,
+                // Release the pending request even if the native picker exits early.
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    completed.push(FileDialogResult {
+                        request_id: request.request_id,
+                        kind: request.kind.clone(),
+                        path: None,
+                    });
+                    false
+                }
             });
         completed
     }

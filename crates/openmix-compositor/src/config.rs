@@ -132,6 +132,8 @@ pub enum SurfaceTarget {
     Preview(MixId),
     Multiview,
     InputThumbnail(InputId),
+    /// Native premultiplied RGBA title plane, before mixer transforms.
+    Input(InputId),
     /// Full-canvas resolved input for fullscreen output 1 or 2.
     Fullscreen(u8),
 }

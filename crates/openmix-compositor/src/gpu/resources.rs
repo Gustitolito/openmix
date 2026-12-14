@@ -138,7 +138,9 @@ impl PlaneSlab {
                     layout.tex_width,
                     layout.rows,
                     tex_format,
-                    wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_DST
+                        | wgpu::TextureUsages::COPY_SRC,
                 )
             })
             .collect();
@@ -154,6 +156,7 @@ impl PlaneSlab {
 pub struct PoolEntry {
     pub id: InputId,
     pub planes: Option<PlaneSlab>,
+    pub title_plane_id: Option<u64>,
     pub norm: Option<GpuTexture>,
     pub canvas: GpuTexture,
     pub thumb_work: GpuTexture,
@@ -281,6 +284,7 @@ impl InputTexturePool {
         let entry = PoolEntry {
             id,
             planes: None,
+            title_plane_id: None,
             norm: None,
             canvas: set.canvas,
             thumb_work: set.thumb_work,
@@ -363,7 +367,12 @@ impl InputTexturePool {
         let slab = self
             .free_planes
             .iter()
-            .position(|(serial, slab)| *serial <= self.completed_submission && slab.key == key)
+            .position(|(serial, slab)| {
+                // An editor may still be sampling a retired title plane.
+                *serial <= self.completed_submission
+                    && slab.key == key
+                    && slab.planes.iter().all(|p| Arc::strong_count(&p.view) == 1)
+            })
             .map_or_else(
                 || PlaneSlab::new(device, format, width, height),
                 |i| self.free_planes.swap_remove(i).1,

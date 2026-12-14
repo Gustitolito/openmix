@@ -4,6 +4,7 @@ use openmix_core::{
     DataBindingTargetKind, DataFieldBinding, DynamicFieldUpdate, InputDynamicFields,
 };
 use serde_json::Value;
+use std::path::Component;
 
 fn primitive(value: &Value) -> String {
     match value {
@@ -77,10 +78,7 @@ impl CsvTable {
 
     #[must_use]
     pub fn value(&self, row: usize, selector: &str) -> Option<&str> {
-        let index = selector.parse().ok().or_else(|| {
-            if !self.has_header {
-                return None;
-            }
+        let header = if self.has_header {
             self.row(0).position(|s| s == selector).or_else(|| {
                 let folded = selector.to_lowercase();
                 self.row(0).position(|s| {
@@ -91,7 +89,10 @@ impl CsvTable {
                     }
                 })
             })
-        })?;
+        } else {
+            None
+        };
+        let index = header.or_else(|| selector.parse().ok())?;
         self.row(row.checked_add(usize::from(self.has_header))?)
             .nth(index)
     }
@@ -265,12 +266,12 @@ pub(super) fn change(
         // The renderer treats a dynamic image as an operator override. A feed
         // must not grant itself that privilege by supplying an absolute path.
         let path = std::path::Path::new(&value);
-        if path.has_root()
-            || matches!(
-                path.components().next(),
-                Some(std::path::Component::Prefix(_))
+        if path.components().any(|part| {
+            matches!(
+                part,
+                Component::RootDir | Component::Prefix(_) | Component::ParentDir
             )
-        {
+        }) {
             value.clone_from(&binding.fallback);
         }
     }

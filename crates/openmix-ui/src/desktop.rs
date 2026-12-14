@@ -162,6 +162,15 @@ pub fn spawn_file_dialog(
             FileDialogKind::SelectImageFolder
             | FileDialogKind::SelectRecordDirectory
             | FileDialogKind::SelectIsoDirectory => dialog.pick_folder(),
+            FileDialogKind::SelectTitleTemplate => {
+                dialog.add_filter("SVG template", &["svg"]).pick_file()
+            }
+            FileDialogKind::SelectTitleImage => dialog
+                .add_filter("Title image", &["png", "jpg", "jpeg", "webp"])
+                .pick_file(),
+            FileDialogKind::SelectDataSourceFile => dialog
+                .add_filter("Data file", &["json", "csv", "tsv"])
+                .pick_file(),
             FileDialogKind::SelectMediaFile
             | FileDialogKind::SelectImageOrFolder
             | FileDialogKind::SelectAudioFile => dialog.pick_file(),

@@ -57,6 +57,14 @@ fn selectors_and_primitive_formats() {
 }
 
 #[test]
+fn csv_numeric_headers_take_precedence_over_column_indices() {
+    let table = parse_csv("2025,0,name\n42,7,team", ',', true);
+    assert_eq!(table.value(0, "2025"), Some("42"));
+    assert_eq!(table.value(0, "0"), Some("7"));
+    assert_eq!(table.value(0, "2"), Some("team"));
+}
+
+#[test]
 fn csv_quotes_columns_counts_and_preview() {
     let table = parse_csv(
         "Name;name;Notes\r\n\"A;B\";C;\"said \"\"Hi\"\"\r\nagain\"\r\nD;E;\n",
@@ -113,12 +121,14 @@ fn formats_and_color_channels() {
 }
 
 #[test]
-fn image_feeds_cannot_choose_an_absolute_operator_override() {
+fn image_feeds_reject_absolute_paths_and_parent_components() {
     let mut b = binding(DataSourceId::new(), InputId::new());
     b.target_kind = DataBindingTargetKind::Image;
     b.fallback = "safe.png".into();
     for (source, expected) in [
         ("/private/file.png", "safe.png"),
+        ("../private.png", "safe.png"),
+        ("team/../private.png", "safe.png"),
         ("team/logo.png", "team/logo.png"),
     ] {
         let payload = Payload::Json(json!({"name": source}));

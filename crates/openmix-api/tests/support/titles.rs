@@ -58,6 +58,24 @@ async fn title_and_feed_routes_require_authorization() {
 }
 
 #[tokio::test]
+async fn malformed_source_ids_return_json_errors() {
+    let fixture = Fixture::new(controller_bearer_config(), 256).await;
+    let server = fixture.start().await;
+    for (method, suffix) in [("DELETE", ""), ("POST", "/refresh"), ("POST", "/row")] {
+        let path = format!("data-sources/bad-id{suffix}");
+        let response = request(&server, method, &path, json!({"row":0})).await;
+        assert_eq!(response.status(), 400);
+        assert_eq!(
+            response.json(),
+            json!({
+                "ok":false, "code":"InvalidParameter", "message":"invalid parameter 'id': expected a UUID"
+            })
+        );
+    }
+    fixture.finish(server).await;
+}
+
+#[tokio::test]
 async fn templates_and_title_transport() {
     let fixture = Fixture::new(controller_bearer_config(), 256).await;
     let server = fixture.start().await;
