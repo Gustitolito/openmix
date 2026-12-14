@@ -209,8 +209,26 @@ fn trigger(source: &mut TitleSource, phase: Phase) {
 #[test]
 fn catalog_schemas_and_premultiplied_frames() {
     assert_eq!(BUILTIN_TITLE_TEMPLATES.len(), 6);
-    for item in BUILTIN_TITLE_TEMPLATES {
+    let catalog = openmix_core::title::BUILTIN_TITLE_TEMPLATE_CATALOG;
+    assert_eq!(catalog.len(), BUILTIN_TITLE_TEMPLATES.len());
+    for (item, info) in BUILTIN_TITLE_TEMPLATES.iter().zip(catalog) {
         let schema = inspect_title_template(item.id).unwrap();
+        assert_eq!(
+            (item.id, item.name, item.description),
+            (info.id, info.name, info.description)
+        );
+        assert_eq!(schema.has_ticker, info.has_ticker);
+        for (fields, keys) in [
+            (
+                info.text_fields,
+                schema.text_fields.keys().collect::<Vec<_>>(),
+            ),
+            (info.color_fields, schema.color_fields.keys().collect()),
+            (info.image_fields, schema.image_fields.keys().collect()),
+        ] {
+            assert_eq!(fields.len(), keys.len());
+            assert!(keys.iter().all(|k| fields.contains(&k.as_str())));
+        }
         assert!(schema.color_fields.contains_key("accent"));
         assert!(schema.text_fields.len() >= 2);
         assert_eq!(schema.has_ticker, item.id == "builtin://breaking-ticker");

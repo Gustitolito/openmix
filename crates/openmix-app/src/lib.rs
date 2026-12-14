@@ -22,7 +22,7 @@ use openmix_compositor::{
     ReadbackFrame,
 };
 use openmix_core::{ProductionSettings, StudioStore};
-use openmix_video::{CallServerConfig, OutputSinkConfig};
+use openmix_video::{CallServerConfig, DataSourceManager, OutputSinkConfig};
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
@@ -54,6 +54,7 @@ pub struct StudioRuntime {
     api: Option<ApiServerHandle>,
     actor: Option<JoinHandle<()>>,
     renderer: Option<JoinHandle<()>>,
+    data: Option<JoinHandle<()>>,
 }
 
 impl StudioRuntime {
@@ -86,11 +87,7 @@ impl StudioRuntime {
         .await??;
         let compositor_config =
             compositor_config(&engine.state().production, engine.state().inputs.len());
-        let compositor = if let Some((device, queue)) = gpu {
-            CompositorContext::from_shared_device(device, queue, compositor_config)?
-        } else {
-            tokio::task::spawn_blocking(move || open_headless_device(compositor_config)).await??
-        };
+        let compositor = open_compositor(compositor_config, gpu).await?;
 
         let shutdown = CancellationToken::new();
         let stop_on_error = shutdown.clone().drop_guard();
@@ -159,6 +156,11 @@ impl StudioRuntime {
                 render_backend.repaint();
             }
         });
+        let data = DataSourceManager::spawn(
+            backend.gateway.store.clone(),
+            backend.gateway.clone(),
+            shutdown.child_token(),
+        );
         let _ = stop_on_error.disarm();
         Ok(Self {
             backend,
@@ -166,6 +168,7 @@ impl StudioRuntime {
             api,
             actor: Some(actor),
             renderer: Some(renderer),
+            data: Some(data),
         })
     }
 
@@ -204,14 +207,16 @@ impl StudioRuntime {
         let actor = self.actor.take();
         let renderer = self.renderer.take();
         let api = self.api.take();
-        let (actor, renderer, api) = tokio::join!(join(actor), join(renderer), async {
-            if let Some(api) = api {
-                api.wait().await?;
-            }
-            Ok::<(), openmix_api::ApiError>(())
-        });
+        let (actor, renderer, data, api) =
+            tokio::join!(join(actor), join(renderer), join(self.data.take()), async {
+                if let Some(api) = api {
+                    api.wait().await?;
+                }
+                Ok::<(), openmix_api::ApiError>(())
+            });
         actor?;
         renderer?;
+        data?;
         api?;
         Ok(())
     }
@@ -258,6 +263,18 @@ fn preset_format(path: &Path) -> Result<openmix_core::PresetFormat, AppError> {
         Some("json") => Ok(PresetFormat::Json),
         _ => Err(std::io::Error::other("Presets require a .json or .toml extension").into()),
     }
+}
+
+async fn open_compositor(
+    config: CompositorConfig,
+    gpu: Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)>,
+) -> Result<CompositorContext, AppError> {
+    let compositor = if let Some((device, queue)) = gpu {
+        CompositorContext::from_shared_device(device, queue, config)?
+    } else {
+        tokio::task::spawn_blocking(move || open_headless_device(config)).await??
+    };
+    Ok(compositor)
 }
 
 fn open_headless_device(config: CompositorConfig) -> Result<CompositorContext, CompositorError> {

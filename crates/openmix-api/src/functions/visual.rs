@@ -1,6 +1,6 @@
 use super::{Resolve, clear_value, integer, on_off, pair, resolve_input};
 use crate::{ApiError, http::query::parse_hex_rgba};
-use openmix_core::{CoreCommand as C, LayerConfig, LayerSlot};
+use openmix_core::{CoreCommand as C, DataSourceId, LayerConfig, LayerSlot, TitlePlaybackPhase};
 
 fn slot(raw: &str) -> Result<LayerSlot, ApiError> {
     LayerSlot::from_number(integer(raw)?)
@@ -102,14 +102,6 @@ pub(super) fn commands(r: &Resolve<'_>) -> Result<Vec<C>, ApiError> {
 }
 
 pub(super) fn title(r: &Resolve<'_>) -> Result<Vec<C>, ApiError> {
-    if matches!(r.name, "PauseRender" | "ResumeRender") {
-        return Ok(Vec::new());
-    }
-    if r.name.contains("Visible") {
-        return Err(ApiError::Unsupported(
-            "title field visibility toggles are not supported in v1".into(),
-        ));
-    }
     let input = r.record()?;
     let id = input.id;
     let fields = &input.dynamic_fields;
@@ -125,6 +117,31 @@ pub(super) fn title(r: &Resolve<'_>) -> Result<Vec<C>, ApiError> {
         }
     };
     Ok(vec![match r.name {
+        "PauseRender" | "ResumeRender" => C::SetTitleRenderPaused {
+            id,
+            paused: r.name == "PauseRender",
+        },
+        "TitlePlayIntro" | "TitlePlayOutro" => C::TriggerTitleAnimation {
+            id,
+            phase: if r.name == "TitlePlayIntro" {
+                TitlePlaybackPhase::Intro
+            } else {
+                TitlePlaybackPhase::Outro
+            },
+        },
+        name if name.starts_with("SetTextVisible") || name.starts_with("SetImageVisible") => {
+            let field_name = if name.starts_with("SetText") {
+                field(index.and_then(|i| fields.text.keys().nth(i)), "Text")
+            } else {
+                field(index.and_then(|i| fields.image.keys().nth(i)), "Image")
+            };
+            let visible = on_off(name, !fields.hidden_fields.contains(&field_name));
+            C::SetInputFieldVisibility {
+                id,
+                field_name,
+                visible,
+            }
+        }
         "SetText" => C::SetInputTextField {
             id,
             field_name: field(index.and_then(|i| fields.text.keys().nth(i)), "Text"),
@@ -141,6 +158,37 @@ pub(super) fn title(r: &Resolve<'_>) -> Result<Vec<C>, ApiError> {
             rgba: parse_hex_rgba(r.value)?,
         },
     }])
+}
+
+pub(super) fn data_source(r: &Resolve<'_>) -> Result<C, ApiError> {
+    let (name, row) = if r.name == "DataSourceSelectRow" {
+        let (source, row) = r
+            .value
+            .rsplit_once(',')
+            .ok_or_else(|| ApiError::invalid("Value", "expected source,row"))?;
+        (source.trim(), integer(row)?)
+    } else {
+        (r.value.trim(), 0)
+    };
+    let sources = &r.snapshot.data_sources;
+    let uuid = uuid::Uuid::parse_str(name).ok().map(DataSourceId);
+    let id = sources
+        .iter()
+        .find(|s| Some(s.id) == uuid)
+        .or_else(|| sources.iter().find(|s| s.name == name))
+        .or_else(|| {
+            let folded = name.to_lowercase();
+            sources.iter().find(|s| s.name.to_lowercase() == folded)
+        })
+        .ok_or_else(|| ApiError::invalid("Value", "unknown data source"))?
+        .id;
+    Ok(match r.name {
+        "DataSourceSelectRow" => C::SetDataSourceRow { id, row },
+        "DataSourceRefresh" => C::RequestDataSourceRefresh { id },
+        "DataSourceNextRow" => C::StepDataSourceRow { id, delta: 1 },
+        "DataSourcePreviousRow" => C::StepDataSourceRow { id, delta: -1 },
+        _ => unreachable!("data source catalog"),
+    })
 }
 
 fn correction(r: &Resolve<'_>, input: &openmix_core::InputRecord) -> Result<C, ApiError> {

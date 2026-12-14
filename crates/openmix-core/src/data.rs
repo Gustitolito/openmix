@@ -200,16 +200,31 @@ fn serialize_public_kind<S: serde::Serializer>(
 
 impl DataSourceKind {
     // An editor can round-trip a public record without knowing its credentials.
+    pub(crate) fn restore_redacted_url(&mut self, previous: &Self) {
+        match (self, previous) {
+            (Self::HttpJson { url, .. }, Self::HttpJson { url: stored, .. })
+            | (Self::WebSocketJson { url }, Self::WebSocketJson { url: stored })
+                if url == REDACTED_VALUE =>
+            {
+                url.clone_from(stored);
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn restore_redacted_headers(&mut self, previous: &Self) {
         if let (
-            Self::HttpJson { headers, .. },
+            Self::HttpJson { headers, url, .. },
             Self::HttpJson {
-                headers: stored, ..
+                headers: stored,
+                url: old_url,
+                ..
             },
         ) = (self, previous)
         {
             for (name, value) in headers {
-                if value == REDACTED_VALUE
+                if url == old_url
+                    && value == REDACTED_VALUE
                     && let Some(old) = stored.get(name)
                 {
                     value.clone_from(old);
@@ -219,6 +234,11 @@ impl DataSourceKind {
     }
 
     fn redact(&mut self) {
+        if let Self::HttpJson { url, .. } | Self::WebSocketJson { url } = self
+            && url.contains(['?', '#', '@'])
+        {
+            *url = REDACTED_VALUE.into();
+        }
         if let Self::HttpJson { headers, .. } = self {
             for (name, value) in headers {
                 if sensitive(name) {
@@ -257,19 +277,8 @@ impl fmt::Debug for DataSourceKind {
                 poll_interval_ms,
                 ..
             } => {
-                let safe: BTreeMap<_, _> = headers
-                    .iter()
-                    .map(|(k, v)| {
-                        (
-                            k,
-                            if sensitive(k) {
-                                REDACTED_VALUE
-                            } else {
-                                v.as_str()
-                            },
-                        )
-                    })
-                    .collect();
+                let safe: BTreeMap<_, _> =
+                    headers.keys().map(|key| (key, REDACTED_VALUE)).collect();
                 f.debug_struct("HttpJson")
                     .field("url", &REDACTED_VALUE)
                     .field("headers", &safe)

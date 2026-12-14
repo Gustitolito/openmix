@@ -9,6 +9,7 @@ pub enum Category {
     Playback,
     Visual,
     Title,
+    DataSource,
     Output,
     Dynamic,
     Preset,
@@ -71,7 +72,8 @@ static CATALOG: std::sync::LazyLock<Vec<FunctionDefinition>> = std::sync::LazyLo
         Visual [Input] ColourCorrectionReset;
         Title [Input,Value,SelectedName,SelectedIndex] SetText SetImage SetColor SetTextColour;
         Title [Input,SelectedName,SelectedIndex] SetTextVisible SetTextVisibleOn SetTextVisibleOff SetImageVisible SetImageVisibleOn SetImageVisibleOff;
-        Title [Input] PauseRender ResumeRender;
+        Title [Input] PauseRender ResumeRender TitlePlayIntro TitlePlayOutro;
+        DataSource [Value] DataSourceNextRow DataSourcePreviousRow DataSourceSelectRow DataSourceRefresh;
         Output [] StartRecording StopRecording StartStopRecording StartExternal StopExternal StartStopExternal StartIsoRecord StopIsoRecord StartStopIsoRecord StartMultiCorder StopMultiCorder StartStopMultiCorder Fullscreen FullscreenOn FullscreenOff Fullscreen2 Fullscreen2On Fullscreen2Off NextPlayListEntry PreviousPlayListEntry;
         Output [Value,Channel] StartStreaming StopStreaming StartStopStreaming;
         Output [Input,Value] SetOutputFullscreen SetOutputFullscreen2 SnapshotInput;

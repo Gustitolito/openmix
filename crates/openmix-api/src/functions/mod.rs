@@ -166,6 +166,7 @@ impl ApiDispatcher {
                 Category::Playback => input::commands(&context)?,
                 Category::Visual => visual::commands(&context)?,
                 Category::Title => visual::title(&context)?,
+                Category::DataSource => vec![visual::data_source(&context)?],
                 Category::Output | Category::Preset if file_action => {
                     if let Some(command) = self.file_action(&context).await? {
                         let _guard = self.mutation_guard().await?;

@@ -2,6 +2,7 @@
 mod calls;
 mod controller;
 pub mod query;
+mod titles;
 mod websocket;
 
 pub(crate) use controller::TicketCache;
@@ -56,6 +57,19 @@ pub(crate) fn router(state: &Arc<ServerState>) -> Result<Router, ApiError> {
         .route("/api/v1/calls/{input_id}/rotate", post(calls::rotate))
         .route("/api/v1/calls/{input_id}/kick", post(calls::kick))
         .route("/api/v1/calls/{input_id}/cue", post(calls::cue))
+        .route("/api/v1/titles/templates", get(titles::templates))
+        .route("/api/v1/titles/{input}/animation", post(titles::animation))
+        .route(
+            "/api/v1/data-sources",
+            get(titles::sources).post(titles::upsert),
+        )
+        .route("/api/v1/data-sources/{id}", delete(titles::remove))
+        .route("/api/v1/data-sources/{id}/row", post(titles::row))
+        .route("/api/v1/data-sources/{id}/refresh", post(titles::refresh))
+        .route(
+            "/api/v1/data-bindings",
+            post(titles::bind).delete(titles::unbind),
+        )
         .route("/api/v1/command", post(command))
         .route("/api/v1/functions", get(functions))
         .route("/api/v1/shortcuts", get(list_rules).post(upsert_rule))
