@@ -42,6 +42,7 @@ pub(crate) enum Request {
 
 #[derive(Debug)]
 pub(crate) struct Gateway {
+    pub(crate) camera: Arc<openmix_video::NativeVirtualCameraBackend>,
     pub(crate) store: StudioStore,
     pub(crate) commands: mpsc::Sender<Request>,
     events: broadcast::Sender<StudioEvent>,
@@ -59,6 +60,7 @@ impl Gateway {
         let (ticks, _) = watch::channel(0);
         (
             Arc::new(Self {
+                camera: Arc::default(),
                 store: StudioStore::new(snapshot),
                 commands,
                 events,
@@ -171,7 +173,9 @@ impl Actor {
         render: watch::Sender<Option<(u64, Arc<VideoTelemetrySnapshot>)>>,
         config: &AppConfig,
     ) -> Result<Self, VideoError> {
+        audio.sync_captures(&gateway.snapshot());
         let mut video = VideoEngine::builder()
+            .with_external_output_backend(gateway.camera.clone())
             .with_audio_bridge(audio.clone())
             .with_reference_clock(audio.clone())
             .with_compositor_sink(bridge.clone())
@@ -283,6 +287,7 @@ impl Actor {
         }
         if self.gateway.snapshot().revision != outcome.revision {
             let snapshot = Arc::new(self.engine.snapshot());
+            self.audio.sync_captures(&snapshot);
             self.gateway.store.publish_snapshot(snapshot.clone());
             let _ = self.video.notify_snapshot(snapshot);
         }

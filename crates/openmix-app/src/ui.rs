@@ -54,6 +54,10 @@ pub struct AppUiBackend {
 }
 
 impl AppUiBackend {
+    #[must_use]
+    pub fn virtual_camera(&self) -> &openmix_video::NativeVirtualCameraBackend {
+        &self.gateway.camera
+    }
     pub(crate) fn new(
         gateway: Arc<Gateway>,
         video: Arc<VideoBridge>,

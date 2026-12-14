@@ -147,10 +147,10 @@ impl Drop for WasapiBackend {
     }
 }
 
-struct Com;
+pub(crate) struct Com;
 
 impl Com {
-    fn init() -> windows::core::Result<Self> {
+    pub(crate) fn init() -> windows::core::Result<Self> {
         // SAFETY: All endpoint and stream objects stay on this COM-initialized thread.
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
@@ -296,7 +296,7 @@ impl Drop for NotificationSubscription {
     }
 }
 
-fn device(id: Option<&str>) -> windows::core::Result<IMMDevice> {
+pub(crate) fn device(id: Option<&str>) -> windows::core::Result<IMMDevice> {
     // SAFETY: The caller holds a COM guard and the optional endpoint string is NUL-terminated.
     unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
@@ -657,13 +657,23 @@ fn loopback_loop(producer: &mut AudioInputProducer, endpoint: Option<&str>, stop
     }
 }
 
-#[allow(clippy::cast_ptr_alignment)]
 fn pump_loopback(
     producer: &mut AudioInputProducer,
     endpoint: Option<&str>,
     stop: &AtomicBool,
 ) -> windows::core::Result<()> {
     let device = device(endpoint)?;
+    // SAFETY: COM is initialized and device is a live render endpoint.
+    let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None)? };
+    pump_capture(producer, stop, client, || true)
+}
+#[allow(clippy::cast_ptr_alignment)]
+pub(crate) fn pump_capture(
+    producer: &mut AudioInputProducer,
+    stop: &AtomicBool,
+    client: IAudioClient,
+    mut alive: impl FnMut() -> bool,
+) -> windows::core::Result<()> {
     let channels = usize::from(producer.channels());
     let format = pcm_format(
         producer.sample_rate(),
@@ -674,7 +684,6 @@ fn pump_loopback(
     let event = Event::new()?;
     // SAFETY: The complete PCM format and event are valid for the initialized stream.
     let (client, capture) = unsafe {
-        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
         client.Initialize(
             AUDCLNT_SHAREMODE_SHARED,
             AUDCLNT_STREAMFLAGS_LOOPBACK
@@ -692,7 +701,7 @@ fn pump_loopback(
     let _priority = ProAudio::enter();
     let _started = Started::new(&client)?;
     let mut paced = Instant::now();
-    while !stop.load(Ordering::Acquire) {
+    while !stop.load(Ordering::Acquire) && alive() {
         let _ = event.wait(20)?;
         let mut received = false;
         // SAFETY: A packet is read only when available, and each successful GetBuffer

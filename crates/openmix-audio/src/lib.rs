@@ -1,4 +1,4 @@
-﻿//! Real-time multi-bus audio mixer and DSP engine for OpenMix.
+//! Real-time multi-bus audio mixer and DSP engine for OpenMix.
 //!
 //! The default build includes the deterministic and wall-clock Null drivers.
 //! Enable `cpal-backend` for portable hardware output or `wasapi-backend` on
@@ -13,6 +13,8 @@
     clippy::float_cmp
 )]
 
+mod app_audio;
+pub use app_audio::*;
 mod backend;
 mod control;
 mod dsp;
@@ -20,8 +22,12 @@ mod error;
 mod graph;
 mod meter;
 mod pcm;
+#[cfg(any(target_os = "linux", test))]
+pub mod pipewire_app;
 mod signal;
 mod types;
+#[cfg(all(windows, feature = "wasapi-backend"))]
+mod wasapi_process;
 
 pub use backend::*;
 pub use control::AudioController;

@@ -839,7 +839,7 @@ impl ActiveExternal {
                 self.frames_sent = self.frames_sent.saturating_add(1);
                 self.last_error = None;
             }
-            Err(_) => self.last_error = Some("external video delivery failed".into()),
+            Err(err) => self.last_error = Some(err.to_string()),
         }
         let (samples, start) = self
             .audio
@@ -1510,15 +1510,19 @@ impl Coordinator {
             .map_or(&defaults, |s| &s.outputs.external);
         let state = &snapshot.outputs.external;
         let config = &mut self.config.external;
-        if state.source != previous.source {
+        if config.backend == ExternalOutputBackendKind::VirtualCamera
+            || state.source != previous.source
+        {
             config.video_source = state.source;
         }
-        if state.virtual_camera_name != previous.virtual_camera_name
+        if state.virtual_camera_name != config.device_or_target_name
             && config.backend == ExternalOutputBackendKind::VirtualCamera
         {
             config
                 .device_or_target_name
                 .clone_from(&state.virtual_camera_name);
+            self.external.take();
+            self.external_requested = false;
         }
     }
 
@@ -1551,7 +1555,17 @@ impl Coordinator {
                 ExternalOutputBackendKind::VirtualCamera => self
                     .external_backend
                     .as_ref()
-                    .and_then(|backend| backend.open_output(config).ok()),
+                    .and_then(|backend| match backend.open_output(config) {
+                        Ok(sink) => Some(sink),
+                        Err(err) => {
+                            self.report(CoreCommand::ReportExternalOutputStatus {
+                                backend: "OpenMix Virtual Camera".into(),
+                                frames_sent: 0,
+                                last_error: Some(err.to_string()),
+                            });
+                            None
+                        }
+                    }),
             };
             if let Some(sink) = sink {
                 self.external = Some(ActiveExternal {

@@ -105,10 +105,10 @@ fn rt_zero_alloc_process_block() {
             .unwrap();
             sources.pop();
         }
+        COUNTS.with(|c| c.set(Some((0, 0))));
         for source in &mut sources {
             assert_eq!(source.push_interleaved(&pcm), BLOCK);
         }
-        COUNTS.with(|c| c.set(Some((0, 0))));
         graph.process_block(&mut left, &mut right);
         let (a, d) = COUNTS.with(|c| c.replace(None)).unwrap();
         total.0 += a;

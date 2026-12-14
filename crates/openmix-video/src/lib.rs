@@ -75,6 +75,20 @@ pub use synthetic::*;
 pub use title::*;
 pub use visual::*;
 
+#[cfg(windows)]
+#[allow(unsafe_code)]
+#[path = "vcam/shm_win.rs"]
+mod shm_win;
 #[cfg(test)]
 #[forbid(unsafe_code)]
 mod tests;
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+#[path = "vcam/v4l2.rs"]
+pub mod v4l2;
+pub mod vcam;
+#[cfg_attr(windows, allow(unsafe_code))]
+#[cfg_attr(not(windows), forbid(unsafe_code))]
+#[path = "vcam/windows_registration.rs"]
+pub mod windows_registration;
+pub use vcam::{NativeVirtualCameraBackend, VirtualCameraRuntimeSnapshot};

@@ -14,6 +14,7 @@ use parking_lot::Mutex;
 
 #[derive(Debug)]
 struct Session {
+    captures: Mutex<std::collections::HashMap<InputId, (openmix_core::InputSourceConfig, Capture)>>,
     engine: Mutex<AudioEngine>,
     clock: AudioClock,
 }
@@ -27,6 +28,7 @@ impl Session {
         let mut engine = AudioEngine::new(config, backend(config, force_null))?;
         engine.start()?;
         Ok(Self {
+            captures: Mutex::default(),
             clock: engine.clock(),
             engine: Mutex::new(engine),
         })
@@ -107,7 +109,84 @@ pub(crate) struct AudioBridge {
     force_null: bool,
 }
 
+#[derive(Debug)]
+enum Capture {
+    App(openmix_audio::AppAudioCaptureSource),
+    #[cfg(windows)]
+    Desktop(openmix_audio::WasapiLoopbackSource),
+}
+impl Drop for Capture {
+    fn drop(&mut self) {
+        match self {
+            Self::App(s) => s.stop(),
+            #[cfg(windows)]
+            Self::Desktop(s) => s.stop(),
+        }
+    }
+}
 impl AudioBridge {
+    pub(crate) fn sync_captures(&self, snapshot: &openmix_core::StudioSnapshot) {
+        let session = self.session.load();
+        let mut captures = session.captures.lock();
+        captures.retain(|id, (source, _)| {
+            snapshot
+                .inputs
+                .iter()
+                .any(|r| r.id == *id && r.source == *source)
+        });
+        for input in &snapshot.inputs {
+            let openmix_core::InputSourceConfig::AudioDevice {
+                device_id,
+                loopback,
+                app_audio,
+                sample_rate_hz,
+                ..
+            } = &input.source
+            else {
+                continue;
+            };
+            if captures.contains_key(&input.id)
+                || (app_audio.is_none() && (!cfg!(windows) || !*loopback))
+            {
+                continue;
+            }
+            let rate = sample_rate_hz.unwrap_or(session.clock.sample_rate());
+            let Ok(producer) = session
+                .engine
+                .lock()
+                .controller()
+                .attach_clocked_input_stream(input.id, rate, 2)
+            else {
+                continue;
+            };
+            let result = if let Some(spec) = app_audio {
+                openmix_audio::AppAudioCaptureSource::start(producer, spec.clone())
+                    .map(Capture::App)
+            } else {
+                #[cfg(windows)]
+                {
+                    openmix_audio::WasapiLoopbackSource::start(
+                        producer,
+                        (!device_id.is_empty() && device_id != "default")
+                            .then(|| device_id.clone()),
+                    )
+                    .map(Capture::Desktop)
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = device_id;
+                    continue;
+                }
+            };
+            match result {
+                Ok(source) => {
+                    captures.insert(input.id, (input.source.clone(), source));
+                }
+                Err(err) => tracing::warn!(%err,"Audio capture unavailable"),
+            }
+        }
+    }
+
     pub(crate) fn start(rate: u32, force_null: bool) -> Result<Self, AudioError> {
         Ok(Self {
             session: ArcSwap::from_pointee(Session::start(rate, force_null)?),
@@ -307,4 +386,46 @@ impl AudioBusTap for BusTap {
     fn dropped_frames(&self) -> u64 {
         self.consumer.dropped_frames()
     }
+}
+
+#[test]
+fn application_input_owns_one_worker_until_removal() {
+    use openmix_core::{
+        AppAudioTarget, CoreCommand, InputCategory, InputSourceConfig, ProductionSettings,
+        StudioEngine,
+    };
+    let audio = AudioBridge::start(48_000, true).unwrap();
+    let mut core = StudioEngine::new(ProductionSettings::default());
+    let id = InputId::new();
+    let added = core
+        .apply(CoreCommand::AddInput {
+            id: Some(id),
+            title: "Application".into(),
+            short_title: None,
+            category: InputCategory::None,
+            source: InputSourceConfig::AudioDevice {
+                device_id: "app".into(),
+                channels: 2,
+                sample_rate_hz: None,
+                loopback: true,
+                app_audio: Some(AppAudioTarget {
+                    process_name: "missing-openmix-app".into(),
+                    ..Default::default()
+                }),
+            },
+            insert_at: None,
+            auto_assign_bus: true,
+        })
+        .unwrap();
+    audio.apply(&added.audio_deltas).unwrap();
+    audio.sync_captures(&core.snapshot());
+    audio.sync_captures(&core.snapshot());
+    assert!(matches!(
+        audio.session.load().captures.lock().get(&id),
+        Some((_, Capture::App(_)))
+    ));
+    let removed = core.apply(CoreCommand::RemoveInput { id }).unwrap();
+    audio.apply(&removed.audio_deltas).unwrap();
+    audio.sync_captures(&core.snapshot());
+    assert_eq!(audio.session.load().captures.lock().len(), 0);
 }

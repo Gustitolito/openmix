@@ -329,6 +329,11 @@ impl Ingest {
         }
         Some(x)
     }
+    #[cfg(test)]
+    pub(crate) fn queued_frames(&self) -> usize {
+        self.ring.slots()
+    }
+
     pub(crate) fn begin(&mut self) {
         let mut available = self.ring.slots();
         if available > INGEST_CAP * 85 / 100 {

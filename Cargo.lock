@@ -3810,6 +3810,8 @@ dependencies = [
  "criterion 0.5.1",
  "openmix-core",
  "rtrb",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "uuid",
  "windows 0.54.0",
@@ -3883,6 +3885,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "openmix-vcam-win"
+version = "0.5.1"
+dependencies = [
+ "openmix-video",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "openmix-video"
 version = "0.5.1"
 dependencies = [
@@ -3897,6 +3908,7 @@ dependencies = [
  "fs2",
  "futures-util",
  "image",
+ "libc",
  "libloading",
  "mousiki",
  "openmix-call-server",
