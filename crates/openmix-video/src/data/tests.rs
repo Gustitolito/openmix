@@ -158,6 +158,19 @@ fn rejects_network_and_device_prefixes() {
     assert!(worker::local_path("scores.json").is_ok());
 }
 
+#[test]
+fn parses_utf8_bom_json_payloads() {
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(br#"{"home":{"score":3}}"#);
+    let Payload::Json(value) = worker::json(&bytes).expect("UTF-8 BOM JSON should parse") else {
+        panic!("expected JSON payload");
+    };
+    assert_eq!(
+        extract_json_value(&value, 0, "home.score").as_deref(),
+        Some("3")
+    );
+}
+
 #[derive(Debug)]
 struct Studio {
     engine: Mutex<StudioEngine>,

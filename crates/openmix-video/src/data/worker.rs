@@ -25,7 +25,8 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 const INITIAL_DELAY: Duration = Duration::from_millis(500);
 type Stamp = (SystemTime, u64);
 
-fn json(bytes: &[u8]) -> Reading {
+pub(super) fn json(bytes: &[u8]) -> Reading {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     serde_json::from_slice(bytes)
         .map(Payload::Json)
         .map_err(|_| "Invalid JSON")
