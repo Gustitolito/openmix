@@ -64,6 +64,12 @@ OpenMix follows [Semantic Versioning](https://semver.org/):
 
 ---
 
+## Shipped — `v0.5.1` — Instant Replay Throughput & Rolling Window Polish
+
+- [x] Direct strided RGB8 multi-camera capture downscaling with reusable per-worker buffers to dramatically reduce dropped frames under 4-camera 1080p60 capture, plus dedicated contiguous rolling-window telemetry (`rolling_start_ms`) independent of older pinned highlights.
+
+---
+
 ## Shipped — `v0.5.0` — Instant Replay & Multi-Camera Buffer
 
 - [x] **Multi-Camera Rolling Disk/RAM Buffer:** Continuous synchronized capture of up to 4 inputs into bounded RAM or segmented `.omxr` disk buffers with event pinning and multi-consumer audio tapping.

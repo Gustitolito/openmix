@@ -4,6 +4,13 @@ All notable changes to OpenMix are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-14
+
+### Fixed & Improved
+
+- **High-Throughput 4-Camera Replay Capture (`openmix-video`):** Replaced full-frame intermediate copies and generic `imageops::thumbnail` downscaling with reusable per-worker scratch buffers and single-pass strided direct-to-RGB8 sampling across `Rgba8`, `Bgra8`, and all five YUV capture formats (`~0.87 ms` median 1080p→720p sampling vs `~55 ms` previously), dramatically cutting capture drops under simultaneous 4-camera 1080p60 recording.
+- **Accurate Rolling Window Telemetry with Pinned Events (`openmix-core`, `openmix-video`, `openmix-api`, `openmix-ui`):** Added `rolling_start_ms` / `rolling_duration_ms()` on `ReplayRuntimeStatus` so the Desktop Replay gauge, live scrub bar, legacy XML `<replay bufferMs>`, and mobile Web Controller accurately track the contiguous rolling window (`<= buffer_seconds`) even while older marked highlights remain pinned, playable, editable, and exportable.
+
 ## [0.5.0] - 2026-12-14
 
 **Instant Replay & Multi-Camera Rolling Buffer** (Issue `#8`).
