@@ -903,6 +903,9 @@ struct Coordinator {
     browser_previews: HashSet<InputId>,
     retired_sources: Vec<SourceWorker>,
     active_snapshot: Option<Arc<StudioSnapshot>>,
+    // Cache invalidation by a plugin scan or backend change must not erase
+    // the identity of the production owning replay workers and buffered media.
+    session_revision: u64,
     config: OutputSinkConfig,
     streams: StreamSinkManager,
     stream_audio: HashMap<EncoderGroupKey, BusReader>,
@@ -992,6 +995,7 @@ impl Coordinator {
             browser_previews: HashSet::new(),
             retired_sources: Vec::new(),
             active_snapshot: None,
+            session_revision: snapshot.session_revision,
             config,
             streams,
             stream_audio: HashMap::new(),
@@ -1037,25 +1041,7 @@ impl Coordinator {
                 .as_ref()
                 .is_none_or(|previous| !Arc::ptr_eq(previous, &snapshot))
             {
-                let replaced = self
-                    .active_snapshot
-                    .as_ref()
-                    .is_some_and(|active| active.session_revision != snapshot.session_revision);
-                if replaced {
-                    self.replay.new_session();
-                    self.context.replay = self.replay.hub.clone();
-                }
-                if self.context.production != snapshot.production
-                    && crate::clock::validate_rate(snapshot.production.frame_rate).is_ok()
-                {
-                    self.reconfigure(&snapshot.production);
-                    clock = MasterClock::new(snapshot.production.frame_rate, self.mode);
-                }
-                self.sync_external_config(&snapshot);
-                self.ptz.sync(&snapshot);
-                self.sync_calls(&snapshot);
-                self.sync_sources(&snapshot);
-                self.active_snapshot = Some(snapshot.clone());
+                self.sync_snapshot(&snapshot, &mut clock);
             }
             for command in commands.try_iter().take(128) {
                 match command {
@@ -1349,14 +1335,31 @@ impl Coordinator {
         );
     }
 
-    fn sync_sources(&mut self, snapshot: &StudioSnapshot) {
+    fn sync_snapshot(&mut self, snapshot: &Arc<StudioSnapshot>, clock: &mut MasterClock) {
+        let new_session = self.session_revision != snapshot.session_revision;
+        if new_session {
+            self.replay.new_session();
+            self.context.replay = self.replay.hub.clone();
+            self.last_routed.clear();
+        }
+        if self.context.production != snapshot.production
+            && crate::clock::validate_rate(snapshot.production.frame_rate).is_ok()
+        {
+            self.reconfigure(&snapshot.production);
+            *clock = MasterClock::new(snapshot.production.frame_rate, self.mode);
+        }
+        self.sync_external_config(snapshot);
+        self.ptz.sync(snapshot);
+        self.sync_calls(snapshot);
+        self.sync_sources(snapshot, new_session);
+        self.session_revision = snapshot.session_revision;
+        self.active_snapshot = Some(snapshot.clone());
+    }
+
+    fn sync_sources(&mut self, snapshot: &StudioSnapshot, new_session: bool) {
         let program = snapshot.tally_program_set();
         let preview = snapshot.tally_preview_set();
         let mut previous = std::mem::take(&mut self.sources);
-        let new_session = self
-            .active_snapshot
-            .as_ref()
-            .is_some_and(|active| active.session_revision != snapshot.session_revision);
         for record in &snapshot.inputs {
             if matches!(
                 record.source,
@@ -2211,6 +2214,59 @@ mod tests {
     }
 
     #[test]
+    fn replay_generation_survives_snapshot_cache_invalidation() {
+        let mut core = openmix_core::StudioEngine::new(ProductionSettings::default());
+        let id = InputId::new();
+        core.apply(CoreCommand::AddInput {
+            id: Some(id),
+            title: "Replay".into(),
+            short_title: None,
+            category: openmix_core::InputCategory::None,
+            source: InputSourceConfig::Replay(openmix_core::ReplayInputConfig::default()),
+            insert_at: None,
+            auto_assign_bus: false,
+        })
+        .unwrap();
+        let mut coordinator = Coordinator::new(
+            VideoEngineBuilder::new(),
+            core.state(),
+            OutputSinkConfig::default(),
+            bounded(32).0,
+            Arc::default(),
+        );
+        let mut clock = MasterClock::new(core.state().production.frame_rate, ClockMode::ManualStep);
+        let snapshot = Arc::new(core.snapshot());
+        coordinator.sync_snapshot(&snapshot, &mut clock);
+        let original_hub = coordinator.replay.hub.clone();
+        let original_frame = coordinator.sources[&id].worker.frame.clone();
+
+        // A rescan invalidates the snapshot cache even without a session change.
+        coordinator.active_snapshot = None;
+        coordinator.sync_snapshot(&snapshot, &mut clock);
+        assert!(Arc::ptr_eq(&original_hub, &coordinator.replay.hub));
+        assert!(Arc::ptr_eq(
+            &original_frame,
+            &coordinator.sources[&id].worker.frame
+        ));
+
+        // Restore the exact same replay input ID and source after invalidation.
+        let preset = core.export_preset("Recovered", "");
+        core.restore_recovery(preset).unwrap();
+        coordinator.active_snapshot = None;
+        coordinator.sync_snapshot(&Arc::new(core.snapshot()), &mut clock);
+        assert!(!Arc::ptr_eq(&original_hub, &coordinator.replay.hub));
+        assert!(Arc::ptr_eq(
+            &coordinator.context.replay,
+            &coordinator.replay.hub
+        ));
+        assert!(!Arc::ptr_eq(
+            &original_frame,
+            &coordinator.sources[&id].worker.frame
+        ));
+        assert!(coordinator.sources[&id].worker.frame.load_full().is_none());
+    }
+
+    #[test]
     fn title_sync_uses_overlay_and_main_edges_and_prioritizes_manual_triggers() {
         use openmix_core::{
             InputCategory, OverlayChannel, StudioEngine, TitlePlaybackPhase, TransitionKind,
@@ -2249,7 +2305,7 @@ mod tests {
             Arc::default(),
         );
         let mut sync = |core: &StudioEngine| {
-            coordinator.sync_sources(core.state());
+            coordinator.sync_sources(core.state(), false);
             coordinator
                 .sources
                 .get_mut(&id)
@@ -2350,7 +2406,7 @@ mod tests {
             bounded(32).0,
             Arc::default(),
         );
-        coordinator.sync_sources(&snapshot);
+        coordinator.sync_sources(&snapshot, false);
         coordinator.sync_outputs(&snapshot);
         let drain = coordinator.iso.hold_encoder_queues(id, 40);
         let mut clock = MasterClock::new(production.frame_rate, ClockMode::ManualStep);
