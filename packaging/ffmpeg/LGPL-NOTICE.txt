@@ -4,24 +4,29 @@ OpenMix Bundled FFmpeg & FFprobe — LGPL Attribution Notice
 This OpenMix distribution bundles unmodified LGPL builds of FFmpeg and FFprobe
 inside the `ffmpeg/` directory alongside the OpenMix executable.
 
-Licenses & Exact Upstream Provenance:
-  - Windows (x86_64) & Linux (x86_64):
-      License:      GNU Lesser General Public License (LGPL) version 3.0
-                    (built with `--enable-version3`, without `--enable-gpl`
-                    and without `--enable-nonfree`)
-      Build:        BtbN/FFmpeg-Builds `autobuild-2026-12-14-12-45`
-      FFmpeg Ref:   `n8.1.4-24-ge1b5b997de`
-      Release URL:  https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-12-14-12-45
-      Source URL:   https://ffmpeg.org/download.html
+Licenses & Exact Corresponding Source Provenance:
+  - Windows (x86_64) & Linux (x86_64 / aarch64):
+      License:        GNU Lesser General Public License (LGPL) version 3.0
+                      (built with `--enable-version3`, without `--enable-gpl`
+                      and without `--enable-nonfree`; exact `./configure` flags
+                      are embedded in `ffmpeg -version`)
+      Build Release:  BtbN/FFmpeg-Builds month-end release `autobuild-2026-11-30-12-45`
+                      (retained for 2 years)
+                      https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45
+      Build Recipes:  https://github.com/BtbN/FFmpeg-Builds
+      FFmpeg Commit:  `n8.1.3-1018-g945159fc5b` (tag base `n8.1.3`)
+                      https://git.ffmpeg.org/gitweb/ffmpeg.git/commit/945159fc5b
+      Release Source: https://ffmpeg.org/releases/
 
   - macOS Apple Silicon (aarch64-apple-darwin):
-      License:      GNU Lesser General Public License (LGPL) version 2.1 + OpenSSL
-                    (built without `--enable-gpl` and without `--enable-nonfree`;
-                    see accompanying `OPENSSL-LICENSE` and `SOURCE.txt`)
-      Build:        serversideup/ffmpeg-lgpl-builds `v8.1.2-27`
-      FFmpeg Ver:   `8.1.2`
-      Release URL:  https://github.com/serversideup/ffmpeg-lgpl-builds/releases/tag/v8.1.2-27
-      Source URL:   https://ffmpeg.org/download.html
+      License:        GNU Lesser General Public License (LGPL) version 2.1 + OpenSSL
+                      (built without `--enable-gpl` and without `--enable-nonfree`;
+                      exact `./configure` flags are embedded in `ffmpeg -version`;
+                      see accompanying `FFMPEG-LICENSE.md`, `COPYING.LGPLv2.1`,
+                      `OPENSSL-LICENSE`, and `SOURCE.txt`)
+      Build Release:  serversideup/ffmpeg-lgpl-builds `v8.1.2-27` (FFmpeg `8.1.2`)
+                      https://github.com/serversideup/ffmpeg-lgpl-builds/releases/tag/v8.1.2-27
+      Release Source: https://ffmpeg.org/releases/
 
 User Replacement & Override Rights:
   You may freely use your own compatible `ffmpeg` and `ffprobe` builds at

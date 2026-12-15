@@ -3,8 +3,8 @@
 O **Studio** (`openmix`) é o aplicativo de produção de vídeo ao vivo. O **Call Server** (`openmix-call-server`) é opcional e serve a página que o convidado abre no navegador. Para usar o Studio com um servidor já hospedado, peça ao administrador o endereço HTTPS e a chave do estúdio. O convidado precisa apenas do link da chamada.
 
 > **FFmpeg e FFprobe já vêm incluídos:** todos os instaladores nativos e pacotes portáteis oficiais trazem compilações LGPL verificadas de `ffmpeg` e `ffprobe` dentro da pasta `ffmpeg/` ao lado do executável (junto com `ffmpeg/LICENSE.txt` e os arquivos de atribuição):
-> - **Windows e Linux:** FFmpeg `n8.1.4-24-ge1b5b997de` sob **LGPL v3.0** (`BtbN/FFmpeg-Builds` `autobuild-2026-12-14-12-45`).
-> - **macOS Apple Silicon:** FFmpeg `8.1.2` sob **LGPL v2.1 + OpenSSL** (`serversideup/ffmpeg-lgpl-builds` `v8.1.2-27`, incluindo `OPENSSL-LICENSE` e `SOURCE.txt`).
+> - **Windows e Linux:** FFmpeg `n8.1.3-1018-g945159fc5b` sob **LGPL v3.0** (`BtbN/FFmpeg-Builds` `autobuild-2026-11-30-12-45`).
+> - **macOS Apple Silicon:** FFmpeg `8.1.2` sob **LGPL v2.1 + OpenSSL** (`serversideup/ffmpeg-lgpl-builds` `v8.1.2-27`, incluindo `FFMPEG-LICENSE.md`, `COPYING.LGPLv2.1`, `OPENSSL-LICENSE` e `SOURCE.txt`).
 >
 > **Você não precisa instalar o FFmpeg manualmente.** Se desejar usar outra compilação, defina `OPENMIX_FFMPEG_PATH` e `OPENMIX_FFPROBE_PATH` (ou, nos pacotes graváveis `.zip`, `.msi`, `.tar.gz`, `.deb` e `.app`, substitua os binários na pasta `ffmpeg/`).
 
@@ -15,7 +15,7 @@ Todos os instaladores e pacotes portáteis oficiais ficam disponíveis na [pági
 ### Instalador nativo `.msi` (recomendado)
 
 1. Baixe `openmix-v<VERSÃO>-x86_64.msi` na [página de releases](https://github.com/Gustitolito/openmix/releases/latest).
-2. Execute o instalador `.msi`. Ele instala o `openmix.exe`, o `openmix-call-server.exe`, o driver `openmix_vcam.dll` (Câmera Virtual DirectShow), a pasta `ffmpeg\` (`ffmpeg.exe`, `ffprobe.exe` e `LICENSE.txt` LGPL v3.0) e a documentação em `C:\Program Files\OpenMix`, além de criar o atalho **OpenMix Studio** no Menu Iniciar e limpar automaticamente as chaves HKCU da Câmera Virtual ao desinstalar.
+2. Execute o instalador `.msi`. Ele instala o `openmix.exe`, o `openmix-call-server.exe`, o driver `openmix_vcam.dll` (Câmera Virtual DirectShow), a pasta `ffmpeg\` (`ffmpeg.exe`, `ffprobe.exe` e `LICENSE.txt` LGPL v3.0) e a documentação em `C:\Program Files\OpenMix`, além de criar o atalho **OpenMix Studio** no Menu Iniciar e limpar automaticamente o registro por usuário (`HKCU`) da Câmera Virtual DirectShow para a conta de usuário que executar a desinstalação.
    - Para instalação silenciosa com atalho na Área de Trabalho:
      ```powershell
      msiexec /i openmix-v<VERSÃO>-x86_64.msi /qn INSTALLDESKTOPSHORTCUT=1
@@ -80,8 +80,12 @@ O manifesto Flatpak (`io.github.gustitolito.OpenMix`, baseado no `org.freedeskto
 ### Imagem de disco `.dmg` (recomendado)
 
 1. Baixe `openmix-v<VERSÃO>-aarch64-apple-darwin.dmg` na [página de releases](https://github.com/Gustitolito/openmix/releases/latest).
-2. Abra o `.dmg` e arraste **OpenMix.app** para a pasta **Applications**. O bundle já inclui `ffmpeg` e `ffprobe` **LGPL v2.1 + OpenSSL** (`8.1.2`, junto com `LICENSE.txt`, `OPENSSL-LICENSE` e `SOURCE.txt`) em `OpenMix.app/Contents/MacOS/ffmpeg/`, cobrindo **VideoToolbox**, **AudioToolbox**, **AVFoundation**, gravação e transmissão **RTMP** prontos para uso — sem precisar instalar o FFmpeg manualmente.
-   - **Nota sobre transmissão `srt://` no macOS:** caso precise enviar ou receber streams `srt://` no macOS, instale o FFmpeg com suporte a libsrt via Homebrew (`brew install ffmpeg`) e aponte `OPENMIX_FFMPEG_PATH` e `OPENMIX_FFPROBE_PATH` para os binários do Homebrew (ex.: `/opt/homebrew/bin/ffmpeg` e `/opt/homebrew/bin/ffprobe`).
+2. Abra o `.dmg` e arraste **OpenMix.app** para a pasta **Applications**. O bundle já inclui `ffmpeg` e `ffprobe` **LGPL v2.1 + OpenSSL** (`8.1.2`, junto com `LICENSE.txt`, `FFMPEG-LICENSE.md`, `COPYING.LGPLv2.1`, `OPENSSL-LICENSE` e `SOURCE.txt`) em `OpenMix.app/Contents/MacOS/ffmpeg/`, oferecendo codificação/decodificação **VideoToolbox** e **AudioToolbox**, reprodução, gravação e transmissão **RTMP/RTMPS** prontos para uso — sem precisar instalar o FFmpeg manualmente.
+   - **Nota sobre transmissão `srt://` e captura `avfoundation` no macOS:** a compilação LGPL embutida não inclui `libsrt` nem o dispositivo de entrada `avfoundation`. Se você precisar de streaming `srt://` ou captura `avfoundation` no macOS, instale a fórmula **`ffmpeg-full`** via Homebrew (`brew install ffmpeg-full`, fórmula keg-only) e defina as variáveis de ambiente:
+     ```sh
+     export OPENMIX_FFMPEG_PATH="/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg"
+     export OPENMIX_FFPROBE_PATH="/opt/homebrew/opt/ffmpeg-full/bin/ffprobe"
+     ```
 3. **Assinatura ad-hoc e Gatekeeper:** os builds comunitários são assinados com assinatura ad-hoc (`codesign --sign -`, sem notarização paga da Apple). Na primeira abertura, se o macOS bloquear o aplicativo, remova o atributo de quarentena no Terminal:
    ```sh
    xattr -dr com.apple.quarantine /Applications/OpenMix.app

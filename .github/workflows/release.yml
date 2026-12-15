@@ -123,9 +123,9 @@ jobs:
           $archive = "$stage.zip"
           New-Item -ItemType Directory -Force -Path $stage, "$stage/ffmpeg", "$stage/deploy/openmix-call", dist | Out-Null
 
-          # Fetch and SHA-256 verify immutable LGPL v3.0 FFmpeg + FFprobe (never GPL/nonfree)
-          $ffmpegUrl = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-14-12-45/ffmpeg-n8.1.4-24-ge1b5b997de-win64-lgpl-8.1.zip'
-          $expectedFfmpegSha = 'e514897c53902d0337574bce0f10ede9365396406150e54272814f58727fb785'
+          # Fetch and SHA-256 verify 2-year retained month-end LGPL v3.0 FFmpeg + FFprobe (never GPL/nonfree)
+          $ffmpegUrl = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-win64-lgpl-8.1.zip'
+          $expectedFfmpegSha = 'a38f0e8a61686838186ac51e7b81afe3e23a5950b5e9346b38114689da8e02bc'
           $ffmpegZip = Join-Path $env:RUNNER_TEMP 'ffmpeg-win64-lgpl.zip'
           $ffmpegExtract = Join-Path $env:RUNNER_TEMP 'ffmpeg-win64-extract'
           Invoke-WebRequest -Uri $ffmpegUrl -OutFile $ffmpegZip
@@ -183,9 +183,9 @@ jobs:
           archive="${stage}.tar.gz"
           mkdir -p "${stage}/ffmpeg" "${stage}/deploy/openmix-call" dist
 
-          # Fetch and SHA-256 verify immutable LGPL v3.0 FFmpeg + FFprobe (never GPL/nonfree)
-          ffmpeg_url="https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-14-12-45/ffmpeg-n8.1.4-24-ge1b5b997de-linux64-lgpl-8.1.tar.xz"
-          expected_ffmpeg_sha="35b377db4b323331875594645e5edf848d1042398e670169ee2de2e9ce54a6ea"
+          # Fetch and SHA-256 verify 2-year retained month-end LGPL v3.0 FFmpeg + FFprobe (never GPL/nonfree)
+          ffmpeg_url="https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-linux64-lgpl-8.1.tar.xz"
+          expected_ffmpeg_sha="254dbd9798cfd2248168239121a3385f06c6d41919051ebe11a5317c2ac2af5e"
           ffmpeg_archive="${RUNNER_TEMP}/ffmpeg-linux64-lgpl.tar.xz"
           ffmpeg_extract="${RUNNER_TEMP}/ffmpeg-linux64-extract"
           curl -fsSL -o "${ffmpeg_archive}" "${ffmpeg_url}"
@@ -279,15 +279,15 @@ jobs:
           install -m 0755 "${ffmpeg_bin}" "${stage}/ffmpeg/ffmpeg"
           install -m 0755 "${ffprobe_bin}" "${stage}/ffmpeg/ffprobe"
 
-          # Preserve all upstream attribution/source files (e.g. LICENSE*, COPYING*, OPENSSL-LICENSE*, SOURCE.txt)
+          # Preserve all upstream attribution/source files (FFMPEG-LICENSE.md, COPYING.LGPLv2.1, OPENSSL-LICENSE, SOURCE.txt, etc.)
           while IFS= read -r -d '' attr_file; do
             attr_name="$(basename "${attr_file}")"
             if [[ "${attr_name}" != "LICENSE.txt" ]]; then
               install -m 0644 "${attr_file}" "${stage}/ffmpeg/${attr_name}"
             fi
-          done < <(find "${ffmpeg_extract}" -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'OPENSSL-LICENSE*' -o -iname 'SOURCE.txt' \) -print0)
+          done < <(find "${ffmpeg_extract}" -type f \( -iname '*license*' -o -iname '*copying*' -o -iname 'source.txt' \) -print0)
 
-          upstream_license="$(find "${ffmpeg_extract}" -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' \) | head -n 1 || true)"
+          upstream_license="$(find "${ffmpeg_extract}" -type f \( -iname '*copying*' -o -iname '*license*' \) | sort | head -n 1 || true)"
           {
             cat packaging/ffmpeg/LGPL-NOTICE.txt
             if [[ -n "${upstream_license}" ]]; then
