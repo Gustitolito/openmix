@@ -20,7 +20,7 @@ use tokio::{
 
 use super::{core_command, named_params};
 use crate::{
-    ApiError,
+    API_CONTRACT_VERSION, API_MAJOR_VERSION, ApiError,
     outbound::{self, Outbound, OutboundReader, WRITE_TIMEOUT},
     server::ServerState,
     shortcuts::TriggerSource,
@@ -80,18 +80,24 @@ async fn send(outbound: &Outbound<Message>, frame: Value, state: &ServerState) -
 async fn snapshot(
     outbound: &Outbound<Message>,
     state: &ServerState,
+    initial: bool,
 ) -> Option<(u64, String, Arc<AudioMeterFrame>)> {
     let sink = state.dispatcher().sink();
     let snapshot = sink.snapshot();
     let meters = sink.meters();
-    send(
-        outbound,
-        json!({"type":"snapshot", "version":env!("CARGO_PKG_VERSION"), "revision":snapshot.revision,
-        "snapshot":snapshot,"meters":meters}),
-        state,
-    )
-    .await
-    .then(|| (snapshot.revision, snapshot.tally_string(), meters))
+    let mut frame = json!({
+        "type": "snapshot", "version": env!("CARGO_PKG_VERSION"), "revision": snapshot.revision,
+        "snapshot": snapshot, "meters": meters,
+    });
+    if initial {
+        // The initial snapshot is also the hello handshake for existing clients.
+        frame["hello"] = json!({
+            "type": "hello", "api_version": API_CONTRACT_VERSION, "api_major": API_MAJOR_VERSION,
+        });
+    }
+    send(outbound, frame, state)
+        .await
+        .then(|| (snapshot.revision, snapshot.tally_string(), meters))
 }
 
 async fn session(socket: WebSocket, state: &ServerState) {
@@ -145,7 +151,7 @@ async fn produce(
 ) {
     let sink = state.dispatcher().sink();
     let mut events = sink.subscribe_events();
-    let Some((mut baseline, mut tally, mut meters)) = snapshot(&outbound, state).await else {
+    let Some((mut baseline, mut tally, mut meters)) = snapshot(&outbound, state, true).await else {
         return;
     };
     let mut streams = Streams::default();
@@ -178,7 +184,7 @@ async fn produce(
                 Ok(_) => true,
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     outbound.update(None);
-                    let Some(resync) = snapshot(&outbound, state).await else { break; };
+                    let Some(resync) = snapshot(&outbound, state, false).await else { break; };
                     (baseline, tally, meters) = resync;
                     true
                 }

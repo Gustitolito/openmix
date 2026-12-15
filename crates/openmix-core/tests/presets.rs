@@ -1345,7 +1345,6 @@ fn structurally_invalid_presets_are_rejected_with_zero_mutation() {
     let (a, c) = (id(1), id(3));
     let validation: Vec<StudioPreset> = vec![
         mutated(&base, |p| p.metadata.format = "other-preset".to_owned()),
-        mutated(&base, |p| p.metadata.schema_version = 0),
         mutated(&base, |p| p.inputs[2].slot = slot(7)),
         mutated(&base, |p| p.inputs.swap(0, 1)),
         mutated(&base, |p| p.switcher.mixes.swap(0, 1)),

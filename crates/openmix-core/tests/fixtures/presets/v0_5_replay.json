@@ -1,0 +1,744 @@
+{
+  "audio": {
+    "buses": [
+      {
+        "dsp": {
+          "comp_enabled": false,
+          "comp_ratio": 4.0,
+          "comp_threshold_db": -18.0,
+          "eq_enabled": false,
+          "eq_high_gain_db": 0.0,
+          "eq_low_gain_db": 0.0,
+          "eq_mid_gain_db": 0.0,
+          "gate_enabled": false,
+          "gate_threshold_db": -45.0,
+          "hpf_enabled": false,
+          "hpf_freq_hz": 80.0,
+          "limiter_ceiling_db": -1.0,
+          "limiter_enabled": false
+        },
+        "enabled": true,
+        "gain_db": 0.0,
+        "id": "Master",
+        "muted": false,
+        "name": "Master",
+        "send_to_master": false,
+        "solo": false,
+        "volume": 100.0
+      },
+      {
+        "dsp": {
+          "comp_enabled": false,
+          "comp_ratio": 4.0,
+          "comp_threshold_db": -18.0,
+          "eq_enabled": false,
+          "eq_high_gain_db": 0.0,
+          "eq_low_gain_db": 0.0,
+          "eq_mid_gain_db": 0.0,
+          "gate_enabled": false,
+          "gate_threshold_db": -45.0,
+          "hpf_enabled": false,
+          "hpf_freq_hz": 80.0,
+          "limiter_ceiling_db": -1.0,
+          "limiter_enabled": false
+        },
+        "enabled": true,
+        "gain_db": 0.0,
+        "id": "BusA",
+        "muted": false,
+        "name": "Bus A",
+        "send_to_master": true,
+        "solo": false,
+        "volume": 100.0
+      },
+      {
+        "dsp": {
+          "comp_enabled": false,
+          "comp_ratio": 4.0,
+          "comp_threshold_db": -18.0,
+          "eq_enabled": false,
+          "eq_high_gain_db": 0.0,
+          "eq_low_gain_db": 0.0,
+          "eq_mid_gain_db": 0.0,
+          "gate_enabled": false,
+          "gate_threshold_db": -45.0,
+          "hpf_enabled": false,
+          "hpf_freq_hz": 80.0,
+          "limiter_ceiling_db": -1.0,
+          "limiter_enabled": false
+        },
+        "enabled": true,
+        "gain_db": 0.0,
+        "id": "BusB",
+        "muted": false,
+        "name": "Bus B",
+        "send_to_master": true,
+        "solo": false,
+        "volume": 100.0
+      },
+      {
+        "dsp": {
+          "comp_enabled": false,
+          "comp_ratio": 4.0,
+          "comp_threshold_db": -18.0,
+          "eq_enabled": false,
+          "eq_high_gain_db": 0.0,
+          "eq_low_gain_db": 0.0,
+          "eq_mid_gain_db": 0.0,
+          "gate_enabled": false,
+          "gate_threshold_db": -45.0,
+          "hpf_enabled": false,
+          "hpf_freq_hz": 80.0,
+          "limiter_ceiling_db": -1.0,
+          "limiter_enabled": false
+        },
+        "enabled": true,
+        "gain_db": 0.0,
+        "id": "BusC",
+        "muted": false,
+        "name": "Bus C",
+        "send_to_master": true,
+        "solo": false,
+        "volume": 100.0
+      },
+      {
+        "dsp": {
+          "comp_enabled": false,
+          "comp_ratio": 4.0,
+          "comp_threshold_db": -18.0,
+          "eq_enabled": false,
+          "eq_high_gain_db": 0.0,
+          "eq_low_gain_db": 0.0,
+          "eq_mid_gain_db": 0.0,
+          "gate_enabled": false,
+          "gate_threshold_db": -45.0,
+          "hpf_enabled": false,
+          "hpf_freq_hz": 80.0,
+          "limiter_ceiling_db": -1.0,
+          "limiter_enabled": false
+        },
+        "enabled": true,
+        "gain_db": 0.0,
+        "id": "BusD",
+        "muted": false,
+        "name": "Bus D",
+        "send_to_master": true,
+        "solo": false,
+        "volume": 100.0
+      },
+      {
+        "dsp": {
+          "comp_enabled": false,
+          "comp_ratio": 4.0,
+          "comp_threshold_db": -18.0,
+          "eq_enabled": false,
+          "eq_high_gain_db": 0.0,
+          "eq_low_gain_db": 0.0,
+          "eq_mid_gain_db": 0.0,
+          "gate_enabled": false,
+          "gate_threshold_db": -45.0,
+          "hpf_enabled": false,
+          "hpf_freq_hz": 80.0,
+          "limiter_ceiling_db": -1.0,
+          "limiter_enabled": false
+        },
+        "enabled": true,
+        "gain_db": 0.0,
+        "id": "BusE",
+        "muted": false,
+        "name": "Bus E",
+        "send_to_master": true,
+        "solo": false,
+        "volume": 100.0
+      },
+      {
+        "dsp": {
+          "comp_enabled": false,
+          "comp_ratio": 4.0,
+          "comp_threshold_db": -18.0,
+          "eq_enabled": false,
+          "eq_high_gain_db": 0.0,
+          "eq_low_gain_db": 0.0,
+          "eq_mid_gain_db": 0.0,
+          "gate_enabled": false,
+          "gate_threshold_db": -45.0,
+          "hpf_enabled": false,
+          "hpf_freq_hz": 80.0,
+          "limiter_ceiling_db": -1.0,
+          "limiter_enabled": false
+        },
+        "enabled": true,
+        "gain_db": 0.0,
+        "id": "BusF",
+        "muted": false,
+        "name": "Bus F",
+        "send_to_master": true,
+        "solo": false,
+        "volume": 100.0
+      },
+      {
+        "dsp": {
+          "comp_enabled": false,
+          "comp_ratio": 4.0,
+          "comp_threshold_db": -18.0,
+          "eq_enabled": false,
+          "eq_high_gain_db": 0.0,
+          "eq_low_gain_db": 0.0,
+          "eq_mid_gain_db": 0.0,
+          "gate_enabled": false,
+          "gate_threshold_db": -45.0,
+          "hpf_enabled": false,
+          "hpf_freq_hz": 80.0,
+          "limiter_ceiling_db": -1.0,
+          "limiter_enabled": false
+        },
+        "enabled": true,
+        "gain_db": 0.0,
+        "id": "BusG",
+        "muted": false,
+        "name": "Bus G",
+        "send_to_master": true,
+        "solo": false,
+        "volume": 100.0
+      }
+    ],
+    "headphones": {
+      "monitor_bus": "Master",
+      "muted": false,
+      "solo_mode": "Pfl",
+      "volume": 100.0
+    }
+  },
+  "data_bindings": [],
+  "data_sources": [],
+  "dynamic_slots": {
+    "inputs": {},
+    "values": [
+      "",
+      "",
+      "",
+      ""
+    ]
+  },
+  "inputs": [
+    {
+      "audio": {
+        "auto_mix": true,
+        "balance": 0.0,
+        "buses": "MASTER",
+        "channel_mode": "Stereo",
+        "delay_ms": 0,
+        "dsp": {
+          "comp_enabled": false,
+          "comp_ratio": 4.0,
+          "comp_threshold_db": -18.0,
+          "eq_enabled": false,
+          "eq_high_gain_db": 0.0,
+          "eq_low_gain_db": 0.0,
+          "eq_mid_gain_db": 0.0,
+          "gate_enabled": false,
+          "gate_threshold_db": -45.0,
+          "hpf_enabled": false,
+          "hpf_freq_hz": 80.0,
+          "limiter_ceiling_db": -1.0,
+          "limiter_enabled": false
+        },
+        "gain_db": 0.0,
+        "has_audio": false,
+        "muted": false,
+        "solo": false,
+        "solo_pfl": true,
+        "volume": 100.0
+      },
+      "category": "None",
+      "chroma_key": {
+        "enabled": false,
+        "key_color_rgb": [
+          0,
+          177,
+          64
+        ],
+        "similarity": 0.25,
+        "smoothness": 0.10000000149011612,
+        "spill_suppression": 0.20000000298023224
+      },
+      "color_correction": {
+        "brightness": 0.0,
+        "contrast": 1.0,
+        "enabled": false,
+        "gain": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "gamma": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "hue_deg": 0.0,
+        "lift": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "saturation": 1.0
+      },
+      "crop": {
+        "bottom": 0.0,
+        "left": 0.0,
+        "right": 0.0,
+        "top": 0.0
+      },
+      "dynamic_fields": {
+        "color": {},
+        "hidden_fields": [],
+        "image": {},
+        "text": {}
+      },
+      "fit_mode": "Letterbox",
+      "id": "00000000-0000-0000-0000-000000000001",
+      "layers": {
+        "slots": {}
+      },
+      "luma_key": {
+        "enabled": false,
+        "invert": false,
+        "smoothness": 0.05000000074505806,
+        "threshold_max": 0.15000000596046448,
+        "threshold_min": 0.0
+      },
+      "playback": {
+        "auto_pause_on_transition_out": true,
+        "auto_play_on_transition": true,
+        "auto_restart_on_transition": false,
+        "loop_enabled": false,
+        "mark_in_ms": null,
+        "mark_out_ms": null,
+        "playback_rate": 1.0
+      },
+      "short_title": "Studio",
+      "slot": 1,
+      "source": {
+        "kind": "blank"
+      },
+      "title": "Studio",
+      "title_config": {
+        "animation": {
+          "auto_animate_on_air": true,
+          "easing": "EaseOutCubic",
+          "intro_kind": "SlideLeft",
+          "intro_ms": 450,
+          "outro_kind": "SlideRight",
+          "outro_ms": 350,
+          "render_paused": false,
+          "ticker_speed_px_per_sec": 110.0
+        },
+        "desired_phase": "Hold",
+        "trigger_seq": 0,
+        "typography": {
+          "font_family": "",
+          "font_scale": 1.0,
+          "offset_x": 0.0,
+          "offset_y": 0.0
+        }
+      },
+      "transform": {
+        "pan_x": 0.0,
+        "pan_y": 0.0,
+        "rotation_x_deg": 0.0,
+        "rotation_y_deg": 0.0,
+        "rotation_z_deg": 0.0,
+        "zoom_x": 1.0,
+        "zoom_y": 1.0
+      }
+    },
+    {
+      "audio": {
+        "auto_mix": true,
+        "balance": 0.0,
+        "buses": "MASTER",
+        "channel_mode": "Stereo",
+        "delay_ms": 0,
+        "dsp": {
+          "comp_enabled": false,
+          "comp_ratio": 4.0,
+          "comp_threshold_db": -18.0,
+          "eq_enabled": false,
+          "eq_high_gain_db": 0.0,
+          "eq_low_gain_db": 0.0,
+          "eq_mid_gain_db": 0.0,
+          "gate_enabled": false,
+          "gate_threshold_db": -45.0,
+          "hpf_enabled": false,
+          "hpf_freq_hz": 80.0,
+          "limiter_ceiling_db": -1.0,
+          "limiter_enabled": false
+        },
+        "gain_db": 0.0,
+        "has_audio": false,
+        "muted": false,
+        "solo": false,
+        "solo_pfl": true,
+        "volume": 100.0
+      },
+      "category": "None",
+      "chroma_key": {
+        "enabled": false,
+        "key_color_rgb": [
+          0,
+          177,
+          64
+        ],
+        "similarity": 0.25,
+        "smoothness": 0.10000000149011612,
+        "spill_suppression": 0.20000000298023224
+      },
+      "color_correction": {
+        "brightness": 0.0,
+        "contrast": 1.0,
+        "enabled": false,
+        "gain": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "gamma": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "hue_deg": 0.0,
+        "lift": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "saturation": 1.0
+      },
+      "crop": {
+        "bottom": 0.0,
+        "left": 0.0,
+        "right": 0.0,
+        "top": 0.0
+      },
+      "dynamic_fields": {
+        "color": {},
+        "hidden_fields": [],
+        "image": {},
+        "text": {}
+      },
+      "fit_mode": "Letterbox",
+      "id": "00000000-0000-0000-0000-000000000002",
+      "layers": {
+        "slots": {}
+      },
+      "luma_key": {
+        "enabled": false,
+        "invert": false,
+        "smoothness": 0.05000000074505806,
+        "threshold_max": 0.15000000596046448,
+        "threshold_min": 0.0
+      },
+      "playback": {
+        "auto_pause_on_transition_out": true,
+        "auto_play_on_transition": true,
+        "auto_restart_on_transition": false,
+        "loop_enabled": false,
+        "mark_in_ms": null,
+        "mark_out_ms": null,
+        "playback_rate": 1.0
+      },
+      "short_title": "Second source",
+      "slot": 2,
+      "source": {
+        "channel": "b",
+        "kind": "replay"
+      },
+      "title": "Second source",
+      "title_config": {
+        "animation": {
+          "auto_animate_on_air": true,
+          "easing": "EaseOutCubic",
+          "intro_kind": "SlideLeft",
+          "intro_ms": 450,
+          "outro_kind": "SlideRight",
+          "outro_ms": 350,
+          "render_paused": false,
+          "ticker_speed_px_per_sec": 110.0
+        },
+        "desired_phase": "Hold",
+        "trigger_seq": 0,
+        "typography": {
+          "font_family": "",
+          "font_scale": 1.0,
+          "offset_x": 0.0,
+          "offset_y": 0.0
+        }
+      },
+      "transform": {
+        "pan_x": 0.0,
+        "pan_y": 0.0,
+        "rotation_x_deg": 0.0,
+        "rotation_y_deg": 0.0,
+        "rotation_z_deg": 0.0,
+        "zoom_x": 1.0,
+        "zoom_y": 1.0
+      }
+    }
+  ],
+  "metadata": {
+    "created_with": "openmix-core 0.5.0",
+    "description": "",
+    "format": "openmix-preset",
+    "name": "replay",
+    "schema_version": 1
+  },
+  "outputs_config": {
+    "dual_record": false,
+    "fullscreen_monitor_1": null,
+    "fullscreen_monitor_2": null,
+    "fullscreen_source_1": "Program",
+    "fullscreen_source_2": "Program",
+    "iso_recorder_inputs": [],
+    "recording_profile": "",
+    "stream_channels": [
+      {
+        "channel": 1,
+        "destination_label": "",
+        "profile_name": ""
+      },
+      {
+        "channel": 2,
+        "destination_label": "",
+        "profile_name": ""
+      },
+      {
+        "channel": 3,
+        "destination_label": "",
+        "profile_name": ""
+      }
+    ]
+  },
+  "overlays": [
+    {
+      "auto_off_ms": null,
+      "channel": "Channel1",
+      "duration_ms": 500,
+      "effect": "Fade",
+      "is_stinger": false,
+      "layout": {
+        "crop": {
+          "bottom": 0.0,
+          "left": 0.0,
+          "right": 0.0,
+          "top": 0.0
+        },
+        "full_screen": true,
+        "transform": {
+          "pan_x": 0.0,
+          "pan_y": 0.0,
+          "rotation_x_deg": 0.0,
+          "rotation_y_deg": 0.0,
+          "rotation_z_deg": 0.0,
+          "zoom_x": 1.0,
+          "zoom_y": 1.0
+        }
+      },
+      "stinger_slot": null
+    },
+    {
+      "auto_off_ms": null,
+      "channel": "Channel2",
+      "duration_ms": 500,
+      "effect": "Fade",
+      "is_stinger": false,
+      "layout": {
+        "crop": {
+          "bottom": 0.0,
+          "left": 0.0,
+          "right": 0.0,
+          "top": 0.0
+        },
+        "full_screen": true,
+        "transform": {
+          "pan_x": 0.0,
+          "pan_y": 0.0,
+          "rotation_x_deg": 0.0,
+          "rotation_y_deg": 0.0,
+          "rotation_z_deg": 0.0,
+          "zoom_x": 1.0,
+          "zoom_y": 1.0
+        }
+      },
+      "stinger_slot": null
+    },
+    {
+      "auto_off_ms": null,
+      "channel": "Channel3",
+      "duration_ms": 500,
+      "effect": "Fade",
+      "is_stinger": false,
+      "layout": {
+        "crop": {
+          "bottom": 0.0,
+          "left": 0.0,
+          "right": 0.0,
+          "top": 0.0
+        },
+        "full_screen": true,
+        "transform": {
+          "pan_x": 0.0,
+          "pan_y": 0.0,
+          "rotation_x_deg": 0.0,
+          "rotation_y_deg": 0.0,
+          "rotation_z_deg": 0.0,
+          "zoom_x": 1.0,
+          "zoom_y": 1.0
+        }
+      },
+      "stinger_slot": null
+    },
+    {
+      "auto_off_ms": null,
+      "channel": "Channel4",
+      "duration_ms": 500,
+      "effect": "Fade",
+      "is_stinger": false,
+      "layout": {
+        "crop": {
+          "bottom": 0.0,
+          "left": 0.0,
+          "right": 0.0,
+          "top": 0.0
+        },
+        "full_screen": true,
+        "transform": {
+          "pan_x": 0.0,
+          "pan_y": 0.0,
+          "rotation_x_deg": 0.0,
+          "rotation_y_deg": 0.0,
+          "rotation_z_deg": 0.0,
+          "zoom_x": 1.0,
+          "zoom_y": 1.0
+        }
+      },
+      "stinger_slot": null
+    }
+  ],
+  "production": {
+    "frame_rate": {
+      "den": 1,
+      "num": 60
+    },
+    "height": 1080,
+    "sample_rate_hz": 48000,
+    "tally_includes_layers": true,
+    "width": 1920
+  },
+  "replay": {
+    "config": {
+      "audio_mode": "mute_in_slow_mo",
+      "auto_return_to_live": true,
+      "buffer_seconds": 60,
+      "camera_inputs": {
+        "1": "00000000-0000-0000-0000-000000000001"
+      },
+      "capture_profile": "p720",
+      "default_clip_seconds": 10,
+      "default_speed": 0.5,
+      "jpeg_quality": 82,
+      "max_memory_mb": 512,
+      "min_free_disk_mb": 2048,
+      "playlist_crossfade_ms": 250,
+      "slow_mo_mode": "blend",
+      "storage_directory": "",
+      "storage_mode": "ram",
+      "transition_in": "Fade",
+      "transition_in_ms": 500,
+      "transition_out": "Fade",
+      "transition_out_ms": 500
+    },
+    "selected_bank": 0,
+    "selected_channel": "b"
+  },
+  "switcher": {
+    "ftb_duration_ms": 500,
+    "ftb_mute_master_audio": true,
+    "mixes": [
+      {
+        "id": "Main",
+        "preview": "00000000-0000-0000-0000-000000000002",
+        "program": "00000000-0000-0000-0000-000000000001"
+      },
+      {
+        "id": "Mix2",
+        "preview": null,
+        "program": null
+      },
+      {
+        "id": "Mix3",
+        "preview": null,
+        "program": null
+      },
+      {
+        "id": "Mix4",
+        "preview": null,
+        "program": null
+      }
+    ]
+  },
+  "transitions": {
+    "quick_play_duration_ms": 500,
+    "quick_play_effect": "Fade",
+    "slots": [
+      {
+        "duration_ms": 500,
+        "effect": "Fade",
+        "slot": "Slot1"
+      },
+      {
+        "duration_ms": 1000,
+        "effect": "Merge",
+        "slot": "Slot2"
+      },
+      {
+        "duration_ms": 500,
+        "effect": "Wipe",
+        "slot": "Slot3"
+      },
+      {
+        "duration_ms": 1000,
+        "effect": "CubeZoom",
+        "slot": "Slot4"
+      }
+    ],
+    "stingers": [
+      {
+        "cut_point": 0.5,
+        "duration_ms": 1000,
+        "input_id": null,
+        "slot": "Stinger1"
+      },
+      {
+        "cut_point": 0.5,
+        "duration_ms": 1000,
+        "input_id": null,
+        "slot": "Stinger2"
+      },
+      {
+        "cut_point": 0.5,
+        "duration_ms": 1000,
+        "input_id": null,
+        "slot": "Stinger3"
+      },
+      {
+        "cut_point": 0.5,
+        "duration_ms": 1000,
+        "input_id": null,
+        "slot": "Stinger4"
+      }
+    ],
+    "tbar_effect": "Fade"
+  }
+}

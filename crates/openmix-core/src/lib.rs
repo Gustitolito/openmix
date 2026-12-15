@@ -81,9 +81,10 @@ pub use crate::outputs::{
 };
 pub use crate::overlay::{OverlayChannelState, OverlayLayout, OverlayState};
 pub use crate::preset::{
-    InputAudioPreset, InputPreset, MixBusPreset, OutputsConfigPreset, OverlayPreset,
-    PRESET_FORMAT_ID, PRESET_SCHEMA_VERSION, PlaybackPreset, PresetFormat, PresetMetadata,
-    StreamChannelPreset, StudioPreset, SwitcherPreset, deserialize_preset, serialize_preset,
+    InputAudioPreset, InputPreset, LoadedPreset, MIN_SUPPORTED_PRESET_SCHEMA_VERSION, MixBusPreset,
+    OutputsConfigPreset, OverlayPreset, PRESET_FORMAT_ID, PRESET_SCHEMA_VERSION, PlaybackPreset,
+    PresetFormat, PresetMetadata, PresetMigrationReport, StreamChannelPreset, StudioPreset,
+    SwitcherPreset, deserialize_preset, serialize_preset,
 };
 pub use crate::snapshot::StudioSnapshot;
 pub use crate::store::StudioStore;

@@ -1,0 +1,737 @@
+data_bindings = []
+data_sources = []
+
+[[audio.buses]]
+enabled = true
+gain_db = 0.0
+id = "Master"
+muted = false
+name = "Master"
+send_to_master = false
+solo = false
+volume = 100.0
+
+[audio.buses.dsp]
+comp_enabled = false
+comp_ratio = 4.0
+comp_threshold_db = -18.0
+eq_enabled = false
+eq_high_gain_db = 0.0
+eq_low_gain_db = 0.0
+eq_mid_gain_db = 0.0
+gate_enabled = false
+gate_threshold_db = -45.0
+hpf_enabled = false
+hpf_freq_hz = 80.0
+limiter_ceiling_db = -1.0
+limiter_enabled = false
+
+[[audio.buses]]
+enabled = true
+gain_db = 0.0
+id = "BusA"
+muted = false
+name = "Bus A"
+send_to_master = true
+solo = false
+volume = 100.0
+
+[audio.buses.dsp]
+comp_enabled = false
+comp_ratio = 4.0
+comp_threshold_db = -18.0
+eq_enabled = false
+eq_high_gain_db = 0.0
+eq_low_gain_db = 0.0
+eq_mid_gain_db = 0.0
+gate_enabled = false
+gate_threshold_db = -45.0
+hpf_enabled = false
+hpf_freq_hz = 80.0
+limiter_ceiling_db = -1.0
+limiter_enabled = false
+
+[[audio.buses]]
+enabled = true
+gain_db = 0.0
+id = "BusB"
+muted = false
+name = "Bus B"
+send_to_master = true
+solo = false
+volume = 100.0
+
+[audio.buses.dsp]
+comp_enabled = false
+comp_ratio = 4.0
+comp_threshold_db = -18.0
+eq_enabled = false
+eq_high_gain_db = 0.0
+eq_low_gain_db = 0.0
+eq_mid_gain_db = 0.0
+gate_enabled = false
+gate_threshold_db = -45.0
+hpf_enabled = false
+hpf_freq_hz = 80.0
+limiter_ceiling_db = -1.0
+limiter_enabled = false
+
+[[audio.buses]]
+enabled = true
+gain_db = 0.0
+id = "BusC"
+muted = false
+name = "Bus C"
+send_to_master = true
+solo = false
+volume = 100.0
+
+[audio.buses.dsp]
+comp_enabled = false
+comp_ratio = 4.0
+comp_threshold_db = -18.0
+eq_enabled = false
+eq_high_gain_db = 0.0
+eq_low_gain_db = 0.0
+eq_mid_gain_db = 0.0
+gate_enabled = false
+gate_threshold_db = -45.0
+hpf_enabled = false
+hpf_freq_hz = 80.0
+limiter_ceiling_db = -1.0
+limiter_enabled = false
+
+[[audio.buses]]
+enabled = true
+gain_db = 0.0
+id = "BusD"
+muted = false
+name = "Bus D"
+send_to_master = true
+solo = false
+volume = 100.0
+
+[audio.buses.dsp]
+comp_enabled = false
+comp_ratio = 4.0
+comp_threshold_db = -18.0
+eq_enabled = false
+eq_high_gain_db = 0.0
+eq_low_gain_db = 0.0
+eq_mid_gain_db = 0.0
+gate_enabled = false
+gate_threshold_db = -45.0
+hpf_enabled = false
+hpf_freq_hz = 80.0
+limiter_ceiling_db = -1.0
+limiter_enabled = false
+
+[[audio.buses]]
+enabled = true
+gain_db = 0.0
+id = "BusE"
+muted = false
+name = "Bus E"
+send_to_master = true
+solo = false
+volume = 100.0
+
+[audio.buses.dsp]
+comp_enabled = false
+comp_ratio = 4.0
+comp_threshold_db = -18.0
+eq_enabled = false
+eq_high_gain_db = 0.0
+eq_low_gain_db = 0.0
+eq_mid_gain_db = 0.0
+gate_enabled = false
+gate_threshold_db = -45.0
+hpf_enabled = false
+hpf_freq_hz = 80.0
+limiter_ceiling_db = -1.0
+limiter_enabled = false
+
+[[audio.buses]]
+enabled = true
+gain_db = 0.0
+id = "BusF"
+muted = false
+name = "Bus F"
+send_to_master = true
+solo = false
+volume = 100.0
+
+[audio.buses.dsp]
+comp_enabled = false
+comp_ratio = 4.0
+comp_threshold_db = -18.0
+eq_enabled = false
+eq_high_gain_db = 0.0
+eq_low_gain_db = 0.0
+eq_mid_gain_db = 0.0
+gate_enabled = false
+gate_threshold_db = -45.0
+hpf_enabled = false
+hpf_freq_hz = 80.0
+limiter_ceiling_db = -1.0
+limiter_enabled = false
+
+[[audio.buses]]
+enabled = true
+gain_db = 0.0
+id = "BusG"
+muted = false
+name = "Bus G"
+send_to_master = true
+solo = false
+volume = 100.0
+
+[audio.buses.dsp]
+comp_enabled = false
+comp_ratio = 4.0
+comp_threshold_db = -18.0
+eq_enabled = false
+eq_high_gain_db = 0.0
+eq_low_gain_db = 0.0
+eq_mid_gain_db = 0.0
+gate_enabled = false
+gate_threshold_db = -45.0
+hpf_enabled = false
+hpf_freq_hz = 80.0
+limiter_ceiling_db = -1.0
+limiter_enabled = false
+
+[audio.headphones]
+monitor_bus = "Master"
+muted = false
+solo_mode = "Pfl"
+volume = 100.0
+
+[dynamic_slots]
+values = [
+    "",
+    "",
+    "",
+    "",
+]
+
+[dynamic_slots.inputs]
+
+[[inputs]]
+category = "None"
+fit_mode = "Letterbox"
+id = "00000000-0000-0000-0000-000000000001"
+short_title = "Studio"
+slot = 1
+title = "Studio"
+
+[inputs.audio]
+auto_mix = true
+balance = 0.0
+buses = "MASTER"
+channel_mode = "Stereo"
+delay_ms = 0
+gain_db = 0.0
+has_audio = false
+muted = false
+solo = false
+solo_pfl = true
+volume = 100.0
+
+[inputs.audio.dsp]
+comp_enabled = false
+comp_ratio = 4.0
+comp_threshold_db = -18.0
+eq_enabled = false
+eq_high_gain_db = 0.0
+eq_low_gain_db = 0.0
+eq_mid_gain_db = 0.0
+gate_enabled = false
+gate_threshold_db = -45.0
+hpf_enabled = false
+hpf_freq_hz = 80.0
+limiter_ceiling_db = -1.0
+limiter_enabled = false
+
+[inputs.chroma_key]
+enabled = false
+key_color_rgb = [
+    0,
+    177,
+    64,
+]
+similarity = 0.25
+smoothness = 0.1
+spill_suppression = 0.2
+
+[inputs.color_correction]
+brightness = 0.0
+contrast = 1.0
+enabled = false
+gain = [
+    1.0,
+    1.0,
+    1.0,
+]
+gamma = [
+    1.0,
+    1.0,
+    1.0,
+]
+hue_deg = 0.0
+lift = [
+    0.0,
+    0.0,
+    0.0,
+]
+saturation = 1.0
+
+[inputs.crop]
+bottom = 0.0
+left = 0.0
+right = 0.0
+top = 0.0
+
+[inputs.dynamic_fields]
+hidden_fields = []
+
+[inputs.dynamic_fields.color]
+
+[inputs.dynamic_fields.image]
+
+[inputs.dynamic_fields.text]
+
+[inputs.layers.slots]
+
+[inputs.luma_key]
+enabled = false
+invert = false
+smoothness = 0.05
+threshold_max = 0.15
+threshold_min = 0.0
+
+[inputs.playback]
+auto_pause_on_transition_out = true
+auto_play_on_transition = true
+auto_restart_on_transition = false
+loop_enabled = false
+playback_rate = 1.0
+
+[inputs.ptz]
+camera_address = 1
+default_speed = 0.5
+enabled = true
+host = ""
+invert_pan = false
+invert_tilt = false
+password = ""
+port = 52381
+presets = []
+profile_token = ""
+protocol = "virtual"
+username = ""
+
+[inputs.source]
+custom_css = ""
+fps = 30
+height = 1080
+kind = "web_browser"
+mute_audio = true
+refresh_on_program = false
+shutdown_when_not_visible = false
+transparent_background = true
+url = "https://openmix.example.test"
+width = 1920
+
+[inputs.title_config]
+desired_phase = "Hold"
+trigger_seq = 0
+
+[inputs.title_config.animation]
+auto_animate_on_air = true
+easing = "EaseOutCubic"
+intro_kind = "SlideLeft"
+intro_ms = 450
+outro_kind = "SlideRight"
+outro_ms = 350
+render_paused = false
+ticker_speed_px_per_sec = 110.0
+
+[inputs.title_config.typography]
+font_family = ""
+font_scale = 1.0
+offset_x = 0.0
+offset_y = 0.0
+
+[inputs.transform]
+pan_x = 0.0
+pan_y = 0.0
+rotation_x_deg = 0.0
+rotation_y_deg = 0.0
+rotation_z_deg = 0.0
+zoom_x = 1.0
+zoom_y = 1.0
+
+[[inputs]]
+category = "None"
+fit_mode = "Letterbox"
+id = "00000000-0000-0000-0000-000000000002"
+short_title = "Second source"
+slot = 2
+title = "Second source"
+
+[inputs.audio]
+auto_mix = true
+balance = 0.0
+buses = "MASTER"
+channel_mode = "Stereo"
+delay_ms = 0
+gain_db = 0.0
+has_audio = false
+muted = false
+solo = false
+solo_pfl = true
+volume = 100.0
+
+[inputs.audio.dsp]
+comp_enabled = false
+comp_ratio = 4.0
+comp_threshold_db = -18.0
+eq_enabled = false
+eq_high_gain_db = 0.0
+eq_low_gain_db = 0.0
+eq_mid_gain_db = 0.0
+gate_enabled = false
+gate_threshold_db = -45.0
+hpf_enabled = false
+hpf_freq_hz = 80.0
+limiter_ceiling_db = -1.0
+limiter_enabled = false
+
+[inputs.chroma_key]
+enabled = false
+key_color_rgb = [
+    0,
+    177,
+    64,
+]
+similarity = 0.25
+smoothness = 0.1
+spill_suppression = 0.2
+
+[inputs.color_correction]
+brightness = 0.0
+contrast = 1.0
+enabled = false
+gain = [
+    1.0,
+    1.0,
+    1.0,
+]
+gamma = [
+    1.0,
+    1.0,
+    1.0,
+]
+hue_deg = 0.0
+lift = [
+    0.0,
+    0.0,
+    0.0,
+]
+saturation = 1.0
+
+[inputs.crop]
+bottom = 0.0
+left = 0.0
+right = 0.0
+top = 0.0
+
+[inputs.dynamic_fields]
+hidden_fields = []
+
+[inputs.dynamic_fields.color]
+
+[inputs.dynamic_fields.image]
+
+[inputs.dynamic_fields.text]
+
+[inputs.layers.slots]
+
+[inputs.luma_key]
+enabled = false
+invert = false
+smoothness = 0.05
+threshold_max = 0.15
+threshold_min = 0.0
+
+[inputs.playback]
+auto_pause_on_transition_out = true
+auto_play_on_transition = true
+auto_restart_on_transition = false
+loop_enabled = false
+playback_rate = 1.0
+
+[inputs.source]
+channels = 2
+device_id = "app"
+kind = "audio_device"
+loopback = true
+
+[inputs.source.app_audio]
+exclude_target = false
+process_name = "Player.exe"
+
+[inputs.title_config]
+desired_phase = "Hold"
+trigger_seq = 0
+
+[inputs.title_config.animation]
+auto_animate_on_air = true
+easing = "EaseOutCubic"
+intro_kind = "SlideLeft"
+intro_ms = 450
+outro_kind = "SlideRight"
+outro_ms = 350
+render_paused = false
+ticker_speed_px_per_sec = 110.0
+
+[inputs.title_config.typography]
+font_family = ""
+font_scale = 1.0
+offset_x = 0.0
+offset_y = 0.0
+
+[inputs.transform]
+pan_x = 0.0
+pan_y = 0.0
+rotation_x_deg = 0.0
+rotation_y_deg = 0.0
+rotation_z_deg = 0.0
+zoom_x = 1.0
+zoom_y = 1.0
+
+[metadata]
+created_with = "openmix-core 0.6.1"
+description = ""
+format = "openmix-preset"
+name = "ecosystem"
+schema_version = 1
+
+[outputs_config]
+dual_record = false
+external_source = "Preview"
+fullscreen_source_1 = "Program"
+fullscreen_source_2 = "Program"
+iso_recorder_inputs = []
+recording_profile = ""
+virtual_camera_name = "Studio Camera"
+
+[[outputs_config.stream_channels]]
+channel = 1
+destination_label = ""
+profile_name = ""
+
+[[outputs_config.stream_channels]]
+channel = 2
+destination_label = ""
+profile_name = ""
+
+[[outputs_config.stream_channels]]
+channel = 3
+destination_label = ""
+profile_name = ""
+
+[[overlays]]
+channel = "Channel1"
+duration_ms = 500
+effect = "Fade"
+is_stinger = false
+
+[overlays.layout]
+full_screen = true
+
+[overlays.layout.crop]
+bottom = 0.0
+left = 0.0
+right = 0.0
+top = 0.0
+
+[overlays.layout.transform]
+pan_x = 0.0
+pan_y = 0.0
+rotation_x_deg = 0.0
+rotation_y_deg = 0.0
+rotation_z_deg = 0.0
+zoom_x = 1.0
+zoom_y = 1.0
+
+[[overlays]]
+channel = "Channel2"
+duration_ms = 500
+effect = "Fade"
+is_stinger = false
+
+[overlays.layout]
+full_screen = true
+
+[overlays.layout.crop]
+bottom = 0.0
+left = 0.0
+right = 0.0
+top = 0.0
+
+[overlays.layout.transform]
+pan_x = 0.0
+pan_y = 0.0
+rotation_x_deg = 0.0
+rotation_y_deg = 0.0
+rotation_z_deg = 0.0
+zoom_x = 1.0
+zoom_y = 1.0
+
+[[overlays]]
+channel = "Channel3"
+duration_ms = 500
+effect = "Fade"
+is_stinger = false
+
+[overlays.layout]
+full_screen = true
+
+[overlays.layout.crop]
+bottom = 0.0
+left = 0.0
+right = 0.0
+top = 0.0
+
+[overlays.layout.transform]
+pan_x = 0.0
+pan_y = 0.0
+rotation_x_deg = 0.0
+rotation_y_deg = 0.0
+rotation_z_deg = 0.0
+zoom_x = 1.0
+zoom_y = 1.0
+
+[[overlays]]
+channel = "Channel4"
+duration_ms = 500
+effect = "Fade"
+is_stinger = false
+
+[overlays.layout]
+full_screen = true
+
+[overlays.layout.crop]
+bottom = 0.0
+left = 0.0
+right = 0.0
+top = 0.0
+
+[overlays.layout.transform]
+pan_x = 0.0
+pan_y = 0.0
+rotation_x_deg = 0.0
+rotation_y_deg = 0.0
+rotation_z_deg = 0.0
+zoom_x = 1.0
+zoom_y = 1.0
+
+[production]
+height = 1080
+sample_rate_hz = 48000
+tally_includes_layers = true
+width = 1920
+
+[production.frame_rate]
+den = 1
+num = 60
+
+[replay]
+selected_bank = 0
+selected_channel = "a"
+
+[replay.config]
+audio_mode = "mute_in_slow_mo"
+auto_return_to_live = true
+buffer_seconds = 60
+capture_profile = "p720"
+default_clip_seconds = 10
+default_speed = 0.5
+jpeg_quality = 82
+max_memory_mb = 512
+min_free_disk_mb = 2048
+playlist_crossfade_ms = 250
+slow_mo_mode = "blend"
+storage_directory = ""
+storage_mode = "ram"
+transition_in = "Fade"
+transition_in_ms = 500
+transition_out = "Fade"
+transition_out_ms = 500
+
+[replay.config.camera_inputs]
+
+[switcher]
+ftb_duration_ms = 500
+ftb_mute_master_audio = true
+
+[[switcher.mixes]]
+id = "Main"
+preview = "00000000-0000-0000-0000-000000000002"
+program = "00000000-0000-0000-0000-000000000001"
+
+[[switcher.mixes]]
+id = "Mix2"
+
+[[switcher.mixes]]
+id = "Mix3"
+
+[[switcher.mixes]]
+id = "Mix4"
+
+[transitions]
+quick_play_duration_ms = 500
+quick_play_effect = "Fade"
+tbar_effect = "Fade"
+
+[[transitions.slots]]
+duration_ms = 500
+effect = "Fade"
+slot = "Slot1"
+
+[[transitions.slots]]
+duration_ms = 1000
+effect = "Merge"
+slot = "Slot2"
+
+[[transitions.slots]]
+duration_ms = 500
+effect = "Wipe"
+slot = "Slot3"
+
+[[transitions.slots]]
+duration_ms = 1000
+effect = "CubeZoom"
+slot = "Slot4"
+
+[[transitions.stingers]]
+cut_point = 0.5
+duration_ms = 1000
+slot = "Stinger1"
+
+[[transitions.stingers]]
+cut_point = 0.5
+duration_ms = 1000
+slot = "Stinger2"
+
+[[transitions.stingers]]
+cut_point = 0.5
+duration_ms = 1000
+slot = "Stinger3"
+
+[[transitions.stingers]]
+cut_point = 0.5
+duration_ms = 1000
+slot = "Stinger4"
