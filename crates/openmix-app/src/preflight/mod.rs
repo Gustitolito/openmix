@@ -575,6 +575,57 @@ mod tests {
         preflight::{Check, CheckCode, CheckTarget, MediaField, MediaTarget},
     };
 
+    #[test]
+    fn pending_and_open_sinks_block_relink_after_profile_edits() {
+        use openmix_core::{
+            AudioBusId, CoreCommand, InputCategory, InputSourceConfig, ProtectedOutputs as F,
+            StudioEngine,
+        };
+        let mut engine = StudioEngine::new(ProductionSettings::default());
+        let id = InputId::new();
+        engine
+            .apply(CoreCommand::AddInput {
+                id: Some(id),
+                title: "mic".into(),
+                short_title: None,
+                category: InputCategory::None,
+                insert_at: None,
+                auto_assign_bus: false,
+                source: InputSourceConfig::AudioDevice {
+                    device_id: "mic".into(),
+                    channels: 2,
+                    sample_rate_hz: None,
+                    loopback: false,
+                    app_audio: None,
+                },
+            })
+            .unwrap();
+        let mut config = OutputSinkConfig::default();
+        let state = engine.state();
+        assert_eq!(
+            protected_route(state, &config, id, F::RECORDING, &[]),
+            Some(ProtectedRoute::Recording)
+        );
+        config.recording.primary_audio_bus = AudioBusId::BusG;
+        assert_eq!(protected_route(state, &config, id, F::RECORDING, &[]), None);
+        for kind in [
+            ProtectedRoute::Recording,
+            ProtectedRoute::Streaming,
+            ProtectedRoute::External,
+        ] {
+            let open = [(kind, OutputRoutingSource::Program, vec![AudioBusId::Master])];
+            assert_eq!(
+                protected_route(state, &config, id, F::empty(), &open),
+                Some(kind)
+            );
+            let video = [(kind, OutputRoutingSource::Input(id), Vec::new())];
+            assert_eq!(
+                protected_route(state, &config, id, F::empty(), &video),
+                Some(kind)
+            );
+        }
+    }
+
     fn issue(path: PathBuf) -> MediaIssue {
         MediaIssue {
             check_index: 0,

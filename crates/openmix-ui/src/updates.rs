@@ -371,6 +371,7 @@ mod tests {
 
     use super::*;
     use crate::test_backend::MockUiBackend;
+    use eframe::Storage as _;
 
     #[derive(Default)]
     struct MemoryStorage(HashMap<String, String>);
