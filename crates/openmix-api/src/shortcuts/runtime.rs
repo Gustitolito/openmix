@@ -20,7 +20,7 @@ use super::{
     ShortcutAction, ShortcutRule, TriggerRateLimiter, TriggerSource,
     scale_normalized_control_value, validate_shortcut_rule,
 };
-use crate::{ApiDispatcher, ApiError, http::query::FunctionParams};
+use crate::{ApiDispatcher, ApiError, engine::TRIGGER_SESSION, http::query::FunctionParams};
 
 #[derive(Debug)]
 struct Registered {
@@ -183,14 +183,15 @@ impl ShortcutEngine {
             modifiers: event_modifiers,
             global: event_global,
         } = event;
-        self.fire_matching(false, None, |source| matches!(source,
+        self.fire_matching(None, None, |source| matches!(source,
             TriggerSource::Keyboard { key, modifiers, global } if key.eq_ignore_ascii_case(&event_key) && *modifiers == event_modifiers && *global == event_global))
     }
 
     #[must_use]
     pub fn handle_trigger(&self, trigger: &TriggerSource) -> bool {
         self.fire_matching(
-            matches!(trigger, TriggerSource::InputEvent { .. }),
+            matches!(trigger, TriggerSource::InputEvent { .. })
+                .then(|| self.dispatcher.sink().snapshot().session_revision),
             None,
             |source| source == trigger,
         )
@@ -222,13 +223,15 @@ impl ShortcutEngine {
 
     fn fire_matching(
         &self,
-        automated: bool,
+        event_session: Option<u64>,
         normalized: Option<f32>,
         mut predicate: impl FnMut(&TriggerSource) -> bool,
     ) -> bool {
         if self.shutdown.is_cancelled() {
             return false;
         }
+        let session =
+            event_session.unwrap_or_else(|| self.dispatcher.sink().snapshot().session_revision);
         let mut rules = self.rules.lock().expect("shortcut rules");
         let Rules {
             shortcuts, rate, ..
@@ -242,7 +245,7 @@ impl ShortcutEngine {
                 continue;
             }
             matched = true;
-            if automated && !rate.check_and_record(*id, Instant::now().into_std()) {
+            if event_session.is_some() && !rate.check_and_record(*id, Instant::now().into_std()) {
                 continue;
             }
             let action = entry.rule.action.clone();
@@ -253,12 +256,12 @@ impl ShortcutEngine {
                 if action.delay_ms > 0 {
                     tokio::select! { biased; () = token.cancelled() => return, () = time::sleep_until(due) => {} }
                 }
-                if token.is_cancelled() { return; }
+                if token.is_cancelled() || engine.dispatcher.sink().snapshot().session_revision != session { return; }
                 if action.function.eq_ignore_ascii_case("ClearPendingTriggers") { engine.clear_pending_triggers(); return; }
                 tokio::select! {
                     biased;
                     () = token.cancelled() => {}
-                    result = engine.execute_action(action, normalized) => {
+                    result = TRIGGER_SESSION.scope(session, engine.execute_action(action, normalized)) => {
                         if let Err(error) = result { tracing::debug!(%error, "shortcut action failed"); }
                     }
                 }
@@ -273,6 +276,11 @@ impl ShortcutEngine {
         normalized: Option<f32>,
     ) -> Result<(), ApiError> {
         let snapshot = self.dispatcher.sink().snapshot();
+        if crate::engine::trigger_session()
+            .is_some_and(|session| session != snapshot.session_revision)
+        {
+            return Err(crate::ApiDispatchError::Closed.into());
+        }
         let input = match action.target {
             None => String::new(),
             Some(target) => snapshot
@@ -320,14 +328,14 @@ impl ShortcutEngine {
             MidiMessageKind::ControlChange | MidiMessageKind::PitchBend
         )
         .then(|| f32::from(event.value) / 127.0);
-        self.fire_matching(false, normalized, |source| matches!(source, TriggerSource::Midi { device, channel, kind, number, value_match }
+        self.fire_matching(None, normalized, |source| matches!(source, TriggerSource::Midi { device, channel, kind, number, value_match }
             if device.as_ref().is_none_or(|name| *name == event.device) && *channel == event.channel && *kind == event.kind
                 && *number == event.number && value_match.is_none_or(|value| value == event.value)));
     }
 
     fn osc_input(&self, event: &OscInboundEvent) {
         self.fire_matching(
-            false,
+            None,
             event.value,
             |source| matches!(source, TriggerSource::Osc { address } if *address == event.address),
         );
@@ -336,9 +344,7 @@ impl ShortcutEngine {
     pub(crate) fn start(&self) {
         let mut events = self.dispatcher.sink().subscribe_events();
         let initial = self.dispatcher.sink().snapshot();
-        let mut progress = TriggerProgress::from_snapshot(&initial);
-        let mut baseline = initial.revision;
-        let mut last_meters = self.dispatcher.sink().meters();
+        let mut cursor = TriggerCursor::new(&initial, self.dispatcher.sink().meters());
         let engine = self.clone();
         let mut midi = self
             .midi
@@ -357,12 +363,14 @@ impl ShortcutEngine {
                     () = engine.shutdown.cancelled() => break,
                     event = events.recv() => {
                         let snapshot = engine.dispatcher.sink().snapshot();
+                        cursor.refresh(&snapshot, engine.dispatcher.sink().meters());
                         match event {
-                            Ok(event) if event.revision > baseline => engine.studio_event(&event.kind, &mut progress),
-                            Ok(_) => continue,
+                            Ok(event) if event.revision > cursor.baseline => {
+                                engine.studio_event(&event.kind, &mut cursor.progress, cursor.session);
+                            }
+                            Ok(_) => {}
                             Err(broadcast::error::RecvError::Lagged(_)) => {
-                                baseline = snapshot.revision;
-                                progress = TriggerProgress::from_snapshot(&snapshot);
+                                cursor = TriggerCursor::new(&snapshot, engine.dispatcher.sink().meters());
                             },
                             Err(broadcast::error::RecvError::Closed) => break,
                         }
@@ -371,10 +379,12 @@ impl ShortcutEngine {
                     event = receive(&mut midi) => if let Some(event) = event { engine.midi_input(&event); } else { midi = None; },
                     event = receive(&mut osc) => if let Some(event) = event { engine.osc_input(&event); } else { osc = None; },
                     _ = meter_timer.tick() => {
+                        let snapshot = engine.dispatcher.sink().snapshot();
                         let meters = engine.dispatcher.sink().meters();
-                        if !Arc::ptr_eq(&last_meters, &meters) {
-                            engine.thresholds(&last_meters, &meters);
-                            last_meters = meters;
+                        cursor.refresh(&snapshot, meters.clone());
+                        if !Arc::ptr_eq(&cursor.meters, &meters) {
+                            engine.thresholds(&cursor.meters, &meters, cursor.session);
+                            cursor.meters = meters;
                         }
                     }
                 }
@@ -388,10 +398,11 @@ impl ShortcutEngine {
         self.tasks.wait().await;
     }
 
-    fn studio_event(&self, event: &StudioEventKind, progress: &mut TriggerProgress) {
+    fn studio_event(&self, event: &StudioEventKind, progress: &mut TriggerProgress, session: u64) {
         let trigger = |id: Option<InputId>, kind| {
             if let Some(input) = id {
-                let _ = self.handle_trigger(&TriggerSource::InputEvent { input, kind });
+                let trigger = TriggerSource::InputEvent { input, kind };
+                self.fire_matching(Some(session), None, |source| *source == trigger);
             }
         };
         match event {
@@ -458,14 +469,14 @@ impl ShortcutEngine {
         }
     }
 
-    fn thresholds(&self, previous: &AudioMeterFrame, current: &AudioMeterFrame) {
+    fn thresholds(&self, previous: &AudioMeterFrame, current: &AudioMeterFrame, session: u64) {
         let amplitude = |frame: &AudioMeterFrame, input: InputId| {
             frame
                 .inputs
                 .get(&input)
                 .map_or(0.0, |m| m.peak_left.max(m.peak_right))
         };
-        self.fire_matching(true, None, |source| {
+        self.fire_matching(Some(session), None, |source| {
             if let TriggerSource::InputEvent {
                 input,
                 kind: InputTriggerKind::OnAudioThresholdDb { threshold_centi_db },
@@ -556,6 +567,33 @@ impl ShortcutEngine {
                     tracing::debug!(%error, "OSC feedback failed");
                 }
             }
+        }
+    }
+}
+
+struct TriggerCursor {
+    session: u64,
+    baseline: u64,
+    progress: TriggerProgress,
+    meters: Arc<AudioMeterFrame>,
+}
+
+impl TriggerCursor {
+    fn new(snapshot: &StudioSnapshot, meters: Arc<AudioMeterFrame>) -> Self {
+        Self {
+            session: snapshot.session_revision,
+            baseline: snapshot.revision,
+            progress: TriggerProgress::from_snapshot(snapshot),
+            meters,
+        }
+    }
+
+    fn refresh(&mut self, snapshot: &StudioSnapshot, meters: Arc<AudioMeterFrame>) {
+        if self.session != snapshot.session_revision {
+            *self = Self::new(snapshot, meters);
+            // Skip the load itself and every buffered event from before it.
+            // Events created afterwards may already be waiting in the channel.
+            self.baseline = snapshot.session_revision;
         }
     }
 }

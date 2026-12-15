@@ -17,6 +17,18 @@ use crate::{ApiDispatchError, ApiError};
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub type DispatchResult = Result<CommandOutcome, ApiDispatchError>;
 
+tokio::task_local! {
+    /// Scoped to the future executing a shortcut, including async file actions.
+    pub(crate) static TRIGGER_SESSION: u64;
+}
+
+/// For command bridges: carry this optional source session through the queue
+/// and compare it with the writer's session immediately before applying work.
+#[must_use]
+pub fn trigger_session() -> Option<u64> {
+    TRIGGER_SESSION.try_with(|session| *session).ok()
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReplayControlAction {
     ExportClip {
@@ -132,7 +144,7 @@ pub trait SnapshotCaptureSink: Send + Sync + std::fmt::Debug {
     ) -> BoxFuture<'a, Result<(), String>>;
 }
 
-type Envelope = (CoreCommand, oneshot::Sender<DispatchResult>);
+type Envelope = (CoreCommand, oneshot::Sender<DispatchResult>, Option<u64>);
 
 #[derive(Debug, Clone)]
 pub struct EngineCommandSink {
@@ -154,7 +166,7 @@ impl CommandSink for EngineCommandSink {
         Box::pin(async move {
             let (reply, result) = oneshot::channel();
             self.commands
-                .try_send((cmd, reply))
+                .try_send((cmd, reply, trigger_session()))
                 .map_err(|err| match err {
                     mpsc::error::TrySendError::Full(_) => ApiDispatchError::QueueFull,
                     mpsc::error::TrySendError::Closed(_) => ApiDispatchError::Closed,
@@ -255,8 +267,12 @@ impl EngineActor {
                         publish(&engine, &outcome);
                     }
                     message = receiver.recv() => {
-                        let Some((cmd, reply)) = message else { break; };
+                        let Some((cmd, reply, source_session)) = message else { break; };
                         if reply.is_closed() { continue; }
+                        if source_session.is_some_and(|session| session != engine.state().session_revision) {
+                            let _ = reply.send(Err(ApiDispatchError::Closed));
+                            continue;
+                        }
                         let preset = match &cmd {
                             CoreCommand::LoadPreset { preset } => Some(Some(preset.metadata.name.clone())),
                             CoreCommand::ResetStudio => Some(None),
@@ -303,5 +319,121 @@ impl TestEngineActor {
         event_capacity: usize,
     ) -> (EngineCommandSink, JoinHandle<()>) {
         EngineActor::spawn_with_options(engine, shutdown, cadence, 1024, event_capacity)
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+    use crate::{
+        ApiConfig, ApiDispatcher,
+        shortcuts::{
+            InputTriggerKind, ShortcutAction, ShortcutEngine, ShortcutRule, TriggerSource,
+        },
+    };
+    use openmix_core::{MixId, ProductionSettings, StudioEventKind};
+
+    #[tokio::test]
+    async fn writer_rejects_a_trigger_queued_behind_a_session_reset() {
+        let shutdown = CancellationToken::new();
+        let (sink, actor) = TestEngineActor::spawn(
+            StudioEngine::new(ProductionSettings::default()),
+            shutdown.clone(),
+        );
+        let old = sink.snapshot().session_revision;
+        let (reset, start) = tokio::join!(
+            biased;
+            sink.dispatch(CoreCommand::ResetStudio),
+            TRIGGER_SESSION.scope(old, sink.dispatch(CoreCommand::SetRecording { active: true })),
+        );
+        reset.unwrap();
+        assert!(matches!(start, Err(ApiDispatchError::Closed)));
+        assert!(!sink.snapshot().outputs.recording.active);
+        let current = sink.snapshot().session_revision;
+        TRIGGER_SESSION
+            .scope(
+                current,
+                sink.dispatch(CoreCommand::SetRecording { active: true }),
+            )
+            .await
+            .unwrap();
+        assert!(sink.snapshot().outputs.recording.active);
+        shutdown.cancel();
+        actor.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn buffered_and_delayed_trigger_events_cannot_cross_a_restore() {
+        let shutdown = CancellationToken::new();
+        let (commands, mut queue) = mpsc::channel(8);
+        let sink = Arc::new(EngineCommandSink {
+            commands,
+            store: Arc::new(StudioStore::new(StudioSnapshot::new(
+                ProductionSettings::default(),
+            ))),
+            events: broadcast::channel(8).0,
+            preset_name: tokio::sync::watch::channel(None).1,
+        });
+        let shortcuts = ShortcutEngine::new(
+            ApiDispatcher::new(sink.clone(), &ApiConfig::default(), shutdown.child_token()),
+            &shutdown,
+        );
+        let id = InputId::new();
+        let trigger = TriggerSource::InputEvent {
+            input: id,
+            kind: InputTriggerKind::OnCompletion,
+        };
+        shortcuts
+            .upsert(ShortcutRule {
+                id: uuid::Uuid::new_v4(),
+                title: "Record".into(),
+                enabled: true,
+                trigger: trigger.clone(),
+                action: ShortcutAction {
+                    function: "StartRecording".into(),
+                    target: None,
+                    value: String::new(),
+                    duration_ms: 0,
+                    selected_name: None,
+                    selected_index: None,
+                    mix: MixId::Main,
+                    channel: None,
+                    delay_ms: 50,
+                },
+            })
+            .unwrap();
+        shortcuts.start();
+        let completed = |revision| StudioEvent {
+            revision,
+            timestamp_us: 0,
+            kind: StudioEventKind::InputPlaybackCompleted { id },
+        };
+
+        // No await between publishing the old event and replacing the snapshot.
+        // The subscription must discard this event even after tokens are renewed.
+        sink.events.send(completed(1)).unwrap();
+        shortcuts.clear_pending_triggers();
+        assert!(shortcuts.handle_trigger(&trigger));
+        let mut snapshot = (*sink.snapshot()).clone();
+        snapshot.revision = 2;
+        snapshot.session_revision = 2;
+        sink.store.publish_snapshot(Arc::new(snapshot.clone()));
+        assert!(
+            time::timeout(Duration::from_millis(200), queue.recv())
+                .await
+                .is_err()
+        );
+
+        snapshot.revision = 3;
+        sink.store.publish_snapshot(Arc::new(snapshot));
+        sink.events.send(completed(3)).unwrap();
+        let (command, reply, session) = time::timeout(Duration::from_millis(200), queue.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(session, Some(2));
+        assert_eq!(command, CoreCommand::SetRecording { active: true });
+        drop(reply);
+        shortcuts.stop().await;
     }
 }

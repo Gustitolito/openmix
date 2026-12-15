@@ -154,11 +154,11 @@ mod tests {
         gateway.recovery_epoch.fetch_add(1, Ordering::AcqRel);
         gateway.send(start()).unwrap();
         let current = gateway.recovery_epoch.load(Ordering::Acquire);
-        let (old, stale) = queue.try_recv().unwrap();
+        let (old, stale, _) = queue.try_recv().unwrap();
         assert_ne!(old, current);
         gateway.finish_output_request(stale.output_flags());
         assert!(gateway.session_guard().is_protected());
-        let (epoch, fresh) = queue.try_recv().unwrap();
+        let (epoch, fresh, _) = queue.try_recv().unwrap();
         assert_eq!(epoch, current);
         gateway.finish_output_request(fresh.output_flags());
         assert!(!gateway.session_guard().is_protected());

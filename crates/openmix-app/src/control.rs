@@ -51,6 +51,8 @@ pub(crate) enum Request {
     DiscardRecovery,
 }
 
+pub(crate) type QueuedRequest = (u64, Request, Option<u64>);
+
 #[derive(Debug)]
 pub(crate) struct Gateway {
     pub(crate) camera: Arc<openmix_video::NativeVirtualCameraBackend>,
@@ -59,7 +61,7 @@ pub(crate) struct Gateway {
     plugins: watch::Sender<Arc<openmix_video::PluginStatus>>,
     cameras: watch::Sender<Arc<Vec<openmix_video::DiscoveredPtzCamera>>>,
     jpeg: Arc<tokio::sync::Mutex<Option<JpegFrame>>>,
-    commands: mpsc::Sender<(u64, Request)>,
+    commands: mpsc::Sender<QueuedRequest>,
     recovery_epoch: AtomicU64,
     pub(crate) deliberate_exit: AtomicBool,
     interactive: bool,
@@ -75,7 +77,7 @@ impl Gateway {
         name: Option<String>,
         config: &AppConfig,
         interactive: bool,
-    ) -> (Arc<Self>, mpsc::Receiver<(u64, Request)>) {
+    ) -> (Arc<Self>, mpsc::Receiver<QueuedRequest>) {
         let (commands, receiver) = mpsc::channel(256);
         let (events, _) = broadcast::channel(256);
         let (ticks, _) = watch::channel(0);
@@ -105,13 +107,17 @@ impl Gateway {
 
     pub(crate) fn send(&self, request: Request) -> Result<(), ApiDispatchError> {
         let epoch = self.recovery_epoch.load(Ordering::Acquire);
+        let source_session = openmix_api::engine::trigger_session();
+        if source_session.is_some_and(|session| session != self.snapshot().session_revision) {
+            return Err(ApiDispatchError::Closed);
+        }
         let slot = self.commands.try_reserve().map_err(|error| match error {
             mpsc::error::TrySendError::Full(_) => ApiDispatchError::QueueFull,
             mpsc::error::TrySendError::Closed(_) => ApiDispatchError::Closed,
         })?;
         let flags = request.output_flags();
         self.guard.lock().enqueue(flags)?;
-        slot.send((epoch, request));
+        slot.send((epoch, request, source_session));
         Ok(())
     }
 }
@@ -356,7 +362,7 @@ impl Actor {
 
     pub(crate) async fn run(
         mut self,
-        mut commands: mpsc::Receiver<(u64, Request)>,
+        mut commands: mpsc::Receiver<QueuedRequest>,
         stop: CancellationToken,
     ) {
         let mut ticks = self.gateway.ticks.subscribe();
@@ -378,9 +384,11 @@ impl Actor {
                     previous_us = now_us;
                 }
                 request = commands.recv() => {
-                    let Some((epoch, request)) = request else { break; };
+                    let Some((epoch, request, source_session)) = request else { break; };
                     let flags = request.output_flags();
-                    if epoch == self.gateway.recovery_epoch.load(Ordering::Acquire) {
+                    if epoch == self.gateway.recovery_epoch.load(Ordering::Acquire)
+                        && source_session.is_none_or(|session| session == self.engine.state().session_revision)
+                    {
                         self.request(request);
                     } else {
                         self.reject_stale(request);
