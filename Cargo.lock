@@ -3791,6 +3791,7 @@ dependencies = [
  "openmix-call-server",
  "openmix-compositor",
  "openmix-core",
+ "openmix-recovery",
  "openmix-ui",
  "openmix-video",
  "parking_lot",
@@ -3878,6 +3879,19 @@ version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "openmix-recovery"
+version = "1.0.0"
+dependencies = [
+ "chrono",
+ "openmix-core",
+ "parking_lot",
+ "rustix 1.1.6",
+ "sha2",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]

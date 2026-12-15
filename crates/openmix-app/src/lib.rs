@@ -76,6 +76,7 @@ impl StudioRuntime {
         config: AppConfig,
         gpu: Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)>,
     ) -> Result<Self, AppError> {
+        let interactive = gpu.is_some();
         let boot_config = config.clone();
         let (engine, audio, preset_name) = spawn_control_thread("openmix-init", move || {
             let preset = boot_config
@@ -93,7 +94,8 @@ impl StudioRuntime {
 
         let shutdown = CancellationToken::new();
         let stop_on_error = shutdown.clone().drop_guard();
-        let (gateway, commands) = Gateway::new(engine.snapshot(), preset_name, &config);
+        let (gateway, commands) =
+            Gateway::new(engine.snapshot(), preset_name, &config, interactive);
         let bridge = Arc::new(VideoBridge::default());
         let shortcuts = ShortcutEngine::new(
             ApiDispatcher::new(gateway.clone(), &config.api, shutdown.child_token()),
@@ -204,7 +206,17 @@ impl StudioRuntime {
         self.shutdown.clone()
     }
 
-    pub async fn shutdown(mut self) -> Result<(), AppError> {
+    pub async fn shutdown(self) -> Result<(), AppError> {
+        self.finish(true).await
+    }
+
+    /// A desktop backend error still needs orderly resource shutdown, but must
+    /// not retire the unsaved production as a user-approved close.
+    pub async fn finish(mut self, deliberate: bool) -> Result<(), AppError> {
+        self.backend
+            .gateway
+            .deliberate_exit
+            .store(deliberate, std::sync::atomic::Ordering::Release);
         self.shutdown.cancel();
         let actor = self.actor.take();
         let renderer = self.renderer.take();

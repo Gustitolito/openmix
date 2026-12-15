@@ -1,7 +1,12 @@
+mod recovery;
+
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -28,7 +33,7 @@ use crate::{
     AppConfig, AppError, AppUiBackend, audio::AudioBridge, preset_format, video::VideoBridge,
 };
 
-const MAX_PRESET_BYTES: u64 = 16 * 1024 * 1024;
+use openmix_recovery::MAX_PRESET_BYTES;
 type JpegFrame = (u64, Arc<[u8]>);
 
 #[derive(Debug)]
@@ -39,7 +44,8 @@ pub(crate) enum Request {
     Video(Box<VideoCommand>),
     Open(PathBuf),
     Save(PathBuf, String),
-    DiscardRecovery(PathBuf),
+    RestoreRecovery(()),
+    DiscardRecovery,
 }
 
 #[derive(Debug)]
@@ -50,7 +56,10 @@ pub(crate) struct Gateway {
     plugins: watch::Sender<Arc<openmix_video::PluginStatus>>,
     cameras: watch::Sender<Arc<Vec<openmix_video::DiscoveredPtzCamera>>>,
     jpeg: Arc<tokio::sync::Mutex<Option<JpegFrame>>>,
-    pub(crate) commands: mpsc::Sender<Request>,
+    commands: mpsc::Sender<(u64, Request)>,
+    recovery_epoch: AtomicU64,
+    pub(crate) deliberate_exit: AtomicBool,
+    interactive: bool,
     events: broadcast::Sender<StudioEvent>,
     preset_name: Mutex<Option<String>>,
     ticks: watch::Sender<u64>,
@@ -61,7 +70,8 @@ impl Gateway {
         snapshot: StudioSnapshot,
         name: Option<String>,
         config: &AppConfig,
-    ) -> (Arc<Self>, mpsc::Receiver<Request>) {
+        interactive: bool,
+    ) -> (Arc<Self>, mpsc::Receiver<(u64, Request)>) {
         let (commands, receiver) = mpsc::channel(256);
         let (events, _) = broadcast::channel(256);
         let (ticks, _) = watch::channel(0);
@@ -77,6 +87,9 @@ impl Gateway {
                 jpeg: Arc::default(),
                 store: StudioStore::new(snapshot),
                 commands,
+                recovery_epoch: AtomicU64::new(0),
+                deliberate_exit: AtomicBool::new(false),
+                interactive,
                 events,
                 preset_name: Mutex::new(name),
                 ticks,
@@ -86,8 +99,9 @@ impl Gateway {
     }
 
     pub(crate) fn send(&self, request: Request) -> Result<(), ApiDispatchError> {
+        let epoch = self.recovery_epoch.load(Ordering::Acquire);
         self.commands
-            .try_send(request)
+            .try_send((epoch, request))
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => ApiDispatchError::QueueFull,
                 mpsc::error::TrySendError::Closed(_) => ApiDispatchError::Closed,
@@ -286,6 +300,7 @@ impl CoreCommandSender for Gateway {
 }
 
 pub(crate) struct Actor {
+    recovery: recovery::State,
     engine: StudioEngine,
     audio: Arc<AudioBridge>,
     video: VideoEngine,
@@ -319,6 +334,7 @@ impl Actor {
         gateway.plugins.send_replace(video.plugin_status());
         gateway.cameras.send_replace(video.ptz_discovery_snapshot());
         Ok(Self {
+            recovery: recovery::State::new(config, gateway.interactive, engine.preset_revision()),
             engine,
             audio,
             video,
@@ -330,7 +346,7 @@ impl Actor {
 
     pub(crate) async fn run(
         mut self,
-        mut commands: mpsc::Receiver<Request>,
+        mut commands: mpsc::Receiver<(u64, Request)>,
         stop: CancellationToken,
     ) {
         let mut ticks = self.gateway.ticks.subscribe();
@@ -346,8 +362,12 @@ impl Actor {
                     previous_us = now_us;
                 }
                 request = commands.recv() => {
-                    let Some(request) = request else { break; };
-                    self.request(request).await;
+                    let Some((epoch, request)) = request else { break; };
+                    if epoch == self.gateway.recovery_epoch.load(Ordering::Acquire) {
+                        self.request(request).await;
+                    } else {
+                        self.reject_stale(request);
+                    }
                 }
             }
         }
@@ -355,11 +375,20 @@ impl Actor {
         // Join the coordinator and all source/output workers before the audio bridge is released.
         self.video.shutdown();
         drop(self.audio);
+        if !self
+            .recovery
+            .worker
+            .close(self.gateway.deliberate_exit.load(Ordering::Acquire))
+        {
+            tracing::warn!("Recovery worker did not finish before shutdown");
+        }
     }
 
     fn tick(&mut self, dt_us: u64, media_us: u64) {
         let outcome = self.engine.tick(Duration::from_micros(dt_us));
         self.publish(&outcome);
+        self.observe_edits();
+        self.poll_recovery();
         self.gateway
             .store
             .publish_meters(Arc::new(self.audio.meters()));
@@ -419,6 +448,7 @@ impl Actor {
             *self.gateway.preset_name.lock() = name;
         }
         self.publish(&outcome);
+        self.observe_edits();
         Ok(outcome)
     }
 
@@ -495,12 +525,15 @@ impl Actor {
                     Err(error) => self.ui.notice(UiNotice::FileIoError(error.to_string())),
                 }
             }
-            Request::DiscardRecovery(path) => {
-                if let Err(error) = tokio::fs::remove_file(path).await
-                    && error.kind() != std::io::ErrorKind::NotFound
+            Request::DiscardRecovery => self.discard_recovery(),
+            Request::RestoreRecovery(()) => {
+                if let Some(preset) = self.recovery_preset()
+                    && !self.engine.state().preset_dirty
+                    && self.apply_restored(preset).is_ok()
                 {
-                    self.ui.notice(UiNotice::FileIoError(error.to_string()));
+                    return;
                 }
+                self.recovery_failed();
             }
         }
     }

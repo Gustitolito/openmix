@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/openmix-vcam-win",
     "crates/openmix-core",
+    "crates/openmix-recovery",
     "crates/openmix-video",
     "crates/openmix-audio",
     "crates/openmix-compositor",

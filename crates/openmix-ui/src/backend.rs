@@ -31,7 +31,14 @@ pub struct TelemetrySnapshot {
 pub enum UiNotice {
     RecoveryAvailable {
         timestamp: String,
+        source: String,
+        fallback: bool,
     },
+    RecoveryResolved {
+        restored: bool,
+    },
+    RecoveryFailed,
+    RecoveryWarning,
     PresetSaved {
         path: std::path::PathBuf,
     },
