@@ -34,7 +34,12 @@ impl openmix_video::CoreCommandSender for Reports {
             last_error,
         } = cmd
         {
-            assert_eq!(backend, "OpenMix Virtual Camera");
+            let expected_backend = if cfg!(target_os = "macos") {
+                "macos-mjpeg-bridge"
+            } else {
+                "OpenMix Virtual Camera"
+            };
+            assert_eq!(backend, expected_backend);
             assert_eq!(last_error, None);
             self.0
                 .store(frames_sent, std::sync::atomic::Ordering::Relaxed);
