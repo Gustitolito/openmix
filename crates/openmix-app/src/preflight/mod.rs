@@ -257,9 +257,7 @@ impl Preflight {
                     return;
                 }
                 state.relink = None;
-                state.update = if state.view.generation != generation {
-                    RelinkUpdate::Failed(RelinkError::Stale)
-                } else {
+                state.update = if state.view.generation == generation {
                     match result {
                         Ok(matches) => RelinkUpdate::Preview {
                             generation,
@@ -267,6 +265,8 @@ impl Preflight {
                         },
                         Err(error) => RelinkUpdate::Failed(error),
                     }
+                } else {
+                    RelinkUpdate::Failed(RelinkError::Stale)
                 };
             });
         if worker.is_err() {
@@ -354,7 +354,7 @@ fn prepare_edits(
         .iter()
         .map(|issue| (&issue.target, issue))
         .collect::<BTreeMap<_, _>>();
-    let backend = openmix_video::FfmpegCliBackend::new(Default::default());
+    let backend = openmix_video::FfmpegCliBackend::new(openmix_video::FfmpegPaths::default());
     let mut edits = Vec::with_capacity(selection.replacements.len());
     for (target, path) in &selection.replacements {
         if probes::timed_out(deadline, stop) {

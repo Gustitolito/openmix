@@ -417,10 +417,10 @@ pub(super) fn validate_templates(
 fn windows_path(path: PathBuf) -> PathBuf {
     // Keep the canonical drive path, but FFmpeg interprets Win32's verbatim
     // prefix differently from std's filesystem APIs.
-    if cfg!(windows) {
-        if let Some(path) = path.to_str().and_then(|path| path.strip_prefix(r"\\?\")) {
-            return PathBuf::from(path);
-        }
+    if cfg!(windows)
+        && let Some(path) = path.to_str().and_then(|path| path.strip_prefix(r"\\?\"))
+    {
+        return PathBuf::from(path);
     }
     path
 }
@@ -432,7 +432,7 @@ mod tests {
     #[test]
     fn missing_inaccessible_and_unsupported_media_are_distinct() {
         let directory = tempfile::tempdir().unwrap();
-        let backend = FfmpegCliBackend::new(Default::default());
+        let backend = FfmpegCliBackend::new(openmix_video::FfmpegPaths::default());
         let stop = AtomicBool::new(false);
         assert_eq!(
             probe_path(
@@ -506,7 +506,7 @@ mod title_tests {
             expected_override: None,
             replacement: path.to_str().unwrap().to_owned(),
         };
-        let backend = FfmpegCliBackend::new(Default::default());
+        let backend = FfmpegCliBackend::new(openmix_video::FfmpegPaths::default());
         let stop = AtomicBool::new(false);
         assert!(!validate_templates(
             std::slice::from_ref(&edit),

@@ -349,8 +349,12 @@ async fn wave_four_controls_run_through_the_headless_studio() {
         .unwrap();
     for label in [
         "data-view=\"ptz\"",
-        "PT-BR / EN",
-        "Modo de gravação",
+        r#"<option value="en" lang="en">English</option>"#,
+        r#"<option value="pt-BR" lang="pt-BR">Português (Brasil)</option>"#,
+        r#"<option value="es" lang="es">Español</option>"#,
+        "Salvar posições",
+        "Guardar posiciones",
+        "Cámara virtual",
         "Save Mode",
         "Virtual Cam",
         "Câmera virtual",

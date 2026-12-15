@@ -136,8 +136,8 @@ impl Gateway {
             return Err(ApiDispatchError::Closed);
         }
         let slot = self.commands.try_reserve().map_err(|error| match error {
-            mpsc::error::TrySendError::Full(_) => ApiDispatchError::QueueFull,
-            mpsc::error::TrySendError::Closed(_) => ApiDispatchError::Closed,
+            mpsc::error::TrySendError::Full(()) => ApiDispatchError::QueueFull,
+            mpsc::error::TrySendError::Closed(()) => ApiDispatchError::Closed,
         })?;
         let flags = request.output_flags();
         self.guard.lock().enqueue(flags)?;
@@ -532,11 +532,7 @@ impl Actor {
             {
                 // A reader of the new consent stamp must see the matching dirty state.
                 let mut guard = self.gateway.guard.lock();
-                guard.publish(
-                    &snapshot,
-                    self.engine.preset_revision(),
-                    self.gateway.snapshot(),
-                );
+                guard.publish(&snapshot, self.engine.preset_revision(), &previous);
                 self.gateway.store.publish_snapshot(snapshot.clone());
             }
             let _ = self.video.notify_snapshot(snapshot);

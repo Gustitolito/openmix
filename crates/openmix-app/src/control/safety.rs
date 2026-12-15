@@ -92,7 +92,7 @@ impl OutputGuard {
         &mut self,
         state: &StudioSnapshot,
         preset: u64,
-        previous: Arc<StudioSnapshot>,
+        previous: &Arc<StudioSnapshot>,
     ) {
         let active = state.protected_outputs();
         let stopped = self.stamp.outputs - active;
@@ -453,7 +453,7 @@ mod tests {
         let previous = Arc::new(state.clone());
         state.outputs.fullscreen.output_2_active = false;
         state.revision = 7;
-        guard.publish(&state, 0, previous);
+        guard.publish(&state, 0, &previous);
         assert!(!guard.acknowledge(8, 0, [8, 6]));
         assert_eq!(guard.draining, P::FULLSCREEN_2);
         assert!(!guard.acknowledge(8, 0, [8, 7]));
@@ -470,15 +470,15 @@ mod tests {
         assert_ne!(guard.stamp.activity, inactive.activity);
         snapshot.outputs.recording.active = true;
         snapshot.outputs.iso_recorder.active = true;
-        guard.publish(&snapshot, 3, Arc::new(snapshot.clone()));
+        guard.publish(&snapshot, 3, &Arc::new(snapshot.clone()));
         let old = Arc::new(snapshot.clone());
         snapshot.outputs.recording.active = false;
         snapshot.revision = 12;
-        guard.publish(&snapshot, 3, old);
+        guard.publish(&snapshot, 3, &old);
         let old = Arc::new(snapshot.clone());
         snapshot.outputs.iso_recorder.active = false;
         snapshot.revision = 13;
-        guard.publish(&snapshot, 3, old);
+        guard.publish(&snapshot, 3, &old);
         assert!(!guard.acknowledge(12, 12, [0; 2]));
         assert_eq!(guard.draining, P::RECORDING | P::ISO);
         assert!(guard.acknowledge(13, 12, [0; 2]), "first finalizer failed");

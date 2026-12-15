@@ -23,7 +23,7 @@ pub(super) fn assess(
     deadline: Instant,
     stop: &AtomicBool,
 ) -> (Vec<Check>, Vec<MediaIssue>) {
-    let backend = FfmpegCliBackend::new(Default::default());
+    let backend = FfmpegCliBackend::new(openmix_video::FfmpegPaths::default());
     let tools = Tools::probe(&backend, stop);
     let mut checks = Vec::new();
     let mut issues = Vec::new();
@@ -203,7 +203,7 @@ fn disk_code(available: Option<u64>) -> C {
 
 fn encoder(tools: &Tools, target: T, settings: &VideoEncodeSettings) -> Check {
     let listed = tools.listed_choices(settings.encoder, settings.codec);
-    let available = tools.ffmpeg.1 && !listed.is_some_and(|(first, _)| first.is_none());
+    let available = tools.ffmpeg.1 && listed.is_none_or(|(first, _)| first.is_some());
     let mut check = Check::new(
         if available {
             C::EncoderHeadroomUnknown
