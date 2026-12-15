@@ -617,9 +617,10 @@ fn apply_encoding(
         ]);
     }
     if kind == EncoderPreference::VideoToolbox {
-        cmd.args(["-realtime", "true"]);
         if prores {
             cmd.args(["-profile:v", "standard"]);
+        } else {
+            cmd.args(["-allow_sw", "1"]);
         }
     }
     if encoder == "libx264" {
@@ -657,22 +658,23 @@ fn apply_encoding(
         }
         control => {
             cmd.args(["-b:v", &format!("{bitrate}k")]);
-            let max = if let RateControlMode::Vbr { max_bitrate_kbps } = control {
-                max_bitrate_kbps.max(bitrate)
-            } else {
-                bitrate
-            };
-            cmd.args([
-                "-maxrate",
-                &format!("{max}k"),
-                "-bufsize",
-                &format!("{}k", max.saturating_mul(2)),
-            ]);
-            if control == RateControlMode::Cbr
-                && kind != EncoderPreference::VideoToolbox
-                && !matches!(encoder, "libopenh264" | "h264_mf" | "hevc_mf")
-            {
-                cmd.args(["-minrate", &format!("{bitrate}k")]);
+            if kind != EncoderPreference::VideoToolbox {
+                let max = if let RateControlMode::Vbr { max_bitrate_kbps } = control {
+                    max_bitrate_kbps.max(bitrate)
+                } else {
+                    bitrate
+                };
+                cmd.args([
+                    "-maxrate",
+                    &format!("{max}k"),
+                    "-bufsize",
+                    &format!("{}k", max.saturating_mul(2)),
+                ]);
+                if control == RateControlMode::Cbr
+                    && !matches!(encoder, "libopenh264" | "h264_mf" | "hevc_mf")
+                {
+                    cmd.args(["-minrate", &format!("{bitrate}k")]);
+                }
             }
         }
     }
@@ -824,14 +826,17 @@ fn recording_and_streaming_build_lgpl_encoder_commands() {
             assert!(has(["-pix_fmt", format]));
             assert!(has(["-vf", &format!("format={format}")]));
             assert!(has(["-b:v", "4000k"]));
-            assert!(has(["-maxrate", "4000k"]));
-            assert!(has(["-bufsize", "8000k"]));
+            assert_eq!(has(["-maxrate", "4000k"]), kind != VideoToolbox);
+            assert_eq!(has(["-bufsize", "8000k"]), kind != VideoToolbox);
             assert!(has(["-g", "60"]));
-            assert_eq!(has(["-realtime", "true"]), kind == VideoToolbox);
+            assert_eq!(
+                has(["-allow_sw", "1"]),
+                kind == VideoToolbox && codec != ProRes422
+            );
             assert_eq!(has(["-tag:v", "hvc1"]), codec == Hevc && !streaming);
             assert_eq!(has(["-profile:v", "standard"]), codec == ProRes422);
             assert!(has(["-f", if streaming { "mpegts" } else { "mov" }]));
-            for invalid in ["-preset", "-tune", "-x264-params", "-crf"] {
+            for invalid in ["-preset", "-tune", "-x264-params", "-crf", "-realtime"] {
                 assert!(
                     !args.iter().any(|arg| *arg == invalid),
                     "{encoder}: {args:?}"

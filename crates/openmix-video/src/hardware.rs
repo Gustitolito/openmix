@@ -257,8 +257,15 @@ impl HwAccelProbe {
             if let Some(format) = encoder_pixel_format(name) {
                 cmd.args(["-pix_fmt", format]);
             }
-            if codec == VideoCodec::ProRes422 && kind == EncoderPreference::VideoToolbox {
-                cmd.args(["-profile:v", "standard"]);
+            if kind == EncoderPreference::VideoToolbox {
+                if codec == VideoCodec::ProRes422 {
+                    cmd.args(["-profile:v", "standard"]);
+                } else {
+                    cmd.args(["-bf", "0", "-allow_sw", "1", "-b:v", "4000k"]);
+                    if codec == VideoCodec::H264 {
+                        cmd.args(["-profile:v", "high"]);
+                    }
+                }
             }
             if *name == "libsvtav1" {
                 cmd.args(["-preset", "12", "-svtav1-params", "lp=2"]);
