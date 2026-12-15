@@ -3915,8 +3915,13 @@ dependencies = [
  "openmix-core",
  "openmix-i18n",
  "openmix-video",
+ "reqwest",
  "rfd",
+ "semver",
+ "serde",
+ "serde_json",
  "sys-locale",
+ "tokio",
  "tracing",
 ]
 

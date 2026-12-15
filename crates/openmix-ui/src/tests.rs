@@ -29,7 +29,7 @@ use crate::test_backend::MockUiBackend;
 use crate::*;
 
 #[path = "locale_tests.rs"]
-mod locale_tests;
+mod i18n_locale_tests;
 
 #[test]
 fn i18n_catalog_glyph_coverage() {
