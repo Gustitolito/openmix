@@ -361,11 +361,13 @@ impl EncodeJob {
 
     fn write_video(
         &self,
-        mut pipe: impl Write,
+        pipe: impl Write,
         first: CompositorOutputFrame,
         video: &Receiver<CompositorOutputFrame>,
         geometry: (u32, u32, PixelFormat),
     ) {
+        // Buffer strided pooled frames (1080-2160 rows/frame) to avoid thousands of small pipe writes.
+        let mut pipe = std::io::BufWriter::with_capacity(1024 * 1024, pipe);
         let mut frame = first;
         loop {
             if self.cancel.load(Ordering::Relaxed) {
@@ -385,10 +387,14 @@ impl EncodeJob {
                     }
                     Err(crossbeam_channel::RecvTimeoutError::Timeout)
                         if !self.cancel.load(Ordering::Relaxed) => {}
-                    Err(_) => return,
+                    Err(_) => {
+                        let _ = pipe.flush();
+                        return;
+                    }
                 }
             }
         }
+        let _ = pipe.flush();
     }
 
     fn watch_child(&self, writer: &thread::ScopedJoinHandle<'_, ()>) -> Result<(), VideoError> {
