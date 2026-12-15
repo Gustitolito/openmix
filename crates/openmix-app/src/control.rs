@@ -7,7 +7,7 @@ use std::{
 
 use openmix_api::{
     ApiDispatchError, ApiError, BoxFuture, CallControlAction, CommandSink, DispatchResult,
-    ReplayControlAction,
+    ReplayControlAction, VirtualCameraConfig, VirtualCameraStatus,
 };
 use openmix_audio::AudioCommand;
 use openmix_core::{
@@ -29,9 +29,11 @@ use crate::{
 };
 
 const MAX_PRESET_BYTES: u64 = 16 * 1024 * 1024;
+type JpegFrame = (u64, Arc<[u8]>);
 
 #[derive(Debug)]
 pub(crate) enum Request {
+    VirtualCamera(VirtualCameraConfig, oneshot::Sender<Result<(), ApiError>>),
     Core(Box<CoreCommand>, Option<oneshot::Sender<DispatchResult>>),
     Audio(AudioCommand),
     Video(Box<VideoCommand>),
@@ -44,6 +46,10 @@ pub(crate) enum Request {
 pub(crate) struct Gateway {
     pub(crate) camera: Arc<openmix_video::NativeVirtualCameraBackend>,
     pub(crate) store: StudioStore,
+    pub(crate) outputs: arc_swap::ArcSwap<openmix_video::OutputSinkConfig>,
+    plugins: watch::Sender<Arc<openmix_video::PluginStatus>>,
+    cameras: watch::Sender<Arc<Vec<openmix_video::DiscoveredPtzCamera>>>,
+    jpeg: Arc<tokio::sync::Mutex<Option<JpegFrame>>>,
     pub(crate) commands: mpsc::Sender<Request>,
     events: broadcast::Sender<StudioEvent>,
     preset_name: Mutex<Option<String>>,
@@ -54,13 +60,21 @@ impl Gateway {
     pub(crate) fn new(
         snapshot: StudioSnapshot,
         name: Option<String>,
+        config: &AppConfig,
     ) -> (Arc<Self>, mpsc::Receiver<Request>) {
         let (commands, receiver) = mpsc::channel(256);
         let (events, _) = broadcast::channel(256);
         let (ticks, _) = watch::channel(0);
         (
             Arc::new(Self {
-                camera: Arc::default(),
+                camera: Arc::new(config.virtual_camera_namespace.clone().map_or_else(
+                    openmix_video::NativeVirtualCameraBackend::default,
+                    openmix_video::NativeVirtualCameraBackend::named,
+                )),
+                outputs: arc_swap::ArcSwap::from_pointee(config.outputs.clone()),
+                plugins: watch::Sender::new(Arc::default()),
+                cameras: watch::Sender::new(Arc::default()),
+                jpeg: Arc::default(),
                 store: StudioStore::new(snapshot),
                 commands,
                 events,
@@ -81,7 +95,124 @@ impl Gateway {
     }
 }
 
+async fn next_scan<T: Clone>(mut receiver: watch::Receiver<Arc<T>>) -> Result<T, ApiError> {
+    tokio::time::timeout(Duration::from_secs(10), receiver.changed())
+        .await
+        .map_err(|_| ApiDispatchError::Timeout)?
+        .map_err(|_| ApiDispatchError::Closed)?;
+    Ok(receiver.borrow().as_ref().clone())
+}
+
 impl CommandSink for Gateway {
+    fn dispatch_ecosystem_action(&self, action: VideoCommand) -> Result<(), ApiError> {
+        self.send(Request::Video(Box::new(action)))?;
+        Ok(())
+    }
+
+    fn discovered_ptz_cameras(&self) -> Vec<openmix_video::DiscoveredPtzCamera> {
+        self.cameras.borrow().as_ref().clone()
+    }
+
+    fn discover_ptz_cameras(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<openmix_video::DiscoveredPtzCamera>, ApiError>> {
+        Box::pin(async {
+            let receiver = self.cameras.subscribe();
+            self.dispatch_ecosystem_action(VideoCommand::DiscoverPtzCameras)?;
+            next_scan(receiver).await
+        })
+    }
+
+    fn plugin_status(&self) -> openmix_video::PluginStatus {
+        self.plugins.borrow().as_ref().clone()
+    }
+
+    fn rescan_plugins(&self) -> BoxFuture<'_, Result<openmix_video::PluginStatus, ApiError>> {
+        Box::pin(async {
+            let receiver = self.plugins.subscribe();
+            self.dispatch_ecosystem_action(VideoCommand::RescanPlugins)?;
+            next_scan(receiver).await
+        })
+    }
+
+    fn audio_applications(&self) -> BoxFuture<'_, Vec<openmix_audio::AudioApplicationInfo>> {
+        Box::pin(async {
+            tokio::task::spawn_blocking(openmix_audio::enumerate_audio_applications)
+                .await
+                .unwrap_or_default()
+        })
+    }
+
+    fn virtual_camera_status(&self) -> VirtualCameraStatus {
+        let studio = self.snapshot();
+        let state = &studio.outputs.external;
+        let runtime = self.camera.snapshot();
+        let active = state.active
+            && self.outputs.load().external.backend
+                == openmix_video::ExternalOutputBackendKind::VirtualCamera;
+        VirtualCameraStatus {
+            active,
+            source: state.source,
+            name: state.virtual_camera_name.clone(),
+            backend: if runtime.active && active {
+                if cfg!(windows) {
+                    "windows-shm-dshow"
+                } else {
+                    "linux-shm-v4l2"
+                }
+                .into()
+            } else {
+                String::new()
+            },
+            frames_sent: if active { runtime.frames_sent } else { 0 },
+            vcam_registered: openmix_video::vcam::windows_registration::is_vcam_registered(),
+            last_error: if active {
+                runtime.last_error.or_else(|| state.last_error.clone())
+            } else {
+                None
+            },
+        }
+    }
+
+    fn virtual_camera_latest_jpeg(
+        &self,
+        after: Option<u64>,
+    ) -> BoxFuture<'_, Option<(u64, Arc<[u8]>)>> {
+        Box::pin(async move {
+            let mut cached = self.jpeg.clone().lock_owned().await;
+            let sequence = self.camera.latest_frame_sequence()?;
+            if Some(sequence) == after {
+                return None;
+            }
+            if let Some(frame) = cached.as_ref().filter(|(cached, _)| *cached == sequence) {
+                return Some(frame.clone());
+            }
+            // Keep the encoding slot occupied even if the client disconnects mid-frame.
+            let camera = self.camera.clone();
+            tokio::task::spawn_blocking(move || {
+                *cached = camera.latest_jpeg_frame_after(after);
+                cached.clone()
+            })
+            .await
+            .ok()
+            .flatten()
+        })
+    }
+
+    fn configure_virtual_camera(
+        &self,
+        config: VirtualCameraConfig,
+    ) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(async move {
+            let (reply, receive) = oneshot::channel();
+            self.send(Request::VirtualCamera(config, reply))?;
+            tokio::time::timeout(Duration::from_secs(2), receive)
+                .await
+                .map_err(|_| ApiDispatchError::Timeout)?
+                .map_err(|_| ApiDispatchError::Closed)?
+        })
+    }
+
     fn dispatch(&self, command: CoreCommand) -> BoxFuture<'_, DispatchResult> {
         Box::pin(async move {
             let (reply, result) = oneshot::channel();
@@ -185,6 +316,8 @@ impl Actor {
             video = video.with_call_server_config(call_server.clone());
         }
         let video = video.build(gateway.snapshot(), config.outputs.clone())?;
+        gateway.plugins.send_replace(video.plugin_status());
+        gateway.cameras.send_replace(video.ptz_discovery_snapshot());
         Ok(Self {
             engine,
             audio,
@@ -233,6 +366,14 @@ impl Actor {
         self.render
             .send_replace(Some((media_us, self.video.telemetry())));
         self.ui.stats.store(self.video.telemetry());
+        let plugins = self.video.plugin_status();
+        let cameras = self.video.ptz_discovery_snapshot();
+        if !Arc::ptr_eq(&plugins, &self.gateway.plugins.borrow()) {
+            self.gateway.plugins.send_replace(plugins);
+        }
+        if !Arc::ptr_eq(&cameras, &self.gateway.cameras.borrow()) {
+            self.gateway.cameras.send_replace(cameras);
+        }
         for event in self.video.poll_events() {
             match event {
                 VideoEvent::DevicesEnumerated {
@@ -317,7 +458,16 @@ impl Actor {
                     self.ui.notice(UiNotice::FileIoError(error.to_string()));
                 }
             }
-            Request::Video(command) => self.dispatch_video(*command),
+            Request::Video(command) => {
+                if let Err(error) = self.dispatch_video(*command) {
+                    self.ui.notice(UiNotice::FileIoError(error.to_string()));
+                }
+            }
+            Request::VirtualCamera(config, reply) => {
+                if !reply.is_closed() {
+                    let _ = reply.send(self.configure_virtual_camera(config));
+                }
+            }
             Request::Open(path) => {
                 match tokio::task::spawn_blocking(move || load_preset(&path)).await {
                     Ok(Ok(preset)) => {
@@ -355,8 +505,49 @@ impl Actor {
         }
     }
 
-    fn dispatch_video(&self, command: VideoCommand) {
-        let mut config = (**self.ui.outputs.load()).clone();
+    fn configure_virtual_camera(&mut self, config: VirtualCameraConfig) -> Result<(), ApiError> {
+        if let Some(openmix_core::OutputRoutingSource::Input(id)) = config.source
+            && self.engine.state().input_by_id(id).is_none()
+        {
+            return Err(ApiError::InputNotFound(id.to_string()));
+        }
+        if config
+            .name
+            .as_ref()
+            .is_some_and(|name| name.trim().is_empty() || name.chars().any(char::is_control))
+        {
+            return Err(ApiError::BadRequest("invalid virtual camera name".into()));
+        }
+        let mut external = self.gateway.outputs.load().external.clone();
+        let camera = openmix_video::ExternalOutputBackendKind::VirtualCamera;
+        let config_changed =
+            config.source.is_some() || config.name.is_some() || config.pixel_format.is_some();
+        if !config_changed
+            && (config.active.is_none()
+                || (config.active == Some(false) && external.backend != camera))
+        {
+            return Ok(());
+        }
+        external.backend = camera;
+        if let Some(format) = config.pixel_format {
+            external.pixel_format = format.into();
+        }
+        self.dispatch_video(VideoCommand::UpdateExternalOutputConfig { config: external })
+            .map_err(|_| ApiDispatchError::Closed)?;
+        if let Some(source) = config.source {
+            self.apply(CoreCommand::SetExternalOutputSource { source })?;
+        }
+        if let Some(name) = config.name {
+            self.apply(CoreCommand::SetVirtualCameraName { name })?;
+        }
+        if let Some(active) = config.active {
+            self.apply(CoreCommand::SetExternalOutput { active })?;
+        }
+        Ok(())
+    }
+
+    fn dispatch_video(&self, command: VideoCommand) -> Result<(), VideoError> {
+        let mut config = (**self.gateway.outputs.load()).clone();
         match &command {
             VideoCommand::UpdateOutputConfig { config: new } => config = new.clone(),
             VideoCommand::UpdateStreamProfile { channel, profile } if (1..=3).contains(channel) => {
@@ -372,10 +563,9 @@ impl Actor {
             }
             _ => {}
         }
-        match self.video.dispatch(command) {
-            Ok(()) => self.ui.outputs.store(Arc::new(config)),
-            Err(error) => self.ui.notice(UiNotice::FileIoError(error.to_string())),
-        }
+        self.video.dispatch(command)?;
+        self.gateway.outputs.store(Arc::new(config));
+        Ok(())
     }
 }
 

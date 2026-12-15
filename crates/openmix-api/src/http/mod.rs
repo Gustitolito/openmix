@@ -1,6 +1,9 @@
 //! Compatibility HTTP endpoints and native v1 REST.
+pub(crate) mod browser;
 mod calls;
 mod controller;
+mod ecosystem;
+mod ptz;
 pub mod query;
 mod replay;
 mod titles;
@@ -78,6 +81,7 @@ pub(crate) fn router(state: &Arc<ServerState>) -> Result<Router, ApiError> {
         .route("/api/v1/ws", get(websocket::upgrade))
         .route("/api/v1/ws-ticket", post(controller::issue_ticket))
         .merge(replay::routes())
+        .merge(ecosystem::routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), authorize))
         .route("/", get(controller::redirect))
         .route("/controller", get(controller::shell))

@@ -45,7 +45,7 @@ impl StudioApp {
             if icon(ui, RESET_LABEL, "Reset master loudness measurement").clicked() {
                 self.audio(AudioCommand::ResetLoudness);
             }
-            collapse = icon(ui, "›", "Collapse audio mixer").clicked();
+            collapse = icon(ui, ">", "Collapse audio mixer").clicked();
         });
         ui.horizontal_wrapped(|ui| {
             for (filter, label) in [
@@ -298,7 +298,7 @@ impl StudioApp {
             )
         });
         let response = response
-            .on_hover_text("Volume · Double-click for unity · Shift-drag for fine adjustment");
+            .on_hover_text("Volume | Double-click for unity | Shift-drag for fine adjustment");
         let volume = if response.double_clicked() {
             Some(100.0)
         } else if response.dragged() {

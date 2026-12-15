@@ -25,6 +25,7 @@ pub enum SeekMode {
 pub enum SourceControl {
     Browser(crate::browser::BrowserCommand),
     UpdateBrowser(openmix_core::WebBrowserConfig),
+    SetBrowserPreview(bool),
     Play,
     Pause,
     Restart,

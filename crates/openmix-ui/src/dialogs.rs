@@ -1,15 +1,19 @@
 mod add;
+mod browser;
 mod call;
 mod data;
 mod output;
+pub(crate) mod ptz;
 mod replay;
 mod settings;
 mod shortcuts;
 mod title;
 
 pub(crate) use add::AddInputDraft;
+pub(crate) use browser::BrowserDraft;
 pub(crate) use data::DataDraft;
 pub(crate) use output::{route_choice, route_name};
+pub(crate) use ptz::PtzDraft;
 pub(crate) use replay::ReplayDraft;
 pub(crate) use settings::{crop_fields, transform_fields};
 pub(crate) use shortcuts::ShortcutDraft;
@@ -28,6 +32,8 @@ impl StudioApp {
         };
         let title = match modal {
             ActiveModal::AddInput => "Add Input",
+            ActiveModal::Ptz { .. } => "PTZ Controller",
+            ActiveModal::Browser { .. } => "Web Browser Controls",
             ActiveModal::TitleEditor { .. } => "Title Editor",
             ActiveModal::DataSources => "Data Sources",
             ActiveModal::ReplayController => "Replay Controller",
@@ -44,7 +50,7 @@ impl StudioApp {
         egui::Window::new(title)
             .id(egui::Id::unique(("studio modal", title)))
             .default_width(match modal {
-                ActiveModal::TitleEditor { .. } => 620.0,
+                ActiveModal::TitleEditor { .. } | ActiveModal::Browser { .. } => 620.0,
                 ActiveModal::DataSources => 680.0,
                 ActiveModal::ReplayController => 760.0,
                 _ => 540.0,
@@ -54,7 +60,11 @@ impl StudioApp {
                     ActiveModal::TitleEditor { .. } => 920.0_f32,
                     ActiveModal::DataSources => 720.0,
                     ActiveModal::ReplayController => 840.0,
-                    ActiveModal::AddInput => 640.0,
+                    ActiveModal::AddInput
+                    | ActiveModal::Browser { .. }
+                    | ActiveModal::OutputSettings(
+                        crate::backend::OutputSettingsTab::ExternalFullscreen,
+                    ) => 640.0,
                     _ => 420.0,
                 }
                 .min((ctx.content_rect().height() - 24.0).max(120.0)),
@@ -84,6 +94,8 @@ impl StudioApp {
     fn modal_body(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, modal: ActiveModal) {
         match modal {
             ActiveModal::AddInput => self.add_modal(ui, snapshot),
+            ActiveModal::Ptz { input_id } => self.ptz_controller(ui, snapshot, input_id),
+            ActiveModal::Browser { input_id } => self.browser_controls(ui, snapshot, input_id),
             ActiveModal::TitleEditor { input_id } => self.title_editor(ui, snapshot, input_id),
             ActiveModal::DataSources => self.data_sources(ui, snapshot),
             ActiveModal::ReplayController => self.replay_controller(ui, snapshot),
@@ -131,7 +143,7 @@ impl StudioApp {
             }
             ActiveModal::About => {
                 ui.heading("OpenMix");
-                ui.label("Live video production studio · Apache-2.0");
+                ui.label("Live video production studio | Apache-2.0");
                 ui.add(
                     egui::Slider::new(&mut self.state.ui_scale, 0.85..=1.50)
                         .text("Interface scale"),

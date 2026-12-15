@@ -42,8 +42,25 @@ impl NativeVirtualCameraBackend {
         self.state.lock().status.clone()
     }
     #[must_use]
+    pub fn latest_frame_sequence(&self) -> Option<u64> {
+        self.state
+            .lock()
+            .latest
+            .as_ref()
+            .map(|(sequence, _)| *sequence)
+    }
+
+    #[must_use]
     pub fn latest_jpeg_frame(&self) -> Option<(u64, Arc<[u8]>)> {
+        self.latest_jpeg_frame_after(None)
+    }
+
+    #[must_use]
+    pub fn latest_jpeg_frame_after(&self, after: Option<u64>) -> Option<(u64, Arc<[u8]>)> {
         let (seq, frame) = self.state.lock().latest.clone()?;
+        if Some(seq) == after {
+            return None;
+        }
         let (w, h, fmt) = frame.geometry();
         let mut data = vec![];
         frame.write_tight(&mut data).ok()?;

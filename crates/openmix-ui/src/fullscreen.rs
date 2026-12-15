@@ -155,7 +155,7 @@ impl StudioApp {
         let state = &snapshot.outputs.fullscreen;
         let target = resolve_monitor_index(state.monitor_1, 1, &self.monitors);
         let monitor = self.monitor_selection_name(target);
-        format!("{monitor} / {} · F11", route_name(snapshot, state.source_1))
+        format!("{monitor} / {} | F11", route_name(snapshot, state.source_1))
     }
 
     pub(crate) fn fullscreen_route_controls(
@@ -213,7 +213,7 @@ impl StudioApp {
 
 fn monitor_name(monitor: &MonitorDescriptor) -> String {
     format!(
-        "Monitor {} · {}x{}{}",
+        "Monitor {} | {}x{}{}",
         monitor.index + 1,
         monitor.width_px,
         monitor.height_px,

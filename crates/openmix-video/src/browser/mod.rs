@@ -109,6 +109,8 @@ pub struct BrowserSource {
     session: Option<Box<dyn BrowserSession>>,
     pool: Arc<FrameBufferPool>,
     program: bool,
+    preview: bool,
+    controls_open: bool,
     hidden_since: Option<Instant>,
     stats: SourceTelemetry,
 }
@@ -128,6 +130,8 @@ impl BrowserSource {
             backend,
             session: None,
             program: false,
+            preview: false,
+            controls_open: false,
             hidden_since: Some(Instant::now()),
             stats: SourceTelemetry::default(),
         };
@@ -160,6 +164,17 @@ impl BrowserSource {
                 .hidden_since
                 .is_some_and(|t| t.elapsed() >= Duration::from_secs(3))
     }
+    fn update_visibility(&mut self) {
+        if self.program || self.preview || self.controls_open {
+            self.hidden_since = None;
+            if self.session.is_none() {
+                self.start();
+            }
+        } else {
+            self.hidden_since.get_or_insert_with(Instant::now);
+        }
+    }
+
     fn update(&mut self, next: WebBrowserConfig) -> Result<(), VideoError> {
         next.validate().map_err(browser_error)?;
         let old = std::mem::replace(&mut self.config, next);
@@ -231,22 +246,21 @@ impl VideoSource for BrowserSource {
         match cmd {
             SourceControl::Browser(command) => self.command(command),
             SourceControl::UpdateBrowser(config) => self.update(config),
+            SourceControl::SetBrowserPreview(visible) => {
+                self.controls_open = visible;
+                self.update_visibility();
+                Ok(())
+            }
             _ => Err(self.unsupported("browser transport")),
         }
     }
     fn set_tally(&mut self, program: bool, preview: bool) {
         let entering = program && !self.program;
         self.program = program;
-        if program || preview {
-            self.hidden_since = None;
-            if self.session.is_none() {
-                self.start();
-            }
-            if entering && self.config.refresh_on_program {
-                let _ = self.send(BrowserCommand::Reload);
-            }
-        } else {
-            self.hidden_since.get_or_insert_with(Instant::now);
+        self.preview = preview;
+        self.update_visibility();
+        if entering && self.config.refresh_on_program {
+            let _ = self.send(BrowserCommand::Reload);
         }
     }
     fn poll_frame(&mut self, tick: ClockTick) -> Option<Arc<VideoFrame>> {

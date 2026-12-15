@@ -143,7 +143,7 @@ impl StudioApp {
                 );
                 response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &header_text));
                 let response =
-                    response.on_hover_text(format!("{} · {:?}", input.title, input.category));
+                    response.on_hover_text(format!("{} | {:?}", input.title, input.category));
                 response.dnd_set_drag_payload(id);
                 response.context_menu(|ui| self.card_menu(ui, input, snapshot, tally == b'1'));
                 if response.clicked() {
@@ -206,7 +206,7 @@ impl StudioApp {
             if std::mem::take(&mut self.state.search_focus_requested) {
                 search.request_focus();
             }
-            if !self.state.search_query.is_empty() && icon(ui, "×", "Clear input search").clicked()
+            if !self.state.search_query.is_empty() && icon(ui, "x", "Clear input search").clicked()
             {
                 self.state.search_query.clear();
             }
@@ -344,7 +344,7 @@ impl StudioApp {
                     overlay_color(channel),
                 );
                 let label = format!(
-                    "Overlay {label} for {} · Shift-click to preview",
+                    "Overlay {label} for {} | Shift-click to preview",
                     input.title
                 );
                 response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
@@ -356,6 +356,12 @@ impl StudioApp {
                     };
                     self.core(command);
                 }
+            }
+            if input.kind() == InputKind::WebBrowser && ui.button("Browser").clicked() {
+                self.state.open_modal = Some(ActiveModal::Browser { input_id: id });
+            }
+            if crate::dialogs::ptz::can_control(input) && ui.button("PTZ").clicked() {
+                self.open_ptz(Some(id));
             }
             if input.kind() == InputKind::Title && ui.button("Title").clicked() {
                 self.state.open_modal = Some(ActiveModal::TitleEditor { input_id: id });
@@ -459,7 +465,7 @@ impl StudioApp {
                 }
             }
         });
-        ui.menu_button("Move to Slot…", |ui| {
+        ui.menu_button("Move to Slot...", |ui| {
             egui::ScrollArea::vertical()
                 .max_height(220.0)
                 .show(ui, |ui| {

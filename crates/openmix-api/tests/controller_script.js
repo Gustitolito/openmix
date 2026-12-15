@@ -20,6 +20,10 @@ class Element {
   append(...children) {
     for (const child of children) this.insertBefore(child, null);
   }
+  replaceChildren(...children) {
+    for (const child of [...this.children]) child.remove();
+    this.append(...children);
+  }
   insertBefore(child, before) {
     child.remove();
     const index = before === null ? this.children.length : this.children.indexOf(before);
@@ -46,10 +50,21 @@ async function test() {
   const [markup, script] = fixture.html.split('<script>');
   const elements = new Map(Array.from(markup.matchAll(/\bid="([^"]+)"/g), ([, id]) => [id, new Element()]));
   const $ = (id) => elements.get(id);
+  const camera = $('ptz-camera');
+  camera.add = (option) => camera.append(option);
+  camera.replaceChildren = (...options) => {
+    Element.prototype.replaceChildren.call(camera, ...options);
+    camera.value = options[0]?.value ?? '';
+  };
+  const up = $('ptz-up');
+  up.dataset.hold = 'MoveUp';
+  up.setPointerCapture = () => {};
+  $('ptz').querySelectorAll = (selector) => selector === '[data-hold]' ? [up] : [];
   const document = {
     getElementById: $,
     createElement: () => new Element(),
     documentElement: new Element(),
+    addEventListener: () => {},
     querySelectorAll: () => [],
   };
   let client;
@@ -66,7 +81,14 @@ async function test() {
   let nextTimer = 0;
   const context = vm.createContext({
     document, WebSocket, URL, AbortSignal,
-    window: {}, navigator: { language: 'en' }, performance: { now: () => 100 },
+    Option: class extends Element {
+      constructor(text, value) {
+        super();
+        this.textContent = text;
+        this.value = value;
+      }
+    },
+    window: new Element(), navigator: { language: 'en' }, performance: { now: () => 100 },
     location: new URL('http://localhost/controller'),
     setInterval: () => {},
     setTimeout: (handler, delay) => {
@@ -83,6 +105,7 @@ async function test() {
         { id: 'feed', enabled: true, name: '<live>', health: 'Active', selected_row: 1, row_count: 3 },
         { id: 'disabled', enabled: false }
       ] }) };
+      if (path === '/api/v1/outputs/virtual-camera') return { ok: true, json: async () => ({ active: true }) };
       assert.equal(path, '/api/v1/state?meters=true');
       return { ok: true, json: async () => JSON.parse(fixture.refresh) };
     },
@@ -162,6 +185,26 @@ async function test() {
   assert.equal(strips.length, 10);
   assert.equal(strips[9].children[0].firstElementChild.textContent, 'Camera Layer');
   assert.equal($('notice').hidden, true);
+
+  snapshot.inputs[0].ptz = { enabled: true };
+  client.receive(JSON.stringify({ type: 'snapshot', revision, snapshot, meters }));
+  await new Promise(setImmediate);
+  assert.equal(camera.value, snapshot.inputs[0].id);
+  assert.equal($('ptz-presets').children.length, 16);
+  $('ptz-speed').value = '0.45';
+  for (const event of ['pointerup', 'pointercancel']) {
+    up.dispatch('pointerdown', { pointerId: 3, button: 0 });
+    const move = sent.pop();
+    assert.equal(move.function, 'PTZMoveUp');
+    assert.deepEqual(move.params, { Input: camera.value, Value: '0.45' });
+    up.dispatch(event, { pointerId: 3 });
+    const stop = sent.pop();
+    assert.equal(stop.function, 'PTZStop');
+    assert.deepEqual(stop.params, { Input: camera.value });
+  }
+  assert.equal($('virtual-cam').attributes.get('aria-pressed'), 'true');
+  $('virtual-cam').onclick();
+  assert.equal(sent.pop().function, 'ToggleVirtualCamera');
 
   const title = snapshot.inputs[0];
   title.source = { kind: 'title', template_path: 'builtin://lower-third-clean' };

@@ -2,10 +2,10 @@ use std::path::Path;
 
 use egui::Ui;
 use openmix_core::{
-    CallReturnAudio, CallSourceConfig, CallVideoPreset, CoreCommand, FrameRate, InputCategory,
-    InputId, InputSourceConfig, MixId, OutputRoutingSource, PlaylistEntry, ReplayChannel,
-    ReplayInputConfig, ScreenCaptureTarget, StreamProtocol, StudioSnapshot, TestPatternKind,
-    TitleAnimationKind, TitleConfig, title::BUILTIN_TITLE_TEMPLATE_CATALOG,
+    AppAudioTarget, CallReturnAudio, CallSourceConfig, CallVideoPreset, CoreCommand, FrameRate,
+    InputCategory, InputId, InputSourceConfig, MixId, OutputRoutingSource, PlaylistEntry,
+    ReplayChannel, ReplayInputConfig, ScreenCaptureTarget, StreamProtocol, StudioSnapshot,
+    TestPatternKind, TitleAnimationKind, TitleConfig, title::BUILTIN_TITLE_TEMPLATE_CATALOG,
 };
 use openmix_video::{CallServerConfig, TitleTemplateSchema, VideoCommand};
 
@@ -24,6 +24,7 @@ enum SourceGroup {
     Media,
     Image,
     Audio,
+    Browser,
     Capture,
     Screen,
     Network,
@@ -34,14 +35,15 @@ enum SourceGroup {
 }
 
 impl SourceGroup {
-    const ALL: [(Self, &'static str); 11] = [
+    const ALL: [(Self, &'static str); 12] = [
         (Self::Pattern, "Color / Test Pattern"),
         (Self::Media, "Video / Media File"),
         (Self::Image, "Image / Sequence"),
-        (Self::Audio, "Audio"),
+        (Self::Audio, "Audio Input"),
+        (Self::Browser, "Web Browser"),
         (Self::Capture, "Capture Device"),
         (Self::Screen, "Screen / Window"),
-        (Self::Network, "Network Stream"),
+        (Self::Network, "Network / Plugin"),
         (Self::Call, "OpenMix Call"),
         (Self::Replay, "Replay"),
         (Self::Title, "Title / Graphic"),
@@ -49,14 +51,15 @@ impl SourceGroup {
     ];
     const fn modes(self) -> &'static [SourceMode] {
         use SourceMode::{
-            AudioDevice, AudioFile, Blank, Call, Capture, Color, Image, Mix, Network, Pattern,
-            Playlist, Replay, Screen, Sequence, Title, Video, Virtual,
+            AppAudio, AudioDevice, AudioFile, Blank, Browser, Call, Capture, Color, Image, Mix,
+            Network, Pattern, Playlist, Replay, Screen, Sequence, Title, Video, Virtual,
         };
         match self {
             Self::Pattern => &[Color, Pattern, Blank],
             Self::Media => &[Video, Playlist],
             Self::Image => &[Image, Sequence],
-            Self::Audio => &[AudioFile, AudioDevice],
+            Self::Audio => &[AudioDevice, AppAudio, AudioFile],
+            Self::Browser => &[Browser],
             Self::Capture => &[Capture],
             Self::Screen => &[Screen],
             Self::Network => &[Network],
@@ -79,6 +82,8 @@ enum SourceMode {
     Sequence,
     AudioFile,
     AudioDevice,
+    AppAudio,
+    Browser,
     Capture,
     Screen,
     Network,
@@ -97,6 +102,8 @@ pub(crate) struct AddInputDraft {
     category: InputCategory,
     source: InputSourceConfig,
     virtual_input: Option<InputId>,
+    show_plugins: bool,
+    browser_custom_size: bool,
     loop_enabled: bool,
     auto_play: bool,
     pub(crate) template_request: Option<u64>,
@@ -114,6 +121,8 @@ impl Default for AddInputDraft {
             source: default_source(SourceMode::Color),
             title: String::new(),
             virtual_input: None,
+            show_plugins: false,
+            browser_custom_size: false,
             loop_enabled: false,
             auto_play: true,
             template_request: None,
@@ -192,6 +201,7 @@ impl AddInputDraft {
         self.template_request = None;
         self.mode = mode;
         self.source = default_source(mode);
+        self.browser_custom_size = false;
     }
 
     fn source(&self, call_server: &CallServerConfig) -> Option<InputSourceConfig> {
@@ -216,6 +226,9 @@ impl AddInputDraft {
             InputSourceConfig::VideoFile { path }
             | InputSourceConfig::Image { path }
             | InputSourceConfig::AudioFile { path } => !path.trim().is_empty(),
+            InputSourceConfig::AudioDevice {
+                app_audio: Some(_), ..
+            } => true,
             InputSourceConfig::AudioDevice { device_id, .. }
             | InputSourceConfig::CaptureDevice { device_id, .. } => !device_id.trim().is_empty(),
             InputSourceConfig::ImageSequence { directory, .. } => !directory.trim().is_empty(),
@@ -254,10 +267,16 @@ impl StudioApp {
             ui.add_space(8.0);
             ui.vertical(|ui| {
                 let mut mode = self.added.mode;
-                if self.added.group.modes().len() > 1
-                    && choose(ui, "Source type", &mut mode, self.added.group.modes())
-                {
+                if self.added.group == SourceGroup::Audio {
+                    audio_mode(ui, &mut mode);
+                } else if self.added.group.modes().len() > 1 {
+                    choose(ui, "Source type", &mut mode, self.added.group.modes());
+                }
+                if mode != self.added.mode {
                     self.added.change_mode(mode);
+                    if mode == SourceMode::AppAudio {
+                        self.backend.refresh_audio_applications();
+                    }
                 }
                 if let InputSourceConfig::Replay(config) = &mut self.added.source {
                     replay_source_form(ui, snapshot, config, &mut self.added.title);
@@ -269,29 +288,7 @@ impl StudioApp {
                     .chain(CATEGORIES)
                     .collect::<Vec<_>>();
                 choose(ui, "Category color", &mut self.added.category, &categories);
-                let devices = if matches!(
-                    self.added.mode,
-                    SourceMode::Capture | SourceMode::AudioDevice
-                ) {
-                    Some(self.backend.capture_device_list())
-                } else {
-                    None
-                };
-                let (browse, enumerate) =
-                    if let InputSourceConfig::Call(call) = &mut self.added.source {
-                        server_fields(ui, &mut self.call_server_draft);
-                        text(ui, "Guest Label", &mut call.label);
-                        return_fields(ui, call);
-                        (None, false)
-                    } else {
-                        source_form(
-                            ui,
-                            &mut self.added,
-                            snapshot,
-                            devices.as_deref().map_or(&[], Vec::as_slice),
-                            &self.backend.screen_sources(),
-                        )
-                    };
+                let (browse, enumerate) = self.add_source_fields(ui, snapshot);
                 picker = browse;
                 refresh |= enumerate;
             });
@@ -329,6 +326,60 @@ impl StudioApp {
                 self.state.open_modal = None;
             }
         });
+    }
+
+    fn add_source_fields(
+        &mut self,
+        ui: &mut Ui,
+        snapshot: &StudioSnapshot,
+    ) -> (Option<FileDialogKind>, bool) {
+        let devices = if matches!(
+            self.added.mode,
+            SourceMode::Capture | SourceMode::AudioDevice
+        ) {
+            Some(self.backend.capture_device_list())
+        } else {
+            None
+        };
+        let (browse, enumerate) = if let InputSourceConfig::Call(call) = &mut self.added.source {
+            server_fields(ui, &mut self.call_server_draft);
+            text(ui, "Guest Label", &mut call.label);
+            return_fields(ui, call);
+            (None, false)
+        } else if let InputSourceConfig::AudioDevice {
+            app_audio: Some(target),
+            ..
+        } = &mut self.added.source
+        {
+            application_form(ui, self.backend.as_ref(), target);
+            (None, false)
+        } else if let InputSourceConfig::WebBrowser(config) = &mut self.added.source {
+            browser_form(
+                ui,
+                self.backend.discovered_browser_binary(),
+                config,
+                &mut self.added.browser_custom_size,
+            );
+            (None, false)
+        } else {
+            source_form(
+                ui,
+                &mut self.added,
+                snapshot,
+                devices.as_deref().map_or(&[], Vec::as_slice),
+                &self.backend.screen_sources(),
+            )
+        };
+        if let InputSourceConfig::NetworkStream { protocol, url, .. } = &mut self.added.source {
+            plugin_sources(
+                ui,
+                self.backend.as_ref(),
+                &mut self.added.show_plugins,
+                protocol,
+                url,
+            );
+        }
+        (browse, enumerate)
     }
 
     fn submit_add(&mut self, source: InputSourceConfig) -> bool {
@@ -426,12 +477,16 @@ fn default_source(mode: SourceMode) -> InputSourceConfig {
         SourceMode::AudioFile => InputSourceConfig::AudioFile {
             path: String::new(),
         },
-        SourceMode::AudioDevice => InputSourceConfig::AudioDevice {
+        SourceMode::Browser => InputSourceConfig::WebBrowser(openmix_core::WebBrowserConfig {
+            url: "https://".into(),
+            ..Default::default()
+        }),
+        SourceMode::AudioDevice | SourceMode::AppAudio => InputSourceConfig::AudioDevice {
             device_id: String::new(),
             channels: 2,
             sample_rate_hz: None,
             loopback: false,
-            app_audio: None,
+            app_audio: (mode == SourceMode::AppAudio).then(AppAudioTarget::default),
         },
         SourceMode::Capture => InputSourceConfig::CaptureDevice {
             device_id: String::new(),
@@ -464,6 +519,145 @@ fn default_source(mode: SourceMode) -> InputSourceConfig {
         },
         SourceMode::Replay => InputSourceConfig::Replay(ReplayInputConfig::default()),
         SourceMode::Mix => InputSourceConfig::Mix { mix: MixId::Mix2 },
+    }
+}
+
+fn audio_mode(ui: &mut Ui, mode: &mut SourceMode) {
+    let name = |mode| match mode {
+        SourceMode::AppAudio => "Application Audio (Process Loopback)",
+        SourceMode::AudioFile => "Audio File",
+        _ => "Hardware / System Loopback",
+    };
+    egui::ComboBox::from_label("Mode")
+        .selected_text(name(*mode))
+        .show_ui(ui, |ui| {
+            for value in [
+                SourceMode::AudioDevice,
+                SourceMode::AppAudio,
+                SourceMode::AudioFile,
+            ] {
+                ui.selectable_value(mode, value, name(value));
+            }
+        });
+}
+
+fn application_form(ui: &mut Ui, backend: &dyn crate::UiBackend, target: &mut AppAudioTarget) {
+    if ui.button("Refresh Apps").clicked() {
+        backend.refresh_audio_applications();
+    }
+    let apps = backend.audio_applications();
+    egui::ScrollArea::vertical()
+        .id_salt("running applications")
+        .max_height(165.)
+        .show(ui, |ui| {
+            if apps.is_empty() {
+                ui.label("No audio applications found");
+            }
+            for app in apps {
+                let title = app.window_title.as_deref().unwrap_or("");
+                let active = if app.has_active_audio_session {
+                    " [ACTIVE]"
+                } else {
+                    ""
+                };
+                let label = format!("{} [{}] - {title}{active}", app.process_name, app.pid);
+                if ui
+                    .selectable_label(target.pid == Some(app.pid), label)
+                    .clicked()
+                {
+                    target.process_name = app.process_name;
+                    target.pid = Some(app.pid);
+                    target.window_title = app.window_title;
+                }
+            }
+        });
+    ui.checkbox(&mut target.exclude_target, "Exclude target process tree");
+}
+
+fn browser_form(
+    ui: &mut Ui,
+    binary: Option<String>,
+    config: &mut openmix_core::WebBrowserConfig,
+    custom: &mut bool,
+) {
+    const SIZES: [(u32, u32); 3] = [(1920, 1080), (1280, 720), (800, 600)];
+    text(ui, "URL", &mut config.url);
+    egui::ComboBox::from_label("Resolution")
+        .selected_text(if *custom {
+            "Custom".into()
+        } else {
+            format!("{}x{}", config.width, config.height)
+        })
+        .show_ui(ui, |ui| {
+            for (width, height) in SIZES {
+                if ui
+                    .selectable_label(
+                        !*custom && (width, height) == (config.width, config.height),
+                        format!("{width}x{height}"),
+                    )
+                    .clicked()
+                {
+                    config.width = width;
+                    config.height = height;
+                    *custom = false;
+                }
+            }
+            if ui.selectable_label(*custom, "Custom").clicked() {
+                *custom = true;
+            }
+        });
+    if *custom {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::DragValue::new(&mut config.width)
+                    .range(64..=3840)
+                    .prefix("Width "),
+            );
+            ui.add(
+                egui::DragValue::new(&mut config.height)
+                    .range(64..=2160)
+                    .prefix("Height "),
+            );
+        });
+    }
+    ui.checkbox(&mut config.mute_audio, "Mute Audio");
+    super::browser::browser_options(ui, config);
+    ui.label(binary.map_or_else(
+        || "Browser: not found (set OPENMIX_BROWSER_PATH)".into(),
+        |name| format!("Browser: {name}"),
+    ));
+}
+
+fn plugin_sources(
+    ui: &mut Ui,
+    backend: &dyn crate::UiBackend,
+    show: &mut bool,
+    protocol: &mut StreamProtocol,
+    url: &mut String,
+) {
+    if ui.button("Discover Sources").clicked() {
+        let _ = backend.dispatch_video(VideoCommand::RescanPlugins);
+        *show = true;
+    }
+    if *show {
+        let status = backend.plugin_status();
+        if status.sources.is_empty() {
+            ui.label("No plugin sources discovered");
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("plugin discovery")
+            .max_height(150.)
+            .show(ui, |ui| {
+                for source in status.sources {
+                    if ui
+                        .button(format!("{} ({:?})", source.name, source.protocol))
+                        .clicked()
+                    {
+                        *protocol = source.protocol;
+                        *url = source.url;
+                    }
+                }
+            });
     }
 }
 
@@ -583,7 +777,7 @@ fn source_form(
                 });
                 let label = |f: &openmix_video::CaptureFormatDescriptor| {
                     format!(
-                        "{} × {} @ {}/{} fps ({})",
+                        "{} x {} @ {}/{} fps ({})",
                         f.width, f.height, f.fps.num, f.fps.den, f.wire_encoding
                     )
                 };
@@ -659,7 +853,7 @@ fn source_form(
                                         index,
                                         d.index,
                                         format!(
-                                            "{} · {}×{}{}",
+                                            "{} | {}x{}{}",
                                             d.name,
                                             d.width,
                                             d.height,
@@ -718,6 +912,8 @@ fn source_form(
                     StreamProtocol::HttpHls,
                     StreamProtocol::Ndi,
                     StreamProtocol::WebRtc,
+                    StreamProtocol::Sdi,
+                    StreamProtocol::Custom,
                 ],
             );
             text(ui, "URL and port", url);
@@ -756,7 +952,7 @@ fn source_form(
             if let Some(index) = remove {
                 items.remove(index);
             }
-            if ui.button("Browse for playlist item…").clicked() {
+            if ui.button("Browse for playlist item...").clicked() {
                 browse = Some(FileDialogKind::SelectMediaFile);
             }
             if ui.button("Add playlist item").clicked() {
@@ -855,7 +1051,7 @@ fn path_field(
     kind: FileDialogKind,
 ) -> Option<FileDialogKind> {
     text(ui, label, path);
-    ui.button("Browse…").clicked().then_some(kind)
+    ui.button("Browse...").clicked().then_some(kind)
 }
 
 fn device_field(

@@ -253,7 +253,12 @@ impl VideoEngine {
     }
     #[must_use]
     pub fn discovered_ptz_cameras(&self) -> Vec<crate::DiscoveredPtzCamera> {
-        self.shared.cameras.read().clone()
+        self.ptz_discovery_snapshot().as_ref().clone()
+    }
+
+    #[must_use]
+    pub fn ptz_discovery_snapshot(&self) -> Arc<Vec<crate::DiscoveredPtzCamera>> {
+        self.shared.cameras.load_full()
     }
     #[must_use]
     pub fn builder() -> VideoEngineBuilder {
@@ -881,6 +886,7 @@ struct Coordinator {
     last_routed: HashMap<OutputRoutingSource, CompositorOutputFrame>,
     disk: Arc<dyn DiskSpace>,
     sources: BTreeMap<InputId, SourceEntry>,
+    browser_previews: HashSet<InputId>,
     retired_sources: Vec<SourceWorker>,
     active_snapshot: Option<Arc<StudioSnapshot>>,
     config: OutputSinkConfig,
@@ -968,6 +974,7 @@ impl Coordinator {
             last_routed: HashMap::new(),
             disk: builder.disk.unwrap_or_else(|| Arc::new(SystemDiskSpace)),
             sources: BTreeMap::new(),
+            browser_previews: HashSet::new(),
             retired_sources: Vec::new(),
             active_snapshot: None,
             config,
@@ -1113,6 +1120,18 @@ impl Coordinator {
     fn command(&mut self, command: VideoCommand, shared: &EngineShared) {
         use crate::browser::BrowserCommand;
         match command {
+            VideoCommand::BrowserPreview { id, visible } => {
+                if visible {
+                    self.browser_previews.insert(id);
+                } else {
+                    self.browser_previews.remove(&id);
+                }
+                if let Some(entry) = self.sources.get_mut(&id)
+                    && matches!(entry.desired.source, InputSourceConfig::WebBrowser(_))
+                {
+                    enqueue(entry, SourceControl::SetBrowserPreview(visible));
+                }
+            }
             VideoCommand::BrowserReload { id } => self.browser_command(id, BrowserCommand::Reload),
             VideoCommand::BrowserNavigate { id, url } => {
                 self.browser_command(id, BrowserCommand::Navigate(url));
@@ -1153,7 +1172,10 @@ impl Coordinator {
                 }
             }
             VideoCommand::RefreshDevices => self.refresh_devices(),
-            VideoCommand::UpdateOutputConfig { config } => self.config = config,
+            VideoCommand::UpdateOutputConfig { config } => {
+                self.update_external_config(&config.external);
+                self.config = config;
+            }
             VideoCommand::UpdateStreamProfile {
                 channel,
                 mut profile,
@@ -1165,7 +1187,10 @@ impl Coordinator {
             }
             VideoCommand::UpdateRecordingConfig { config } => self.config.recording = config,
             VideoCommand::UpdateIsoRecorderConfig { config } => self.config.iso_recorder = config,
-            VideoCommand::UpdateExternalOutputConfig { config } => self.config.external = config,
+            VideoCommand::UpdateExternalOutputConfig { config } => {
+                self.update_external_config(&config);
+                self.config.external = config;
+            }
             VideoCommand::ForceKeyframe { channel } => {
                 let _ = self.streams.force_keyframe(channel);
             }
@@ -1178,6 +1203,15 @@ impl Coordinator {
             VideoCommand::RotateCallInvite { id } => self.call_action(id, CallAction::Rotate),
             VideoCommand::KickCallGuest { id } => self.call_action(id, CallAction::Kick),
             VideoCommand::SendCallCue { id, text } => self.call_action(id, CallAction::Cue(text)),
+        }
+    }
+
+    fn update_external_config(&mut self, config: &crate::ExternalOutputConfig) {
+        let active = &self.config.external;
+        if config.backend != active.backend || config.pixel_format != active.pixel_format {
+            self.external.take();
+            self.external_requested = false;
+            self.active_snapshot = None;
         }
     }
 
@@ -1348,6 +1382,11 @@ impl Coordinator {
             reported_audio: None,
         };
         sync_title(&mut entry, record, snapshot, true);
+        if matches!(record.source, InputSourceConfig::WebBrowser(_))
+            && self.browser_previews.contains(&record.id)
+        {
+            enqueue(&mut entry, SourceControl::SetBrowserPreview(true));
+        }
         entry
     }
 

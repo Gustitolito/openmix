@@ -492,6 +492,10 @@ mod tests {
                 && center[3] == 255,
             "{center:?}"
         );
+        assert!(bridge.surfaces.load().iter().any(|surface| {
+            surface.target == SurfaceTarget::Input(id)
+                && (surface.width, surface.height) == (64, 64)
+        }));
         check_browser_config_update(&mut studio, &video, &mock, id, &config);
     }
 

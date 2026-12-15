@@ -19,6 +19,8 @@ mod tests {
     mod protocol;
     mod xml_shortcuts;
 }
+mod ecosystem;
+pub use ecosystem::{VirtualCameraConfig, VirtualCameraPixelFormat, VirtualCameraStatus};
 pub mod engine;
 pub mod functions;
 pub mod server;

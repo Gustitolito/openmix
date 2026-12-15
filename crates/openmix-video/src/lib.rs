@@ -5,6 +5,7 @@
 #[allow(unsafe_code)]
 mod plugin_loader;
 pub mod plugins;
+pub use plugins::PluginStatus;
 pub mod ptz;
 pub use ptz::{DiscoveredPtzCamera, PtzFocusCommand};
 

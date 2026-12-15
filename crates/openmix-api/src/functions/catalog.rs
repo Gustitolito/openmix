@@ -8,6 +8,8 @@ pub enum Category {
     Audio,
     Playback,
     Replay,
+    Ptz,
+    Browser,
     Visual,
     Title,
     DataSource,
@@ -77,6 +79,11 @@ static CATALOG: std::sync::LazyLock<Vec<FunctionDefinition>> = std::sync::LazyLo
         Title [Input,SelectedName,SelectedIndex] SetTextVisible SetTextVisibleOn SetTextVisibleOff SetImageVisible SetImageVisibleOn SetImageVisibleOff;
         Title [Input] PauseRender ResumeRender TitlePlayIntro TitlePlayOutro;
         DataSource [Value] DataSourceNextRow DataSourcePreviousRow DataSourceSelectRow DataSourceRefresh;
+        Ptz [Input,Value] PTZMoveUp PTZMoveDown PTZMoveLeft PTZMoveRight PTZMoveUpLeft PTZMoveUpRight PTZMoveDownLeft PTZMoveDownRight PTZZoomIn PTZZoomOut PTZFocusNear PTZFocusFar PTZRecallPreset PTZSavePreset;
+        Ptz [Input] PTZStop PTZZoomStop PTZFocusAuto PTZHome;
+        Browser [Input] BrowserReload;
+        Browser [Input,Value] BrowserNavigate;
+        Output [] StartVirtualCamera StopVirtualCamera ToggleVirtualCamera;
         Output [] StartRecording StopRecording StartStopRecording StartExternal StopExternal StartStopExternal StartIsoRecord StopIsoRecord StartStopIsoRecord StartMultiCorder StopMultiCorder StartStopMultiCorder Fullscreen FullscreenOn FullscreenOff Fullscreen2 Fullscreen2On Fullscreen2Off NextPlayListEntry PreviousPlayListEntry;
         Output [Value,Channel] StartStreaming StopStreaming StartStopStreaming;
         Output [Input,Value] SetOutputFullscreen SetOutputFullscreen2 SnapshotInput;

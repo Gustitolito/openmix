@@ -47,7 +47,7 @@ pub enum UiNotice {
     FileIoError(String),
 }
 
-/// Normalized keyboard event forwarded to `openmix-app` / `ShortcutEngine` (`02` §6).
+/// Normalized keyboard event forwarded to `openmix-app` / `ShortcutEngine` (`02` section 6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiKeyEvent {
     pub key: String, // e.g. "Space", "Enter", "F1", "Digit1"
@@ -102,6 +102,28 @@ pub trait UiBackend: Send + Sync + std::fmt::Debug {
     /// Submit any pending compositor pass to the shared queue before egui paints.
     /// A backend that publishes already-submitted surfaces can leave this empty.
     fn prepare_frame(&self) {}
+    fn discovered_browser_binary(&self) -> Option<String> {
+        None
+    }
+    fn discovered_ptz_cameras(&self) -> Vec<openmix_video::DiscoveredPtzCamera> {
+        Vec::new()
+    }
+    fn plugin_status(&self) -> openmix_video::PluginStatus {
+        openmix_video::PluginStatus::default()
+    }
+    fn audio_applications(&self) -> Vec<openmix_audio::AudioApplicationInfo> {
+        Vec::new()
+    }
+    fn refresh_audio_applications(&self) {}
+    fn virtual_camera_registered(&self) -> bool {
+        false
+    }
+    fn register_virtual_camera(&self) -> Result<(), String> {
+        Err("Driver registration is unavailable".into())
+    }
+    fn unregister_virtual_camera(&self) -> Result<(), String> {
+        Err("Driver registration is unavailable".into())
+    }
     fn snapshot(&self) -> std::sync::Arc<StudioSnapshot>;
     fn meters(&self) -> std::sync::Arc<AudioMeterFrame>;
     fn telemetry(&self) -> TelemetrySnapshot;
@@ -117,7 +139,7 @@ pub trait UiBackend: Send + Sync + std::fmt::Debug {
     fn save_preset(&self, path: &std::path::Path, name: &str) -> Result<(), UiNotice>;
     fn restore_recovery(&self) -> Result<(), UiNotice>;
     fn discard_recovery(&self) -> Result<(), UiNotice>;
-    /// Forwards non-text-focused key presses to `ShortcutEngine` (`02` §6) before built-in defaults run.
+    /// Forwards non-text-focused key presses to `ShortcutEngine` (`02` section 6) before built-in defaults run.
     fn forward_key_event(&self, event: UiKeyEvent) -> ShortcutHandled;
     fn request_file_dialog(&self, req: FileDialogRequest);
     fn poll_file_dialog_results(&self) -> Vec<FileDialogResult>;
@@ -204,11 +226,18 @@ pub enum OutputSettingsTab {
     Recording,
     IsoRecord,
     ExternalFullscreen,
+    Plugins,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveModal {
     AddInput,
+    Ptz {
+        input_id: Option<InputId>,
+    },
+    Browser {
+        input_id: InputId,
+    },
     TitleEditor {
         input_id: InputId,
     },

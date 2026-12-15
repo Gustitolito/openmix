@@ -1,6 +1,7 @@
 //! Shared named-function translation and dispatch for all transports.
 mod audio;
 mod catalog;
+mod ecosystem;
 mod input;
 mod output;
 mod replay;
@@ -141,14 +142,19 @@ impl ApiDispatcher {
             events: Vec::new(),
             audio_deltas: Vec::new(),
         };
-        // Replay uses the selected channel, independently of the switcher mix list.
+        let camera = matches!(
+            entry.name,
+            "StartVirtualCamera" | "StopVirtualCamera" | "ToggleVirtualCamera"
+        );
+        // Runtime actions and replay use one target independently of the switcher mix list.
+        let single_target = camera
+            || matches!(
+                entry.category,
+                Category::Replay | Category::Ptz | Category::Browser
+            );
         for mix in mixes
             .into_iter()
-            .take(if entry.category == Category::Replay {
-                1
-            } else {
-                usize::MAX
-            })
+            .take(if single_target { 1 } else { usize::MAX })
         {
             let snapshot = self.sink.snapshot();
             let value = substitute_dynamic_value(
@@ -174,21 +180,21 @@ impl ApiDispatcher {
                 Category::Audio => audio::commands(&context)?,
                 Category::Playback => input::commands(&context)?,
                 Category::Replay => vec![replay::command(&context)?],
+                Category::Ptz => {
+                    ecosystem::ptz(self, &context)?;
+                    Vec::new()
+                }
+                Category::Browser => ecosystem::browser(self, &context)?,
+                Category::Output if camera => {
+                    ecosystem::virtual_camera(self, &context).await?;
+                    result.revision = self.sink.snapshot().revision;
+                    Vec::new()
+                }
                 Category::Visual => visual::commands(&context)?,
                 Category::Title => visual::title(&context)?,
                 Category::DataSource => vec![visual::data_source(&context)?],
                 Category::Output | Category::Preset if file_action => {
-                    if let Some(command) = self.file_action(&context).await? {
-                        let _guard = self.mutation_guard().await?;
-                        if !matches!(command, CoreCommand::MarkPresetSaved)
-                            || saved_settings_match(&snapshot, &self.sink.snapshot())
-                        {
-                            let outcome = self.dispatch(command).await?;
-                            result.revision = outcome.revision;
-                            result.events.extend(outcome.events);
-                            result.audio_deltas.extend(outcome.audio_deltas);
-                        }
-                    }
+                    self.dispatch_file_action(&context, &mut result).await?;
                     Vec::new()
                 }
                 Category::Output => output::commands(&context)?,
@@ -204,6 +210,25 @@ impl ApiDispatcher {
             }
         }
         Ok(result)
+    }
+
+    async fn dispatch_file_action(
+        &self,
+        context: &Resolve<'_>,
+        result: &mut CommandOutcome,
+    ) -> Result<(), ApiError> {
+        if let Some(command) = self.file_action(context).await? {
+            let _guard = self.mutation_guard().await?;
+            if !matches!(command, CoreCommand::MarkPresetSaved)
+                || saved_settings_match(context.snapshot, &self.sink.snapshot())
+            {
+                let outcome = self.dispatch(command).await?;
+                result.revision = outcome.revision;
+                result.events.extend(outcome.events);
+                result.audio_deltas.extend(outcome.audio_deltas);
+            }
+        }
+        Ok(())
     }
 
     pub(crate) async fn drain(&self) {

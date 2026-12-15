@@ -162,7 +162,7 @@ pub struct PtzController {
     runtime: Option<Runtime>,
     scan: Option<JoinHandle<()>>,
 }
-pub(crate) type Cameras = Arc<parking_lot::RwLock<Vec<DiscoveredPtzCamera>>>;
+pub(crate) type Cameras = Arc<arc_swap::ArcSwap<Vec<DiscoveredPtzCamera>>>;
 impl PtzController {
     pub(crate) fn new(core: Sender) -> Self {
         Self {
@@ -187,7 +187,7 @@ impl PtzController {
             let found = discover_onvif_cameras(Duration::from_millis(1500))
                 .await
                 .unwrap_or_default();
-            *cameras.write() = found;
+            cameras.store(Arc::new(found));
         }));
     }
     pub(crate) fn sync(&mut self, s: &StudioSnapshot) {

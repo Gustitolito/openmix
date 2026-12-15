@@ -108,7 +108,16 @@ h2 { font-size: 1rem; }
 .tabs { display: flex; gap: .5rem; }
 .tabs button { flex: 1; }
 main:not([data-view="switcher"]) #switcher, main:not([data-view="audio"]) #audio,
-main:not([data-view="titles"]) #titles, main:not([data-view="replay"]) #replay { display: none; }
+main:not([data-view="titles"]) #titles, main:not([data-view="replay"]) #replay,
+main:not([data-view="ptz"]) #ptz { display: none; }
+#ptz-pad { display: grid; grid-template-columns: repeat(3, minmax(0, 5rem)); gap: .4rem; }
+#ptz-pad button, #ptz-rockers button { min-height: 3rem; touch-action: none; }
+#ptz-up { grid-column: 2; }
+#ptz-left { grid-column: 1; }
+#ptz-down { grid-column: 2; }
+#ptz-presets { display: grid; grid-template-columns: repeat(4, minmax(0, 4rem)); gap: .4rem; }
+#ptz-presets button { min-height: 2.75rem; }
+#virtual-cam[aria-pressed="true"] { background: var(--green); }
 dialog { width: min(26rem, calc(100% - 2rem)); padding: 1.25rem; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: .75rem; }
 dialog::backdrop { background: #0009; }
 dialog form, dialog label { display: grid; gap: .5rem; }
@@ -152,10 +161,11 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
   <div class="bar">
     <h1 class="brand">OpenMix</h1>
     <span class="status" id="connection" role="status"></span>
+    <button type="button" class="status" id="virtual-cam" aria-pressed="false" disabled>Virtual Cam</button>
     <span class="spacer"></span>
     <label for="mix" data-text="mix">Active mix</label>
     <select id="mix"><option value="0">M1</option><option value="1">M2</option><option value="2">M3</option><option value="3">M4</option></select>
-    <button type="button" id="language">PT / EN</button>
+    <button type="button" id="language">PT-BR / EN</button>
     <button type="button" id="lock"></button>
     <div class="outputs row" id="outputs"></div>
   </div>
@@ -167,6 +177,7 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
     <button type="button" data-view="audio" data-text="audio" aria-controls="audio" aria-pressed="false">Audio mixer</button>
     <button type="button" data-view="titles" data-text="titles" aria-controls="titles" aria-pressed="false">Titles</button>
     <button type="button" data-view="replay" data-text="replay" aria-controls="replay" aria-pressed="false">Replay</button>
+    <button type="button" data-view="ptz" data-text="ptz" aria-controls="ptz" aria-pressed="false">PTZ</button>
   </nav>
   <section class="panel" id="switcher" aria-labelledby="switcher-title">
     <div class="section-head">
@@ -232,6 +243,27 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
     <div id="replay-events"></div>
     <p class="empty" id="replay-empty" data-text="noReplayEvents">No events in this bank</p>
   </section>
+  <section class="panel" id="ptz" aria-labelledby="ptz-title">
+    <h2 id="ptz-title" data-text="ptz">PTZ</h2>
+    <label><span data-text="ptzCamera">Camera</span> <select id="ptz-camera"></select></label>
+    <label><span data-text="ptzSpeed">Speed</span> <input id="ptz-speed" type="range" min="0.10" max="1.00" step="0.01" value="0.50">
+      <output id="ptz-speed-value" for="ptz-speed">0.50</output></label>
+    <div id="ptz-pad">
+      <button type="button" id="ptz-up" data-hold="MoveUp" data-text="ptzUp">Up</button>
+      <button type="button" id="ptz-left" data-hold="MoveLeft" data-text="ptzLeft">Left</button>
+      <button type="button" data-ptz-action="Stop" data-text="ptzStop">Stop</button>
+      <button type="button" data-hold="MoveRight" data-text="ptzRight">Right</button>
+      <button type="button" id="ptz-down" data-hold="MoveDown" data-text="ptzDown">Down</button>
+    </div>
+    <div id="ptz-rockers" class="row">
+      <button type="button" data-hold="ZoomOut">Zoom -</button>
+      <button type="button" data-hold="ZoomIn">Zoom +</button>
+      <button type="button" data-ptz-action="Home" data-text="ptzHome">Home</button>
+      <button type="button" data-ptz-action="FocusAuto" data-text="ptzFocus">Auto Focus</button>
+    </div>
+    <label><input type="checkbox" id="ptz-save"> <span data-text="ptzSave">Save Mode</span></label>
+    <div id="ptz-presets"></div>
+  </section>
 </main>
 <dialog id="login" aria-labelledby="login-title">
   <form id="credentials" method="dialog">
@@ -251,6 +283,10 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
 const $ = (id) => document.getElementById(id);
 const labels = {
   en: {
+    ptz: 'PTZ', ptzCamera: 'Camera', ptzSpeed: 'Speed', ptzNone: 'No PTZ cameras',
+    ptzUp: 'Up', ptzDown: 'Down', ptzLeft: 'Left', ptzRight: 'Right', ptzStop: 'Stop',
+    ptzHome: 'Home', ptzFocus: 'Auto Focus', ptzSave: 'Save Mode', ptzPreset: 'Preset',
+    virtualCam: 'Virtual Cam', cameraOn: 'On', cameraOff: 'Off',
     titles: 'Titles', sources: 'Data sources', intro: 'Intro', outro: 'Outro', apply: 'Apply',
     noTitles: 'No title inputs', noSources: 'No enabled sources', row: 'Row', prev: 'Prev', next: 'Next',
     refresh: 'Refresh', active: 'Active', idle: 'Idle', error: 'Error',
@@ -270,6 +306,10 @@ const labels = {
     returnLive: 'Return Live', replayPlay: 'Play', replayAir: 'AIR', noReplayEvents: 'No events in this bank',
   },
   pt: {
+    ptz: 'PTZ', ptzCamera: 'Câmera', ptzSpeed: 'Velocidade', ptzNone: 'Nenhuma câmera PTZ',
+    ptzUp: 'Cima', ptzDown: 'Baixo', ptzLeft: 'Esquerda', ptzRight: 'Direita', ptzStop: 'Parar',
+    ptzHome: 'Posição inicial', ptzFocus: 'Foco automático', ptzSave: 'Modo de gravação', ptzPreset: 'Posição',
+    virtualCam: 'Câmera virtual', cameraOn: 'Ligada', cameraOff: 'Desligada',
     titles: 'Títulos', sources: 'Fontes de dados', intro: 'Entrada', outro: 'Saída', apply: 'Aplicar',
     noTitles: 'Nenhuma entrada de título', noSources: 'Nenhuma fonte ativa', row: 'Linha', prev: 'Anterior', next: 'Próxima',
     refresh: 'Atualizar', active: 'Ativa', idle: 'Em espera', error: 'Erro',
@@ -830,6 +870,99 @@ setInterval(() => {
   if (!document.hidden && $('titles').getClientRects().length) loadSources();
 }, 1000);
 
+let heldPtz;
+let virtualCamera;
+let cameraRequest;
+
+function ptz(action, value) {
+  const input = $('ptz-camera').value;
+  if (input) return run('PTZ' + action, { Input: input, Value: value });
+  return false;
+}
+
+function stopPtz(event) {
+  if (!heldPtz || (event?.pointerId !== undefined && heldPtz.pointerId !== event.pointerId)) return;
+  const { input } = heldPtz;
+  heldPtz = undefined;
+  run('PTZStop', { Input: input });
+}
+
+for (const control of $('ptz').querySelectorAll('[data-hold]')) {
+  control.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || heldPtz) return;
+    const input = $('ptz-camera').value;
+    if (!ptz(control.dataset.hold, $('ptz-speed').value)) return;
+    heldPtz = { input, pointerId: event.pointerId };
+    control.setPointerCapture(event.pointerId);
+  });
+  for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    control.addEventListener(name, stopPtz);
+  }
+  control.addEventListener('keydown', (event) => {
+    if (![' ', 'Enter'].includes(event.key)) return;
+    event.preventDefault();
+    const input = $('ptz-camera').value;
+    if (!heldPtz && ptz(control.dataset.hold, $('ptz-speed').value)) heldPtz = { input };
+  });
+  control.addEventListener('keyup', (event) => {
+    if ([' ', 'Enter'].includes(event.key)) stopPtz();
+  });
+  control.addEventListener('blur', () => stopPtz());
+}
+window.addEventListener('blur', () => stopPtz());
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopPtz(); });
+$('ptz-camera').addEventListener('change', () => stopPtz());
+$('ptz-speed').oninput = () => {
+  $('ptz-speed-value').value = Number($('ptz-speed').value).toFixed(2);
+};
+for (const control of $('ptz').querySelectorAll('[data-ptz-action]')) {
+  control.onclick = () => {
+    stopPtz();
+    ptz(control.dataset.ptzAction);
+  };
+}
+for (let slot = 1; slot <= 16; slot += 1) {
+  $('ptz-presets').append(button(String(slot), () =>
+    ptz($('ptz-save').checked ? 'SavePreset' : 'RecallPreset', String(slot))));
+}
+
+function renderPtz() {
+  const select = $('ptz-camera');
+  const selected = select.value;
+  const options = [...inputs.values()].filter((record) => record.ptz?.enabled);
+  if (!options.some(({ id }) => id === selected)) stopPtz();
+  select.replaceChildren(...options.map((record) => new Option('#' + record.slot + ' ' + record.title, record.id)));
+  if (options.some(({ id }) => id === selected)) select.value = selected;
+  if (!options.length) select.add(new Option(t('ptzNone'), ''));
+  const disabled = !online() || !options.length;
+  for (const control of $('ptz').querySelectorAll('select, input, button')) control.disabled = disabled;
+  for (const control of $('ptz-presets').children) label(control, t('ptzPreset') + ' ' + control.textContent);
+}
+
+function renderVirtualCamera() {
+  const control = $('virtual-cam');
+  control.disabled = !online() || virtualCamera === undefined;
+  control.textContent = t('virtualCam') + (virtualCamera === undefined ? '' :
+    ' · ' + t(virtualCamera ? 'cameraOn' : 'cameraOff'));
+  pressed(control, virtualCamera === true);
+}
+async function refreshVirtualCamera() {
+  if (!online() || cameraRequest === epoch) return;
+  const current = epoch;
+  cameraRequest = current;
+  try {
+    const response = await api('/api/v1/outputs/virtual-camera');
+    if (!response.ok) return;
+    const status = await response.json();
+    if (current !== epoch) return;
+    virtualCamera = status.active;
+    renderVirtualCamera();
+  } catch { /* Reconnect and periodic refresh recover temporary failures. */ }
+  finally { if (cameraRequest === current) cameraRequest = undefined; }
+}
+$('virtual-cam').onclick = () => run('ToggleVirtualCamera', {}, refreshVirtualCamera);
+setInterval(refreshVirtualCamera, 2000);
+
 function renderSnapshot() {
   inputs = new Map((studio?.inputs ?? []).map((record) => [record.id, record]));
   const ordered = [...inputs.values()].sort((a, b) => a.slot - b.slot);
@@ -853,6 +986,9 @@ function renderSnapshot() {
   renderTitles();
   renderSources();
   renderReplay();
+  renderPtz();
+  renderVirtualCamera();
+  refreshVirtualCamera();
   if (studio && ((!sources.length && studio.data_sources?.length) || (titleViews.size && !templates))) loadSources();
   $('empty').hidden = !studio || ordered.length > 0;
   renderOutputs();
@@ -967,6 +1103,7 @@ function applyEvent(event, frameRevision) {
       }
       break;
     }
+    case 'PtzConfigUpdated':
     case 'InputAdded': case 'InputRemoved': case 'InputReordered': case 'InputUpdated':
     case 'ProductionSettingsChanged': case 'PresetLoaded': case 'StudioReset': case 'PresetDirtyChanged':
       requestRefresh();
@@ -1067,6 +1204,8 @@ function openLogin(problem) {
   if (!$('login').open) $('login').showModal();
 }
 function stop() {
+  stopPtz();
+  virtualCamera = undefined;
   enabled = false;
   ++epoch;
   clearTimeout(retryTimer);
@@ -1103,6 +1242,8 @@ function retry(current) {
   renderTitles();
   renderSources();
   renderReplay();
+  renderPtz();
+  renderVirtualCamera();
   for (const strip of strips.values()) {
     strip.dragging = null;
     strip.committing = null;
@@ -1200,6 +1341,8 @@ function localize() {
   renderTitles();
   renderSources();
   renderReplay();
+  renderPtz();
+  renderVirtualCamera();
   for (const strip of strips.values()) localizeStrip(strip);
   for (const card of inputCards.values()) localizeMeter(card.peaks);
 }
@@ -1232,6 +1375,7 @@ $('credentials').onsubmit = (event) => {
 };
 for (const tab of $('views').querySelectorAll('button')) {
   tab.onclick = () => {
+    if (tab.dataset.view !== 'ptz') stopPtz();
     $('controller').dataset.view = tab.dataset.view;
     if (tab.dataset.view === 'titles') loadSources();
     for (const item of $('views').querySelectorAll('button')) pressed(item, item === tab);

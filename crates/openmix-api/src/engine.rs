@@ -73,6 +73,45 @@ pub trait CommandSink: Send + Sync + std::fmt::Debug {
             "replay clip export unavailable".into(),
         ))
     }
+    /// Submit a PTZ or browser runtime action.
+    fn dispatch_ecosystem_action(
+        &self,
+        _action: openmix_video::VideoCommand,
+    ) -> Result<(), ApiError> {
+        Err(ApiError::Unsupported("ecosystem runtime controls".into()))
+    }
+    fn discovered_ptz_cameras(&self) -> Vec<openmix_video::DiscoveredPtzCamera> {
+        Vec::new()
+    }
+    fn discover_ptz_cameras(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<openmix_video::DiscoveredPtzCamera>, ApiError>> {
+        Box::pin(async { Err(ApiError::Unsupported("PTZ discovery".into())) })
+    }
+    fn virtual_camera_status(&self) -> crate::VirtualCameraStatus {
+        crate::VirtualCameraStatus::default()
+    }
+    fn virtual_camera_latest_jpeg(
+        &self,
+        _after: Option<u64>,
+    ) -> BoxFuture<'_, Option<(u64, Arc<[u8]>)>> {
+        Box::pin(async { None })
+    }
+    fn configure_virtual_camera(
+        &self,
+        _config: crate::VirtualCameraConfig,
+    ) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(async { Err(ApiError::Unsupported("virtual camera".into())) })
+    }
+    fn plugin_status(&self) -> openmix_video::PluginStatus {
+        openmix_video::PluginStatus::default()
+    }
+    fn rescan_plugins(&self) -> BoxFuture<'_, Result<openmix_video::PluginStatus, ApiError>> {
+        Box::pin(async { Err(ApiError::Unsupported("plugin rescan".into())) })
+    }
+    fn audio_applications(&self) -> BoxFuture<'_, Vec<openmix_audio::AudioApplicationInfo>> {
+        Box::pin(async { Vec::new() })
+    }
     fn snapshot(&self) -> Arc<StudioSnapshot>;
     fn meters(&self) -> Arc<AudioMeterFrame>;
     fn subscribe_events(&self) -> broadcast::Receiver<StudioEvent>;

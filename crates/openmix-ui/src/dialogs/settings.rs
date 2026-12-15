@@ -12,6 +12,57 @@ use crate::deck::choose;
 use crate::palette::CATEGORIES;
 
 impl StudioApp {
+    pub(super) fn plugin_settings(&mut self, ui: &mut Ui) {
+        ui.heading("Plugin Search Paths");
+        for path in openmix_video::plugins::search_paths() {
+            ui.monospace(path.display().to_string());
+        }
+        if ui.button("Rescan Plugins").clicked() {
+            self.video(openmix_video::VideoCommand::RescanPlugins);
+        }
+        let status = self.backend.plugin_status();
+        ui.separator();
+        ui.heading("Loaded ABI v1 Plugins");
+        if status.loaded.is_empty() {
+            ui.label("No plugins loaded");
+        } else {
+            egui::Grid::new("plugins").striped(true).show(ui, |ui| {
+                for heading in ["ID", "Name", "Version", "Protocol", "Capabilities"] {
+                    ui.strong(heading);
+                }
+                ui.end_row();
+                for plugin in status.loaded {
+                    ui.label(plugin.id);
+                    ui.label(plugin.display_name);
+                    ui.label(plugin.version);
+                    ui.label(format!("{:?}", plugin.protocol));
+                    ui.monospace(format!("{:#010x}", plugin.capabilities));
+                    ui.end_row();
+                }
+            });
+        }
+        if !status.diagnostics.is_empty() {
+            ui.separator();
+            ui.heading("Load Diagnostics");
+            for diagnostic in status.diagnostics {
+                ui.label(diagnostic.to_string());
+            }
+        }
+        ui.separator();
+        ui.heading("Discovered Sources");
+        if status.sources.is_empty() {
+            ui.label("No plugin sources discovered");
+        }
+        for source in status.sources {
+            ui.label(format!(
+                "{} ({:?}) - {}",
+                source.name,
+                source.protocol,
+                openmix_video::redact_media_url(&source.url)
+            ));
+        }
+    }
+
     pub(super) fn input_settings(
         &mut self,
         ui: &mut Ui,

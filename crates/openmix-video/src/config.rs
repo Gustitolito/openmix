@@ -28,6 +28,10 @@ impl std::fmt::Debug for CallServerConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
 pub enum VideoCommand {
+    BrowserPreview {
+        id: InputId,
+        visible: bool,
+    },
     BrowserReload {
         id: InputId,
     },

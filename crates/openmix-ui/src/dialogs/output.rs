@@ -38,36 +38,73 @@ impl StudioApp {
                     OutputSettingsTab::ExternalFullscreen,
                     "External / Fullscreen",
                 ),
+                (OutputSettingsTab::Plugins, "Plugins"),
             ] {
                 ui.selectable_value(&mut tab, value, label);
             }
         });
         self.state.open_modal = Some(ActiveModal::OutputSettings(tab));
         ui.separator();
+        if tab == OutputSettingsTab::Plugins {
+            self.plugin_settings(ui);
+            return;
+        }
         let mut config = self
             .output
             .take()
-            .unwrap_or_else(|| self.backend.output_config().unwrap_or_default());
+            .unwrap_or_else(|| self.output_settings_config(snapshot));
         match tab {
             OutputSettingsTab::Streaming => self.streaming(ui, snapshot, &mut config),
             OutputSettingsTab::Recording => self.recording(ui, snapshot, &mut config),
             OutputSettingsTab::IsoRecord => self.iso(ui, snapshot, &mut config),
             OutputSettingsTab::ExternalFullscreen => self.external(ui, snapshot, &mut config),
+            OutputSettingsTab::Plugins => unreachable!("plugins have separate settings"),
         }
         ui.separator();
         ui.horizontal(|ui| {
-            if ui.button("Apply Output Settings").clicked()
-                && self.video(VideoCommand::UpdateOutputConfig {
-                    config: config.clone(),
-                })
-            {
+            if ui.button("Apply Output Settings").clicked() && self.apply_output_settings(&config) {
                 self.state.open_modal = None;
             }
             if ui.button("Reload").clicked() {
-                config = self.backend.output_config().unwrap_or_default();
+                config = self.output_settings_config(snapshot);
             }
         });
         self.output = Some(config);
+    }
+
+    fn output_settings_config(&self, snapshot: &StudioSnapshot) -> OutputSinkConfig {
+        let mut config = self.backend.output_config().unwrap_or_default();
+        if config.external.backend == ExternalOutputBackendKind::VirtualCamera {
+            config.external.video_source = snapshot.outputs.external.source;
+            config
+                .external
+                .device_or_target_name
+                .clone_from(&snapshot.outputs.external.virtual_camera_name);
+        }
+        config
+    }
+
+    fn apply_output_settings(&mut self, config: &OutputSinkConfig) -> bool {
+        if config.external.backend == ExternalOutputBackendKind::VirtualCamera
+            && !valid_camera_name(&config.external.device_or_target_name)
+        {
+            self.notice(crate::backend::UiNotice::FileIoError(
+                "Invalid virtual camera name".into(),
+            ));
+            return false;
+        }
+        self.video(VideoCommand::UpdateOutputConfig {
+            config: config.clone(),
+        }) && (config.external.backend != ExternalOutputBackendKind::VirtualCamera
+            || self.apply_camera_route(&config.external))
+    }
+
+    fn apply_camera_route(&mut self, external: &openmix_video::ExternalOutputConfig) -> bool {
+        self.core(CoreCommand::SetExternalOutputSource {
+            source: external.video_source,
+        }) && self.core(CoreCommand::SetVirtualCameraName {
+            name: external.device_or_target_name.clone(),
+        })
     }
 
     fn streaming(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, config: &mut OutputSinkConfig) {
@@ -80,7 +117,7 @@ impl StudioApp {
             };
             ui.push_id(channel.channel, |ui| {
                 ui.collapsing(
-                    format!("Stream {} · {:?}", channel.channel, channel.status),
+                    format!("Stream {} | {:?}", channel.channel, channel.status),
                     |ui| {
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut profile.enabled, "Enabled");
@@ -152,10 +189,10 @@ impl StudioApp {
                         route_choice(ui, "Video source", snapshot, &mut profile.video_source);
                         if let Some(stats) = self.backend.output_stats(channel.channel) {
                             ui.label(mono(format!(
-                                "RTT {} · DROP {}",
+                                "RTT {} | DROP {}",
                                 stats
                                     .rtt_ms
-                                    .map_or("—".into(), |rtt| format!("{rtt:.1} ms")),
+                                    .map_or("-".into(), |rtt| format!("{rtt:.1} ms")),
                                 stats
                                     .frames_dropped_network
                                     .saturating_add(stats.frames_dropped_encode)
@@ -229,6 +266,97 @@ impl StudioApp {
         }
     }
 
+    fn virtual_camera_panel(
+        &mut self,
+        ui: &mut Ui,
+        snapshot: &StudioSnapshot,
+        external: &mut openmix_video::ExternalOutputConfig,
+    ) {
+        ui.heading("Virtual Camera");
+        let enabled = self.backend.output_config().is_none_or(|current| {
+            current.external.backend == ExternalOutputBackendKind::VirtualCamera
+        });
+        let state = &snapshot.outputs.external;
+        let active = enabled && state.active;
+        if active {
+            let backend = if state.active_backend.is_empty() {
+                "Starting"
+            } else if cfg!(windows) {
+                "windows-shm-dshow"
+            } else {
+                "linux-shm-v4l2"
+            };
+            ui.label(format!("ACTIVE | {} frames | {backend}", state.frames_sent));
+            if let Some(error) = &state.last_error {
+                ui.label(error);
+            }
+        } else {
+            ui.label("STOPPED");
+        }
+        route_choice(ui, "Source Route", snapshot, &mut external.video_source);
+        text(ui, "Friendly Name", &mut external.device_or_target_name);
+        egui::ComboBox::from_label("Pixel Format")
+            .selected_text(camera_pixel_label(external.pixel_format))
+            .show_ui(ui, |ui| {
+                for format in [PixelFormat::Nv12, PixelFormat::Yuy2, PixelFormat::Bgra8] {
+                    ui.selectable_value(
+                        &mut external.pixel_format,
+                        format,
+                        camera_pixel_label(format),
+                    );
+                }
+            });
+        if active {
+            if ui.button("Stop Virtual Camera").clicked() {
+                self.core(CoreCommand::SetExternalOutput { active: false });
+            }
+        } else if ui
+            .add_enabled(
+                valid_camera_name(&external.device_or_target_name),
+                egui::Button::new("Start Virtual Camera"),
+            )
+            .clicked()
+            && self.video(VideoCommand::UpdateExternalOutputConfig {
+                config: external.clone(),
+            })
+            && self.apply_camera_route(external)
+        {
+            self.core(CoreCommand::SetExternalOutput { active: true });
+        }
+        #[cfg(windows)]
+        self.virtual_camera_driver(ui);
+        ui.monospace("/api/v1/outputs/virtual-camera/stream.mjpeg");
+    }
+
+    #[cfg(windows)]
+    fn virtual_camera_driver(&mut self, ui: &mut Ui) {
+        let registered = self.backend.virtual_camera_registered();
+        ui.horizontal(|ui| {
+            ui.label(if registered {
+                "Driver: Registered (HKCU)"
+            } else {
+                "Driver: Not registered"
+            });
+            if ui
+                .button(if registered {
+                    "Unregister Driver"
+                } else {
+                    "Register DirectShow Driver"
+                })
+                .clicked()
+            {
+                let result = if registered {
+                    self.backend.unregister_virtual_camera()
+                } else {
+                    self.backend.register_virtual_camera()
+                };
+                if let Err(error) = result {
+                    self.notice(crate::backend::UiNotice::FileIoError(error));
+                }
+            }
+        });
+    }
+
     fn external(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, config: &mut OutputSinkConfig) {
         let external = &mut config.external;
         choose(
@@ -242,30 +370,34 @@ impl StudioApp {
                 ExternalOutputBackendKind::NullMemorySink,
             ],
         );
-        text(ui, "Device or target", &mut external.device_or_target_name);
-        route_choice(
-            ui,
-            "External video source",
-            snapshot,
-            &mut external.video_source,
-        );
-        choose(
-            ui,
-            "External audio bus",
-            &mut external.audio_bus,
-            &AudioBusId::ALL,
-        );
-        choose(
-            ui,
-            "Pixel format",
-            &mut external.pixel_format,
-            &[
-                PixelFormat::Nv12,
-                PixelFormat::Uyvy,
-                PixelFormat::Rgba8,
-                PixelFormat::Bgra8,
-            ],
-        );
+        if external.backend == ExternalOutputBackendKind::VirtualCamera {
+            self.virtual_camera_panel(ui, snapshot, external);
+        } else {
+            text(ui, "Device or target", &mut external.device_or_target_name);
+            route_choice(
+                ui,
+                "External video source",
+                snapshot,
+                &mut external.video_source,
+            );
+            choose(
+                ui,
+                "External audio bus",
+                &mut external.audio_bus,
+                &AudioBusId::ALL,
+            );
+            choose(
+                ui,
+                "Pixel format",
+                &mut external.pixel_format,
+                &[
+                    PixelFormat::Nv12,
+                    PixelFormat::Uyvy,
+                    PixelFormat::Rgba8,
+                    PixelFormat::Bgra8,
+                ],
+            );
+        }
         let fullscreen = &snapshot.outputs.fullscreen;
         for (output_index, active) in [(1, fullscreen.active), (2, fullscreen.output_2_active)] {
             ui.push_id(output_index, |ui| {
@@ -288,12 +420,25 @@ impl StudioApp {
     }
 }
 
+fn valid_camera_name(name: &str) -> bool {
+    !name.trim().is_empty() && !name.chars().any(char::is_control)
+}
+
+fn camera_pixel_label(format: PixelFormat) -> &'static str {
+    match format {
+        PixelFormat::Nv12 => "NV12",
+        PixelFormat::Yuy2 => "YUY2",
+        PixelFormat::Bgra8 => "BGRA8",
+        _ => "Select Pixel Format",
+    }
+}
+
 fn directory(ui: &mut Ui, directory: &mut PathBuf) -> bool {
     let mut value = directory.to_string_lossy().into_owned();
     if text(ui, "Directory", &mut value) {
         *directory = value.into();
     }
-    ui.button("Browse directory…").clicked()
+    ui.button("Browse directory...").clicked()
 }
 
 fn encode_fields(ui: &mut Ui, video: &mut VideoEncodeSettings) {

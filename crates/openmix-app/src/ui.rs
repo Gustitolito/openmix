@@ -39,10 +39,12 @@ type Dialog = (FileDialogRequest, mpsc::Receiver<FileDialogResult>);
 pub struct AppUiBackend {
     pub(crate) gateway: Arc<Gateway>,
     pub(crate) video: Arc<VideoBridge>,
-    pub(crate) outputs: ArcSwap<OutputSinkConfig>,
     pub(crate) stats: ArcSwap<VideoTelemetrySnapshot>,
     pub(crate) screens: ArcSwap<openmix_ui::ScreenSources>,
     pub(crate) devices: ArcSwap<Vec<CaptureDeviceOption>>,
+    browser_binary: Option<String>,
+    applications: Arc<ArcSwap<Vec<openmix_audio::AudioApplicationInfo>>>,
+    refreshing_applications: Arc<std::sync::atomic::AtomicBool>,
     shortcuts: ShortcutEngine,
     shortcut_ids: Mutex<Vec<Uuid>>,
     events: Mutex<broadcast::Receiver<StudioEvent>>,
@@ -85,10 +87,13 @@ impl AppUiBackend {
             events,
             recovery,
             initial_call_server: config.call_server.clone(),
-            outputs: ArcSwap::from_pointee(config.outputs.clone()),
             stats: ArcSwap::default(),
             screens: ArcSwap::default(),
             devices: ArcSwap::default(),
+            browser_binary: openmix_video::browser::discover_browser_binary()
+                .map(|binary| binary.name),
+            applications: Arc::default(),
+            refreshing_applications: Arc::default(),
             notices: Mutex::new(notices),
             shortcut_ids: Mutex::default(),
             context: Mutex::default(),
@@ -123,6 +128,63 @@ impl AppUiBackend {
 }
 
 impl UiBackend for AppUiBackend {
+    fn discovered_browser_binary(&self) -> Option<String> {
+        self.browser_binary.clone()
+    }
+
+    fn discovered_ptz_cameras(&self) -> Vec<openmix_video::DiscoveredPtzCamera> {
+        self.gateway.discovered_ptz_cameras()
+    }
+
+    fn plugin_status(&self) -> openmix_video::PluginStatus {
+        self.gateway.plugin_status()
+    }
+
+    fn audio_applications(&self) -> Vec<openmix_audio::AudioApplicationInfo> {
+        self.applications.load_full().as_ref().clone()
+    }
+
+    fn refresh_audio_applications(&self) {
+        use std::sync::atomic::Ordering;
+        if self.refreshing_applications.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let applications = self.applications.clone();
+        let refreshing = self.refreshing_applications.clone();
+        let context = self.context.lock().clone();
+        std::thread::spawn(move || {
+            applications.store(Arc::new(openmix_audio::enumerate_audio_applications()));
+            refreshing.store(false, Ordering::Release);
+            if let Some(context) = context {
+                context.request_repaint();
+            }
+        });
+    }
+
+    fn virtual_camera_registered(&self) -> bool {
+        openmix_video::vcam::windows_registration::is_vcam_registered()
+    }
+
+    #[cfg(windows)]
+    fn register_virtual_camera(&self) -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        let profiles = [
+            PathBuf::from("target/debug"),
+            PathBuf::from("target/release"),
+        ];
+        let dll = exe.parent().map(Path::to_path_buf).into_iter().chain(profiles)
+            .map(|dir| dir.join("openmix_vcam.dll"))
+            .find(|candidate| candidate.is_file())
+            .ok_or_else(|| "openmix_vcam.dll was not found next to openmix.exe or in target/debug or target/release".to_owned())?;
+        let dll = std::path::absolute(dll).map_err(|error| error.to_string())?;
+        openmix_video::vcam::windows_registration::register_vcam_current_user(&dll)
+    }
+
+    #[cfg(windows)]
+    fn unregister_virtual_camera(&self) -> Result<(), String> {
+        openmix_video::vcam::windows_registration::unregister_vcam_current_user()
+    }
+
     fn initial_call_server(&self) -> Option<CallServerConfig> {
         self.initial_call_server.clone()
     }
@@ -244,7 +306,7 @@ impl UiBackend for AppUiBackend {
         *self.context.lock() = Some(ctx.clone());
     }
     fn output_config(&self) -> Option<OutputSinkConfig> {
-        Some((**self.outputs.load()).clone())
+        Some((**self.gateway.outputs.load()).clone())
     }
     fn output_stats(&self, channel: u8) -> Option<StreamStats> {
         self.stats

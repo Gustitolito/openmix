@@ -43,6 +43,8 @@ pub struct AppConfig {
     pub audio_null: bool,
     pub no_default_inputs: bool,
     pub outputs: OutputSinkConfig,
+    /// Use an isolated shared-memory camera transport when running multiple studios.
+    pub virtual_camera_namespace: Option<String>,
     /// Runtime-only Call signaling configuration. Credentials are redacted by its Debug impl.
     pub call_server: Option<CallServerConfig>,
 }
@@ -91,7 +93,7 @@ impl StudioRuntime {
 
         let shutdown = CancellationToken::new();
         let stop_on_error = shutdown.clone().drop_guard();
-        let (gateway, commands) = Gateway::new(engine.snapshot(), preset_name);
+        let (gateway, commands) = Gateway::new(engine.snapshot(), preset_name, &config);
         let bridge = Arc::new(VideoBridge::default());
         let shortcuts = ShortcutEngine::new(
             ApiDispatcher::new(gateway.clone(), &config.api, shutdown.child_token()),

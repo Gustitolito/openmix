@@ -863,7 +863,7 @@ impl CompositorContext {
                 continue;
             };
             let resident = entry.resident;
-            // TitleSource and ReplaySource produce display-ready RGBA. Share the
+            // Title, replay and browser sources produce display-ready RGBA. Share the
             // native view without another resolve, allocation, or GPU readback.
             let plane = entry
                 .planes
@@ -871,7 +871,9 @@ impl CompositorContext {
                 .filter(|slab| {
                     matches!(
                         record.kind(),
-                        openmix_core::InputKind::Title | openmix_core::InputKind::Replay
+                        openmix_core::InputKind::Title
+                            | openmix_core::InputKind::Replay
+                            | openmix_core::InputKind::WebBrowser
                     ) && slab.key.0 == crate::CompositorPixelFormat::Rgba8
                 })
                 .and_then(|slab| slab.planes.first())

@@ -121,7 +121,7 @@ impl StudioApp {
         let snapshot = &frame.snapshot;
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                RichText::new(if on_air { "PGM · ON AIR" } else { "PRV" })
+                RichText::new(if on_air { "PGM | ON AIR" } else { "PRV" })
                     .strong()
                     .background_color(if on_air { TALLY_PROGRAM } else { TALLY_PREVIEW }),
             );
@@ -168,7 +168,7 @@ impl StudioApp {
                     }
                 }
                 ui.label(mono(format!(
-                    "{}×{} · {:.2}",
+                    "{}x{} | {:.2}",
                     snapshot.production.width,
                     snapshot.production.height,
                     snapshot.production.frame_rate.as_f64()
@@ -268,7 +268,7 @@ impl StudioApp {
         ui.push_id(slot, |ui| {
             ui.horizontal(|ui| {
                 let number = slot.index() + 1;
-                let label = format!("T{number} · {:?} {}ms", config.effect, config.duration_ms);
+                let label = format!("T{number} | {:?} {}ms", config.effect, config.duration_ms);
                 let width = (ui.available_width() - 29.0).max(60.0);
                 let response = ui
                     .add_sized([width, 32.0], egui::Button::new(label).truncate())
@@ -325,7 +325,7 @@ impl StudioApp {
             .and_then(|id| snapshot.input_by_id(id))
             .map_or("Unassigned", |input| &input.title);
         let label = format!(
-            "Overlay {number} · {:?} · {name} · Shift+{number}",
+            "Overlay {number} | {:?} | {name} | Shift+{number}",
             overlay.state
         );
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
@@ -642,7 +642,7 @@ fn stream_health(ui: &mut Ui, response: &egui::Response, streaming: &openmix_cor
                 painter.circle_stroke(center, 3.5, Stroke::new(1.2, TEXT_MUTED));
             }
         }
-        response.on_hover_text(format!("Stream {} · {:?}", channel.channel, channel.status));
+        response.on_hover_text(format!("Stream {} | {:?}", channel.channel, channel.status));
     }
 }
 
@@ -765,7 +765,7 @@ pub(crate) fn telemetry(ui: &mut Ui, frame: &FrameData) {
             },
         ),
         (
-            format!("CPU {:.0}% · GPU {:.0}%", values.cpu_pct, values.gpu_pct),
+            format!("CPU {:.0}% | GPU {:.0}%", values.cpu_pct, values.gpu_pct),
             TEXT_SECONDARY,
         ),
         (

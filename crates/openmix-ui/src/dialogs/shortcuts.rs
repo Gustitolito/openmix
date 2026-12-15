@@ -169,11 +169,11 @@ fn edit_rule(
     match &mut rule.trigger {
         RuleTrigger::Keyboard(key) => {
             let label = if *capture {
-                "Press a key · Escape cancels".to_owned()
+                "Press a key | Escape cancels".to_owned()
             } else if key.key.is_empty() {
                 "Capture Key".to_owned()
             } else {
-                format!("Capture Key · {}", key_text(key))
+                format!("Capture Key | {}", key_text(key))
             };
             if ui.button(label).clicked() {
                 *capture = true;

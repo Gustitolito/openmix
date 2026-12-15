@@ -17,7 +17,9 @@ use crate::backend::{
     OutputSettingsTab, PendingPresetAction, ShortcutHandled, StudioUiState, TelemetrySnapshot,
     ToastMessage, ToastSeverity, UiBackend, UiDispatchError, UiKeyEvent, UiNotice,
 };
-use crate::dialogs::{AddInputDraft, DataDraft, ReplayDraft, ShortcutDraft, TitleDraft};
+use crate::dialogs::{
+    AddInputDraft, BrowserDraft, DataDraft, PtzDraft, ReplayDraft, ShortcutDraft, TitleDraft,
+};
 use crate::fullscreen::{FullscreenViewportState, MonitorDescriptor};
 use crate::palette::{BORDER_SUBTLE, STATUS_WARN, TALLY_PROGRAM, TEXT_PRIMARY, icon, install};
 use crate::{SurfaceCache, TextureRegistry};
@@ -62,6 +64,10 @@ pub struct StudioApp {
     pub(crate) backend: Arc<dyn UiBackend>,
     pub(crate) added: AddInputDraft,
     pub(crate) title_editor: Option<TitleDraft>,
+    pub(crate) ptz: Option<PtzDraft>,
+    pub(crate) ptz_held: Option<(InputId, crate::dialogs::ptz::PtzRelease)>,
+    pub(crate) browser: Option<BrowserDraft>,
+    browser_preview: Option<InputId>,
     pub(crate) data: Option<DataDraft>,
     pub(crate) replay: ReplayDraft,
     pub(crate) call_server: CallServerConfig,
@@ -100,6 +106,10 @@ impl StudioApp {
             backend,
             added: AddInputDraft::default(),
             title_editor: None,
+            ptz: None,
+            ptz_held: None,
+            browser: None,
+            browser_preview: None,
             data: None,
             replay: ReplayDraft::default(),
             call_server,
@@ -217,9 +227,50 @@ impl StudioApp {
         ) {
             self.title_editor = None;
         }
+        self.sync_ecosystem_dialogs(&ctx);
         self.toast_area(&ctx);
         if is_animating(&frame) {
             ctx.request_repaint_after(Duration::from_millis(16));
+        }
+    }
+
+    fn sync_ecosystem_dialogs(&mut self, ctx: &egui::Context) {
+        let ptz_input = if let Some(ActiveModal::Ptz { input_id }) = self.state.open_modal {
+            input_id
+        } else {
+            self.ptz = None;
+            None
+        };
+        if let Some((id, _)) = self.ptz_held
+            && (Some(id) != ptz_input
+                || ctx.input(|input| !input.pointer.primary_down() || !input.focused))
+        {
+            self.stop_ptz();
+            if self.ptz_held.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+        }
+        let browser = if let Some(ActiveModal::Browser { input_id }) = self.state.open_modal {
+            Some(input_id)
+        } else {
+            self.browser = None;
+            None
+        };
+        if browser != self.browser_preview {
+            if let Some(id) = self.browser_preview {
+                if !self.video(VideoCommand::BrowserPreview { id, visible: false }) {
+                    ctx.request_repaint_after(Duration::from_millis(16));
+                    return;
+                }
+                self.browser_preview = None;
+            }
+            if let Some(id) = browser {
+                if self.video(VideoCommand::BrowserPreview { id, visible: true }) {
+                    self.browser_preview = Some(id);
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(16));
+                }
+            }
         }
     }
 
@@ -272,7 +323,7 @@ impl StudioApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(mixer_rect), |ui| {
             ui.set_clip_rect(mixer_rect.intersect(ui.clip_rect()));
             if collapsed {
-                if icon(ui, "‹", "Expand audio mixer").clicked() {
+                if icon(ui, "<", "Expand audio mixer").clicked() {
                     if compact {
                         self.compact_open = true;
                     } else {
@@ -296,7 +347,7 @@ impl StudioApp {
             if ui.button("New").on_hover_text("Ctrl+N").clicked() {
                 self.guard_preset(snapshot, PendingPresetAction::NewPreset);
             }
-            if ui.button("Open…").on_hover_text("Ctrl+O").clicked() {
+            if ui.button("Open...").on_hover_text("Ctrl+O").clicked() {
                 self.guard_preset(snapshot, PendingPresetAction::OpenPreset);
             }
             if ui
@@ -311,7 +362,7 @@ impl StudioApp {
                 self.save(false);
             }
             if ui
-                .button("Save As…")
+                .button("Save As...")
                 .on_hover_text("Ctrl+Shift+S")
                 .clicked()
             {
@@ -344,6 +395,9 @@ impl StudioApp {
                     .on_hover_text("Active data sources");
             }
             self.replay_button(ui, "Replay", snapshot.replay.recording);
+            if ui.button("PTZ").clicked() {
+                self.open_ptz(None);
+            }
             if ui.button("Shortcuts").clicked() {
                 self.state.open_modal = Some(ActiveModal::ShortcutsAndTriggers);
             }
@@ -666,7 +720,7 @@ impl StudioApp {
     fn recovery(&mut self, ui: &mut Ui) {
         if let Some(timestamp) = self.state.recovery_banner_timestamp.clone() {
             ui.horizontal(|ui| {
-                ui.colored_label(STATUS_WARN, format!("Recovery available · {timestamp}"));
+                ui.colored_label(STATUS_WARN, format!("Recovery available | {timestamp}"));
                 let result = if ui.button("Restore Session").clicked() {
                     Some(self.backend.restore_recovery())
                 } else if ui.button("Discard").clicked() {

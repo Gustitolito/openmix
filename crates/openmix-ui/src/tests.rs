@@ -50,7 +50,8 @@ fn control_labels_use_supported_glyphs() {
                 egui::FontId::proportional(12.5),
                 egui::FontId::monospace(12.5),
             ] {
-                for label in labels.into_iter().chain(["‹›×·…—"]) {
+                for label in labels.into_iter().chain(["<>x|...-"]) {
+                    assert!(label.is_ascii(), "Non-ASCII UI label: {label:?}");
                     assert!(
                         fonts.has_glyphs(&font, label),
                         "Missing glyph in {label:?} for {font:?}"
@@ -674,7 +675,7 @@ fn ui_02_tally_and_snapshot_sync() {
         snapshot.overlays[0].progress = 1.0;
     }
     h.idle();
-    h.text_pos("PGM · ON AIR");
+    h.text_pos("PGM | ON AIR");
     h.text_pos("#1");
     h.text_pos("#2");
     assert!(h.texts().iter().any(|(text, _)| text.starts_with("#1 PGM")));
@@ -865,7 +866,7 @@ fn fullscreen_settings_dispatch_monitor_source_and_active_for_output_2() {
     };
     h.click(last_matching(&h, "Auto (Secondary)"));
     h.idle();
-    h.click_text("Monitor 2 · 1920x1080");
+    h.click_text("Monitor 2 | 1920x1080");
     assert_eq!(
         h.take(),
         [CoreCommand::SetFullscreenMonitor {
@@ -1270,7 +1271,7 @@ fn ui_11_add_network_stream() {
     let mut h = Harness::new(0);
     h.click_text("+ Add Input");
     h.idle();
-    h.click_text("Network Stream");
+    h.click_text("Network / Plugin");
     h.idle();
     let url_field = h.text_pos("URL and port") + vec2(98.0, 0.0);
     h.click(url_field);
@@ -1395,7 +1396,7 @@ fn capture_pickers_submit_selected_window_handle_and_camera_mode() {
         "Select device",
         "Test camera",
         "Auto",
-        "1280 × 720 @ 60/1 fps (NV12)",
+        "1280 x 720 @ 60/1 fps (NV12)",
     ] {
         h.click_text(label);
         h.idle();
@@ -1894,7 +1895,7 @@ fn mixer_input_afv_fits_and_is_clickable_at_small_resolutions() {
         h.size = size;
         h.idle();
         if h.app.breakpoint == Breakpoint::Compact {
-            h.click_text("\u{2039}");
+            h.click_text("<");
             h.idle();
         }
 
