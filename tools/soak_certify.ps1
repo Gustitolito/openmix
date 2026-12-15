@@ -633,9 +633,11 @@ function Get-DescendantProcessTree {
         return [PSCustomObject]@{
             QueryOk          = $true
             ErrorText        = $null
+            AllWin32ByPid    = @{}
             AllCount         = 0
             AllPids          = @()
             AllNames         = @()
+            Descendants      = @()
             FfmpegCount      = 0
             FfmpegRssMiB     = 0.0
             FfmpegPids       = @()
@@ -648,17 +650,22 @@ function Get-DescendantProcessTree {
         return [PSCustomObject]@{
             QueryOk          = $false
             ErrorText        = $_.Exception.Message
+            AllWin32ByPid    = @{}
             AllCount         = -1
             AllPids          = @()
             AllNames         = @()
+            Descendants      = @()
             FfmpegCount      = -1
             FfmpegRssMiB     = $null
             FfmpegPids       = @()
         }
     }
 
+    $byPid = @{}
     $byParent = @{}
     foreach ($p in $allProcs) {
+        $procId = [int]$p.ProcessId
+        $byPid[$procId] = $p
         if ($null -eq $p.ParentProcessId) { continue }
         $ppid = [int]$p.ParentProcessId
         if (-not $byParent.ContainsKey($ppid)) {
@@ -707,26 +714,137 @@ function Get-DescendantProcessTree {
     return [PSCustomObject]@{
         QueryOk          = $true
         ErrorText        = $null
+        AllWin32ByPid    = $byPid
         AllCount         = $descendants.Count
         AllPids          = $allPids.ToArray()
         AllNames         = $allNames.ToArray()
+        Descendants      = $descendants.ToArray()
         FfmpegCount      = $ffPids.Count
         FfmpegRssMiB     = $ffBytes / 1048576.0
         FfmpegPids       = $ffPids.ToArray()
     }
 }
 
+function Update-TrackedDescendants {
+    param($Tree)
+    if ($null -eq $Tree -or -not $Tree.QueryOk) { return }
+    foreach ($d in @($Tree.Descendants)) {
+        $dpid = [int]$d.ProcessId
+        $cdate = if ($null -ne $d.CreationDate) { $d.CreationDate.ToString('o', $Invariant) } else { '' }
+        $existing = if ($script:TrackedDescendants.ContainsKey($dpid)) { $script:TrackedDescendants[$dpid] } else { $null }
+        if ($null -eq $existing -or $existing.CreationDate -ne $cdate) {
+            $startUtc = $null
+            try {
+                $gp = Get-Process -Id $dpid -ErrorAction Stop
+                $startUtc = $gp.StartTime.ToUniversalTime()
+            } catch {}
+            $script:TrackedDescendants[$dpid] = [PSCustomObject]@{
+                ProcessId    = $dpid
+                Name         = [string]$d.Name
+                CreationDate = $cdate
+                StartTimeUtc = $startUtc
+            }
+        }
+    }
+}
+
+function Find-SurvivingOrphans {
+    param(
+        [int]$RootPid,
+        $Tree
+    )
+    if ($null -eq $Tree -or -not $Tree.QueryOk) {
+        return [PSCustomObject]@{
+            QueryOk     = $false
+            ErrorText   = if ($null -ne $Tree) { $Tree.ErrorText } else { 'null tree' }
+            OrphanCount = -1
+            OrphanPids  = @()
+            OrphanNames = @()
+            FfmpegCount = -1
+        }
+    }
+
+    $seen = New-Object 'System.Collections.Generic.HashSet[int]'
+    $orphanPids = New-Object 'System.Collections.Generic.List[int]'
+    $orphanNames = New-Object 'System.Collections.Generic.List[string]'
+    $ffCount = 0
+
+    # 1. Any currently attached descendants of RootPid
+    foreach ($d in @($Tree.Descendants)) {
+        $dpid = [int]$d.ProcessId
+        if ($seen.Add($dpid)) {
+            $dname = [string]$d.Name
+            [void]$orphanPids.Add($dpid)
+            [void]$orphanNames.Add(("{0}({1})" -f $dname, $dpid))
+            if ([string]::Equals($dname, 'ffmpeg.exe', [System.StringComparison]::OrdinalIgnoreCase)) {
+                $ffCount++
+            }
+        }
+    }
+
+    # 2. Any previously observed descendant (PID + CreationDate match) that survived reparented
+    $byPid = $Tree.AllWin32ByPid
+    foreach ($kv in $script:TrackedDescendants.GetEnumerator()) {
+        $tpid = [int]$kv.Key
+        $entry = $kv.Value
+        if ($byPid.ContainsKey($tpid)) {
+            $live = $byPid[$tpid]
+            $liveDate = if ($null -ne $live.CreationDate) { $live.CreationDate.ToString('o', $Invariant) } else { '' }
+            if (-not [string]::IsNullOrEmpty($entry.CreationDate) -and $liveDate -eq $entry.CreationDate) {
+                if ($seen.Add($tpid)) {
+                    $lname = [string]$live.Name
+                    [void]$orphanPids.Add($tpid)
+                    [void]$orphanNames.Add(("{0}({1},tracked)" -f $lname, $tpid))
+                    if ([string]::Equals($lname, 'ffmpeg.exe', [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $ffCount++
+                    }
+                }
+            }
+        }
+    }
+
+    return [PSCustomObject]@{
+        QueryOk     = $true
+        ErrorText   = $null
+        OrphanCount = $orphanPids.Count
+        OrphanPids  = $orphanPids.ToArray()
+        OrphanNames = $orphanNames.ToArray()
+        FfmpegCount = $ffCount
+    }
+}
+
 function Stop-DescendantProcessTree {
     param([int]$RootPid)
-    if ($RootPid -le 0) { return }
-    $tree = Get-DescendantProcessTree -RootPid $RootPid
-    if (-not $tree.QueryOk) { return }
-    # Terminate deepest descendants first (reverse BFS order).
-    $pids = @($tree.AllPids)
-    for ($i = $pids.Count - 1; $i -ge 0; $i--) {
-        $dpid = $pids[$i]
+    if ($RootPid -gt 0) {
+        $tree = Get-DescendantProcessTree -RootPid $RootPid
+        if ($tree.QueryOk) {
+            Update-TrackedDescendants -Tree $tree
+            $pids = @($tree.AllPids)
+            for ($i = $pids.Count - 1; $i -ge 0; $i--) {
+                try {
+                    Stop-Process -Id $pids[$i] -Force -ErrorAction SilentlyContinue
+                } catch {}
+            }
+        }
+    }
+    # Always attempt safe StartTime-verified cleanup of every tracked PID even if CIM failed.
+    foreach ($kv in @($script:TrackedDescendants.GetEnumerator())) {
+        $tpid = [int]$kv.Key
+        $entry = $kv.Value
         try {
-            Stop-Process -Id $dpid -Force -ErrorAction SilentlyContinue
+            $gp = Get-Process -Id $tpid -ErrorAction Stop
+            $matchesIdentity = $true
+            if ($null -ne $entry.StartTimeUtc) {
+                try {
+                    $liveStart = $gp.StartTime.ToUniversalTime()
+                    if ([Math]::Abs(($liveStart - $entry.StartTimeUtc).TotalSeconds) -gt 2.0) {
+                        $matchesIdentity = $false
+                    }
+                } catch {}
+            }
+            if ($matchesIdentity) {
+                Stop-Process -Id $tpid -Force -ErrorAction SilentlyContinue
+            }
         } catch {}
     }
 }
@@ -755,7 +873,7 @@ function Get-ProcessMetricsStrict {
         return [PSCustomObject]$result
     }
 
-    # Exact Windows Private Working Set counter (SPEC-14 Section 5.2).
+    # Exact Windows Private Working Set counter (SPEC-14 Section 5.2) — atomic by PID in CIM.
     $wsPrivBytes = $null
     $wsPrivErr = $null
     try {
@@ -769,7 +887,8 @@ function Get-ProcessMetricsStrict {
         $wsPrivErr = 'Win32_PerfRawData_PerfProc_Process query failed: ' + $_.Exception.Message
     }
 
-    # Fallback: Performance Counter lookup if CIM perf provider failed.
+    # TOCTOU-safe fallback: discover instance name, then co-sample BOTH ID Process AND
+    # Working Set - Private in a single Get-Counter call and verify ID Process == TargetPid.
     if ($null -eq $wsPrivBytes) {
         try {
             $idSamples = (Get-Counter '\Process(*)\ID Process' -ErrorAction Stop).CounterSamples
@@ -781,10 +900,25 @@ function Get-ProcessMetricsStrict {
                 }
             }
             if (-not [string]::IsNullOrWhiteSpace($matchedInstance)) {
-                $privCounter = (Get-Counter ("\Process({0})\Working Set - Private" -f $matchedInstance) -ErrorAction Stop).CounterSamples | Select-Object -First 1
-                if ($null -ne $privCounter) {
-                    $wsPrivBytes = [double]$privCounter.CookedValue
+                $pairPaths = @(
+                    ("\Process({0})\ID Process" -f $matchedInstance),
+                    ("\Process({0})\Working Set - Private" -f $matchedInstance)
+                )
+                $pairSamples = (Get-Counter -Counter $pairPaths -ErrorAction Stop).CounterSamples
+                $verifiedId = $null
+                $candidateBytes = $null
+                foreach ($ps in $pairSamples) {
+                    if ($ps.Path -like '*\id process') {
+                        $verifiedId = [int]$ps.CookedValue
+                    } elseif ($ps.Path -like '*\working set - private') {
+                        $candidateBytes = [double]$ps.CookedValue
+                    }
+                }
+                if ($verifiedId -eq $TargetPid -and $null -ne $candidateBytes -and $candidateBytes -gt 0.0) {
+                    $wsPrivBytes = $candidateBytes
                     $wsPrivErr = $null
+                } else {
+                    $wsPrivErr = ($wsPrivErr + (" ; Get-Counter fallback PID verification mismatch (expected {0}, got {1})" -f $TargetPid, $verifiedId))
                 }
             }
         } catch {
@@ -923,7 +1057,6 @@ function Invoke-MediaAudit {
         decode_error_sample  = $null
         format_name          = $null
         format_duration_sec  = $null
-        effective_duration_sec = $null
         video_codec          = $null
         width                = $null
         height               = $null
@@ -1008,11 +1141,6 @@ function Invoke-MediaAudit {
                     $audit['audio_duration_sec'] = [Math]::Round($aDur, 4)
                 }
             }
-            if ($null -ne $audit['video_duration_sec']) {
-                $audit['effective_duration_sec'] = $audit['video_duration_sec']
-            } elseif ($null -ne $audit['format_duration_sec']) {
-                $audit['effective_duration_sec'] = $audit['format_duration_sec']
-            }
             # Strictly compute A/V delta ONLY when BOTH explicit per-stream durations exist.
             if ($null -ne $audit['video_duration_sec'] -and $null -ne $audit['audio_duration_sec']) {
                 $deltaMs = [Math]::Abs([double]$audit['video_duration_sec'] - [double]$audit['audio_duration_sec']) * 1000.0
@@ -1060,14 +1188,59 @@ function Start-LocalFfmpegSrtListener {
         [string]$FfmpegPath,
         [int]$Port,
         [string]$LogsDir,
-        [string]$Tag
+        [string]$Tag,
+        [string]$ProgressPath = ''
     )
     $listenUrl = Format-Inv 'srt://127.0.0.1:{0}?mode=listener&latency=200000' @($Port)
-    $args = ('-hide_banner -nostdin -loglevel warning -i "{0}" -f null -' -f $listenUrl)
+    $progressArg = ''
+    if (-not [string]::IsNullOrWhiteSpace($ProgressPath)) {
+        if (Test-Path -LiteralPath $ProgressPath) {
+            Remove-Item -LiteralPath $ProgressPath -Force -ErrorAction SilentlyContinue
+        }
+        $progressArg = (' -progress "{0}"' -f $ProgressPath)
+    }
+    $args = ('-hide_banner -nostdin -loglevel warning{0} -i "{1}" -f null -' -f $progressArg, $listenUrl)
     $outLog = Join-Path $LogsDir ("srt-listener-{0}.stdout.log" -f $Tag)
     $errLog = Join-Path $LogsDir ("srt-listener-{0}.stderr.log" -f $Tag)
     $childPid = [OpenMixSoakNative]::StartWithHiddenConsole($FfmpegPath, $args, $LogsDir, $outLog, $errLog, $null)
     return [System.Diagnostics.Process]::GetProcessById($childPid)
+}
+
+function Get-SrtListenerMediaProof {
+    param([string]$ProgressPath)
+    $frames = 0L
+    $outTimeUs = 0L
+    if ([string]::IsNullOrWhiteSpace($ProgressPath) -or -not (Test-Path -LiteralPath $ProgressPath)) {
+        return [PSCustomObject]@{
+            HasMedia   = $false
+            Frames     = 0L
+            OutTimeSec = 0.0
+        }
+    }
+    try {
+        $fs = [System.IO.File]::Open($ProgressPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        try {
+            $sr = New-Object System.IO.StreamReader($fs, $Utf8NoBom)
+            $content = $sr.ReadToEnd()
+            $sr.Dispose()
+        } finally {
+            $fs.Dispose()
+        }
+        foreach ($line in ($content -split "`r?`n")) {
+            if ($line -match '^frame=(\d+)$') {
+                $val = [int64]$Matches[1]
+                if ($val -gt $frames) { $frames = $val }
+            } elseif ($line -match '^out_time_us=(\d+)$') {
+                $val = [int64]$Matches[1]
+                if ($val -gt $outTimeUs) { $outTimeUs = $val }
+            }
+        }
+    } catch {}
+    return [PSCustomObject]@{
+        HasMedia   = ($frames -gt 0 -or $outTimeUs -gt 0)
+        Frames     = $frames
+        OutTimeSec = [Math]::Round(([double]$outTimeUs / 1000000.0), 3)
+    }
 }
 
 function Stop-HelperProcess {
@@ -1152,17 +1325,13 @@ $MetricsCsvPath = Join-Path $OutputDir 'soak-metrics.csv'
 $ReportJsonPath = Join-Path $OutputDir 'soak-report.json'
 $SummaryMdPath = Join-Path $OutputDir 'soak-summary.md'
 
-# Fail closed if OutputDir already contains stale recordings or replay segments.
-if (Test-Path -LiteralPath $RecordingsDir) {
-    $existingMedia = @(Get-ChildItem -LiteralPath $RecordingsDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.(mkv|mp4|mov)$' })
-    if ($existingMedia.Count -gt 0) {
-        throw ("Refusing to reuse non-empty recordings directory '{0}' ({1} existing media files). Specify a fresh -OutputDir." -f $RecordingsDir, $existingMedia.Count)
-    }
-}
-if (Test-Path -LiteralPath $ReplayDir) {
-    $existingOmxr = @(Get-ChildItem -LiteralPath $ReplayDir -Filter '*.omxr' -File -ErrorAction SilentlyContinue)
-    if ($existingOmxr.Count -gt 0) {
-        throw ("Refusing to reuse non-empty replay store directory '{0}' ({1} existing .omxr files). Specify a fresh -OutputDir." -f $ReplayDir, $existingOmxr.Count)
+# Fail closed if recordings/ or replay-store/ already contain ANY existing items (do not suppress errors).
+foreach ($cleanDir in @($RecordingsDir, $ReplayDir)) {
+    if (Test-Path -LiteralPath $cleanDir) {
+        $existingItems = @(Get-ChildItem -LiteralPath $cleanDir -Force -ErrorAction Stop)
+        if ($existingItems.Count -gt 0) {
+            throw ("Refusing to reuse non-empty output directory '{0}' ({1} existing items). Specify a fresh -OutputDir." -f $cleanDir, $existingItems.Count)
+        }
     }
 }
 
@@ -1258,8 +1427,14 @@ $srtEgressActive = $false
 $srtEgressStatus = 'skipped'
 $srtRestartExpected = $false
 $srtRestartPerformed = $false
+$srtSawDisconnectState = $false
+$srtPostRestartProgressPath = Join-Path $LogsDir 'srt-listener-run2.progress.log'
+$srtPostRestartFrames = 0L
+$srtPostRestartOutTimeSec = 0.0
 $srtReconnectVerified = $false
+$srtReconnectStatus = if ($SkipSrt) { 'skipped' } else { 'pending' }
 $srtUnexpectedError = $false
+$script:TrackedDescendants = @{}
 $scoreboardInputId = $null
 $dataSourceId = $null
 $switchInputIds = @()
@@ -1334,6 +1509,8 @@ function Collect-TelemetrySample {
     if (-not $tree.QueryOk) {
         $script:cimSampleErrors++
         Write-Log 'WARN' ("Descendant process tree CIM query failed: {0}" -f $tree.ErrorText)
+    } else {
+        Update-TrackedDescendants -Tree $tree
     }
     $omxrStats = Get-OmxrStats -Directory $ReplayDir
 
@@ -1456,12 +1633,14 @@ try {
     if (-not $SkipSrt) {
         if ([string]::IsNullOrWhiteSpace($SrtUrl)) {
             Write-Log 'INFO' ("Starting local FFmpeg SRT listener on 127.0.0.1:{0}..." -f $SrtPort)
-            $srtListenerProc = Start-LocalFfmpegSrtListener -FfmpegPath $FfmpegPath -Port $SrtPort -LogsDir $LogsDir -Tag 'run1'
+            $srtListenerProc = Start-LocalFfmpegSrtListener -FfmpegPath $FfmpegPath -Port $SrtPort -LogsDir $LogsDir -Tag 'run1' -ProgressPath (Join-Path $LogsDir 'srt-listener-run1.progress.log')
             $srtListenerActive = $true
             $srtRestartExpected = ($DurationSeconds -ge 60)
+            $srtReconnectStatus = if ($srtRestartExpected) { 'pending' } else { 'not_scheduled_short_run' }
             Start-Sleep -Milliseconds 500
         } else {
             Write-Log 'INFO' 'Using external outbound SRT destination supplied via -SrtUrl.'
+            $srtReconnectStatus = 'external_not_triggered'
         }
     }
 
@@ -1832,13 +2011,19 @@ try {
             [void](Collect-TelemetrySample -TargetPid $openmixPid -ElapsedSec $elapsed)
             $nextSampleAt = $elapsed + [double]$SampleIntervalSeconds
 
-            # Monitor outbound SRT egress Channel 1 recovery after mid-soak listener restart
+            # Monitor outbound SRT egress Channel 1 recovery + replacement listener media proof
             if (-not $SkipSrt) {
                 $chNow = Get-StreamChannel1State -BaseUrl $ApiBaseUrl -Token $EphemeralApiToken
                 $srtEgressStatus = $chNow.Channel1Status
-                if ($srtRestartPerformed -and -not $srtReconnectVerified -and $chNow.IsLive) {
-                    $srtReconnectVerified = $true
-                    Write-Log 'INFO' ("Outbound SRT Channel 1 recovered to LIVE after mid-soak listener restart (t={0:F1}s)." -f $elapsed)
+                if ($srtRestartPerformed -and -not $srtReconnectVerified) {
+                    $proofNow = Get-SrtListenerMediaProof -ProgressPath $srtPostRestartProgressPath
+                    if ($proofNow.Frames -gt $srtPostRestartFrames) { $srtPostRestartFrames = $proofNow.Frames }
+                    if ($proofNow.OutTimeSec -gt $srtPostRestartOutTimeSec) { $srtPostRestartOutTimeSec = $proofNow.OutTimeSec }
+                    if ($chNow.IsLive -and $proofNow.HasMedia) {
+                        $srtReconnectVerified = $true
+                        $srtReconnectStatus = 'verified'
+                        Write-Log 'INFO' ("Outbound SRT Channel 1 recovered to LIVE with confirmed post-restart media (frames={0}, out_time={1:F2}s, t={2:F1}s)." -f $srtPostRestartFrames, $srtPostRestartOutTimeSec, $elapsed)
+                    }
                 } elseif ($chNow.IsError) {
                     $srtUnexpectedError = $true
                     Write-Log 'ERROR' ("Outbound SRT Channel 1 entered Error state at t={0:F1}s: {1}" -f $elapsed, $chNow.Channel1Status)
@@ -1966,22 +2151,42 @@ try {
             Write-Log 'INFO' ("Mid-soak SRT egress reconnect test at t={0:F1}s: stopping local FFmpeg SRT listener for 3s..." -f $elapsed)
             Stop-HelperProcess -Process $srtListenerProc
             $srtListenerProc = $null
-            Start-Sleep -Seconds 3
-            $srtListenerProc = Start-LocalFfmpegSrtListener -FfmpegPath $FfmpegPath -Port $SrtPort -LogsDir $LogsDir -Tag 'run2'
-            $srtRestartPerformed = $true
-            Write-Log 'INFO' 'Local FFmpeg SRT listener restarted; verifying outbound SRT Channel 1 reconnect to Live...'
 
-            # Actively wait up to 20s (without exceeding soak end) for Channel 1 to reconnect to Live.
-            $recDeadline = [Math]::Min(($runStopwatch.Elapsed.TotalSeconds + 20.0), ([double]$DurationSeconds - 2.0))
+            # Observe outage window (3s) and note if Channel 1 transitions out of Live (e.g. Reconnecting).
+            for ($outTick = 0; $outTick -lt 6; $outTick++) {
+                Start-Sleep -Milliseconds 500
+                $chOut = Get-StreamChannel1State -BaseUrl $ApiBaseUrl -Token $EphemeralApiToken
+                if (-not $chOut.IsLive) {
+                    $srtSawDisconnectState = $true
+                }
+            }
+
+            $srtListenerProc = Start-LocalFfmpegSrtListener -FfmpegPath $FfmpegPath -Port $SrtPort -LogsDir $LogsDir -Tag 'run2' -ProgressPath $srtPostRestartProgressPath
+            $srtRestartPerformed = $true
+            Write-Log 'INFO' ("Local FFmpeg SRT replacement listener started (sawDisconnect={0}); verifying outbound SRT Channel 1 Live + post-restart media frames..." -f $srtSawDisconnectState)
+
+            # Actively wait up to 25s (without exceeding soak end) for BOTH Channel 1 Live AND
+            # non-zero decoded media frames received by the replacement listener.
+            $recDeadline = [Math]::Min(($runStopwatch.Elapsed.TotalSeconds + 25.0), ([double]$DurationSeconds - 2.0))
             while ($runStopwatch.Elapsed.TotalSeconds -lt $recDeadline) {
                 Start-Sleep -Milliseconds 1000
                 $chRec = Get-StreamChannel1State -BaseUrl $ApiBaseUrl -Token $EphemeralApiToken
                 $srtEgressStatus = $chRec.Channel1Status
-                if ($chRec.IsLive) {
+                if (-not $chRec.IsLive) {
+                    $srtSawDisconnectState = $true
+                }
+                $proof = Get-SrtListenerMediaProof -ProgressPath $srtPostRestartProgressPath
+                if ($proof.Frames -gt $srtPostRestartFrames) { $srtPostRestartFrames = $proof.Frames }
+                if ($proof.OutTimeSec -gt $srtPostRestartOutTimeSec) { $srtPostRestartOutTimeSec = $proof.OutTimeSec }
+                if ($chRec.IsLive -and $proof.HasMedia) {
                     $srtReconnectVerified = $true
-                    Write-Log 'INFO' ("Outbound SRT Channel 1 reconnected to LIVE at t={0:F1}s!" -f $runStopwatch.Elapsed.TotalSeconds)
+                    $srtReconnectStatus = 'verified'
+                    Write-Log 'INFO' ("Outbound SRT Channel 1 reconnected to LIVE with confirmed replacement listener media (frames={0}, out_time={1:F2}s, t={2:F1}s)!" -f $srtPostRestartFrames, $srtPostRestartOutTimeSec, $runStopwatch.Elapsed.TotalSeconds)
                     break
                 }
+            }
+            if (-not $srtReconnectVerified) {
+                $srtReconnectStatus = 'failed_post_restart_media_check'
             }
         }
 
@@ -2036,6 +2241,12 @@ try {
             if (-not $rRep.Ok) { [void]$shutdownErrors.Add('replay recording(false) failed: ' + $rRep.ErrorText) }
         }
 
+        # Snapshot descendant tree right before stopping outputs so all active children/grandchildren are tracked.
+        $preStopTree = Get-DescendantProcessTree -RootPid $openmixPid
+        if ($preStopTree.QueryOk) {
+            Update-TrackedDescendants -Tree $preStopTree
+        }
+
         # Wait up to 25s for all outputs to report inactive and all descendant FFmpeg writers to exit.
         Write-Log 'INFO' 'Waiting for recording/ISO/streaming writers to flush and close cleanly...'
         $flushOk = $false
@@ -2043,6 +2254,9 @@ try {
             Start-Sleep -Milliseconds 500
             $dFinal = Invoke-OpenMixApi -Method 'GET' -BaseUrl $ApiBaseUrl -Path '/api/v1/diagnostics' -Token $EphemeralApiToken -TimeoutSec 3 -AllowError
             $treeNow = Get-DescendantProcessTree -RootPid $openmixPid
+            if ($treeNow.QueryOk) {
+                Update-TrackedDescendants -Tree $treeNow
+            }
             if ($dFinal.Ok -and $null -ne $dFinal.Json -and $treeNow.QueryOk) {
                 $allInactive = (-not [bool]$dFinal.Json.recording_active) -and
                                (-not [bool]$dFinal.Json.iso_active) -and
@@ -2091,18 +2305,19 @@ try {
     }
 }
 
-# Wait 3 seconds after clean shutdown and fail-closed assert ZERO orphaned descendants & ZERO leftover .omxr files.
+# Wait 3 seconds after clean shutdown and fail-closed assert ZERO orphaned descendants (including tracked grandchildren) & ZERO leftover .omxr files.
 Start-Sleep -Seconds 3
 $postShutdownTree = if ($openmixPid -gt 0) { Get-DescendantProcessTree -RootPid $openmixPid } else {
-    [PSCustomObject]@{ QueryOk = $true; ErrorText = $null; AllCount = 0; AllPids = @(); AllNames = @(); FfmpegCount = 0; FfmpegRssMiB = 0.0; FfmpegPids = @() }
+    [PSCustomObject]@{ QueryOk = $true; ErrorText = $null; AllWin32ByPid = @{}; AllCount = 0; AllPids = @(); AllNames = @(); Descendants = @(); FfmpegCount = 0; FfmpegRssMiB = 0.0; FfmpegPids = @() }
 }
+$survivingOrphans = Find-SurvivingOrphans -RootPid $openmixPid -Tree $postShutdownTree
 $leftoverOmxr = Get-OmxrStats -Directory $ReplayDir
 
-if ($postShutdownTree.QueryOk -and $postShutdownTree.AllCount -gt 0) {
-    Write-Log 'ERROR' ("Orphaned descendants remained after shutdown: {0}. Terminating them now." -f ($postShutdownTree.AllNames -join ', '))
+if ($survivingOrphans.QueryOk -and $survivingOrphans.OrphanCount -gt 0) {
+    Write-Log 'ERROR' ("Orphaned descendants remained after shutdown: {0}. Terminating them now." -f ($survivingOrphans.OrphanNames -join ', '))
     Stop-DescendantProcessTree -RootPid $openmixPid
 }
-Write-Log 'INFO' ("Post-shutdown cleanup check: cim_ok={0}, orphaned_descendants={1}, orphaned_ffmpeg={2}, leftover_omxr={3}." -f $postShutdownTree.QueryOk, $postShutdownTree.AllCount, $postShutdownTree.FfmpegCount, $leftoverOmxr.Count)
+Write-Log 'INFO' ("Post-shutdown cleanup check: cim_ok={0}, tracked_seen={1}, orphaned_total={2}, orphaned_ffmpeg={3}, leftover_omxr={4}." -f $survivingOrphans.QueryOk, $script:TrackedDescendants.Count, $survivingOrphans.OrphanCount, $survivingOrphans.FfmpegCount, $leftoverOmxr.Count)
 
 # ============================================================================
 # 7. Media Integrity Audit (ffprobe + ffmpeg -v error -xerror)
@@ -2192,8 +2407,28 @@ if ($validPostWarmup.Count -ge 2) {
 
 $requiredElapsedSec = if ($SmokeMode) { [double]$DurationSeconds - 1.0 } else { [double]$CertificationMinSeconds }
 
-# --- Gate 1: Zero Crashes / Zero Restarts, Full Duration, SRT Egress & Clean Shutdown ---
+# --- Gate 1: Zero Crashes / Full Duration / Full Certification Workload / SRT Egress / Clean Shutdown ---
 $g1Reasons = New-Object 'System.Collections.Generic.List[string]'
+$certificationSkipped = New-Object 'System.Collections.Generic.List[string]'
+if (-not $SmokeMode) {
+    if ($SkipIso) { [void]$certificationSkipped.Add('-SkipIso') }
+    if ($SkipReplay) { [void]$certificationSkipped.Add('-SkipReplay') }
+    if ($SkipSrt) { [void]$certificationSkipped.Add('-SkipSrt') }
+    if ($SkipCall) { [void]$certificationSkipped.Add('-SkipCall') }
+    if ($SkipVcam) { [void]$certificationSkipped.Add('-SkipVcam') }
+    if ($certificationSkipped.Count -gt 0) {
+        [void]$g1Reasons.Add('certification mode disallows skipping subsystems: ' + ($certificationSkipped.ToArray() -join ', '))
+    }
+    if (-not $SkipCall -and -not $callActive) {
+        [void]$g1Reasons.Add('certification mode requires active openmix-call-server (openmix-call-server.exe not running)')
+    }
+    if (-not $SkipVcam -and -not $vcamActive) {
+        [void]$g1Reasons.Add('certification mode requires active Virtual Camera output')
+    }
+    if (-not $SkipSrt -and -not $srtListenerActive) {
+        [void]$g1Reasons.Add('certification mode requires local SRT reconnect verification (external -SrtUrl did not trigger mid-soak reconnect)')
+    }
+}
 if ($prematureExit) { [void]$g1Reasons.Add("openmix.exe exited prematurely (code $prematureExitCode)") }
 if ($broadcastElapsedSec -lt $requiredElapsedSec) {
     if (-not $SmokeMode -and $DurationSeconds -lt $CertificationMinSeconds) {
@@ -2210,10 +2445,10 @@ if ($null -eq $shutdownResult -or -not $shutdownResult.CleanExit) {
     $meth = if ($null -ne $shutdownResult) { [string]$shutdownResult.Method } else { 'none' }
     [void]$g1Reasons.Add("non-clean exit (exit_code=$ec, method=$meth)")
 }
-if (-not $postShutdownTree.QueryOk) {
-    [void]$g1Reasons.Add('post-shutdown CIM descendant query failed: ' + $postShutdownTree.ErrorText)
-} elseif ($postShutdownTree.AllCount -gt 0) {
-    [void]$g1Reasons.Add(("orphaned descendant processes={0} ({1})" -f $postShutdownTree.AllCount, ($postShutdownTree.AllNames -join ', ')))
+if (-not $survivingOrphans.QueryOk) {
+    [void]$g1Reasons.Add('post-shutdown CIM descendant query failed: ' + $survivingOrphans.ErrorText)
+} elseif ($survivingOrphans.OrphanCount -gt 0) {
+    [void]$g1Reasons.Add(("orphaned descendant processes={0} ({1})" -f $survivingOrphans.OrphanCount, ($survivingOrphans.OrphanNames -join ', ')))
 }
 if ($leftoverOmxr.Count -gt 0) {
     [void]$g1Reasons.Add("leftover .omxr files=$($leftoverOmxr.Count)")
@@ -2226,7 +2461,7 @@ if (-not $SkipSrt) {
         [void]$g1Reasons.Add("outbound SRT egress Channel 1 entered Error state during soak (status=$srtEgressStatus)")
     }
     if ($srtRestartExpected -and -not $srtReconnectVerified) {
-        [void]$g1Reasons.Add("outbound SRT egress Channel 1 failed mid-soak reconnect verification (restarted=$srtRestartPerformed, status=$srtEgressStatus)")
+        [void]$g1Reasons.Add(("outbound SRT egress Channel 1 failed mid-soak reconnect media verification (restarted={0}, post_frames={1}, status={2})" -f $srtRestartPerformed, $srtPostRestartFrames, $srtEgressStatus))
     }
 }
 if (-not $SkipReplay -and $replayReturnErrors -gt 0) {
@@ -2289,10 +2524,10 @@ if ($programAudits.Count -lt 1) {
         } elseif ([double]$pa.fps_error_pct -gt 0.5) {
             [void]$g4Reasons.Add((Format-Inv 'program {0}: fps={1:F3} ({2:F2}% off {3} fps, limit 0.5%)' @($pa.name, $pa.video_fps, $pa.fps_error_pct, $Fps)))
         }
-        if ($null -eq $pa.effective_duration_sec) {
-            [void]$g4Reasons.Add("program $($pa.name): missing duration")
-        } elseif ([double]$pa.effective_duration_sec -lt $minMediaDurationSec) {
-            [void]$g4Reasons.Add((Format-Inv 'program {0}: duration {1:F1}s < 85% of soak ({2:F1}s)' @($pa.name, $pa.effective_duration_sec, $minMediaDurationSec)))
+        if ($null -eq $pa.video_duration_sec) {
+            [void]$g4Reasons.Add("program $($pa.name): missing explicit video stream duration")
+        } elseif ([double]$pa.video_duration_sec -lt $minMediaDurationSec) {
+            [void]$g4Reasons.Add((Format-Inv 'program {0}: video stream duration {1:F1}s < 85% of soak ({2:F1}s)' @($pa.name, $pa.video_duration_sec, $minMediaDurationSec)))
         }
         if (-not $pa.has_audio) {
             [void]$g4Reasons.Add("program $($pa.name): missing audio stream")
@@ -2315,10 +2550,10 @@ if (-not $SkipIso) {
         } elseif ([double]$ia.fps_error_pct -gt 0.5) {
             [void]$g4Reasons.Add((Format-Inv 'iso {0}: fps={1:F3} ({2:F2}% off {3} fps, limit 0.5%)' @($ia.name, $ia.video_fps, $ia.fps_error_pct, $Fps)))
         }
-        if ($null -eq $ia.effective_duration_sec) {
-            [void]$g4Reasons.Add("iso $($ia.name): missing duration")
-        } elseif ([double]$ia.effective_duration_sec -lt $minMediaDurationSec) {
-            [void]$g4Reasons.Add((Format-Inv 'iso {0}: duration {1:F1}s < 85% of soak ({2:F1}s)' @($ia.name, $ia.effective_duration_sec, $minMediaDurationSec)))
+        if ($null -eq $ia.video_duration_sec) {
+            [void]$g4Reasons.Add("iso $($ia.name): missing explicit video stream duration")
+        } elseif ([double]$ia.video_duration_sec -lt $minMediaDurationSec) {
+            [void]$g4Reasons.Add((Format-Inv 'iso {0}: video stream duration {1:F1}s < 85% of soak ({2:F1}s)' @($ia.name, $ia.video_duration_sec, $minMediaDurationSec)))
         }
         if ($ia.has_audio) {
             if ($null -eq $ia.video_duration_sec -or $null -eq $ia.audio_duration_sec -or $null -eq $ia.av_delta_ms) {
@@ -2355,11 +2590,12 @@ if ($diagOk -lt 1 -or $diagFail -gt 0) { [void]$g6Reasons.Add("diagnostics polls
 $gate6Pass = ($g6Reasons.Count -eq 0)
 
 $allGatesPass = ($gate1Pass -and $gate2Pass -and $gate3Pass -and $gate4Pass -and $gate5Pass -and $gate6Pass)
-$certifiedV100 = ($allGatesPass -and (-not $SmokeMode) -and ($broadcastElapsedSec -ge [double]$CertificationMinSeconds))
+$allWorkloadsEnabled = (-not $SkipIso -and -not $SkipReplay -and -not $SkipSrt -and -not $SkipCall -and -not $SkipVcam -and $callActive -and $vcamActive -and $srtReconnectVerified)
+$certifiedV100 = ($allGatesPass -and (-not $SmokeMode) -and ($broadcastElapsedSec -ge [double]$CertificationMinSeconds) -and $allWorkloadsEnabled)
 $smokePass = ($allGatesPass -and $SmokeMode)
 $overallVerdict = if ($certifiedV100) { 'CERTIFIED_PASS' } elseif ($smokePass) { 'SMOKE_PASS' } else { 'FAIL' }
 
-$srtGateSummary = if ($SkipSrt) { 'SRT skipped' } elseif ($srtRestartExpected) { "SRT egress Live + reconnect verified=$srtReconnectVerified" } else { "SRT egress Live=$srtEgressActive" }
+$srtGateSummary = if ($SkipSrt) { 'SRT skipped' } elseif ($srtRestartExpected) { ("SRT egress Live + reconnect={0} (post_frames={1})" -f $srtReconnectStatus, $srtPostRestartFrames) } else { ("SRT egress Live={0} (reconnect={1})" -f $srtEgressActive, $srtReconnectStatus) }
 
 $gates = @(
     [ordered]@{
@@ -2458,7 +2694,11 @@ $reportObj = [ordered]@{
         srt_egress_active           = $srtEgressActive
         srt_egress_channel1_status  = $srtEgressStatus
         srt_midsoak_restart         = $srtRestartPerformed
+        srt_saw_disconnect_state    = $srtSawDisconnectState
+        srt_post_restart_frames     = $srtPostRestartFrames
+        srt_post_restart_out_sec    = $srtPostRestartOutTimeSec
         srt_reconnect_verified      = $srtReconnectVerified
+        srt_reconnect_status        = $srtReconnectStatus
         srt_unexpected_error        = $srtUnexpectedError
     }
     telemetry       = [ordered]@{
@@ -2489,9 +2729,10 @@ $reportObj = [ordered]@{
         exit_code                      = if ($null -ne $shutdownResult) { $shutdownResult.ExitCode } else { $null }
         shutdown_method                = if ($null -ne $shutdownResult) { [string]$shutdownResult.Method } else { 'none' }
         shutdown_errors                = @($shutdownErrors.ToArray())
-        post_shutdown_cim_ok           = [bool]$postShutdownTree.QueryOk
-        orphaned_descendant_count      = $postShutdownTree.AllCount
-        orphaned_ffmpeg_count          = $postShutdownTree.FfmpegCount
+        tracked_descendants_observed   = $script:TrackedDescendants.Count
+        post_shutdown_cim_ok           = [bool]$survivingOrphans.QueryOk
+        orphaned_descendant_count      = $survivingOrphans.OrphanCount
+        orphaned_ffmpeg_count          = $survivingOrphans.FfmpegCount
         leftover_omxr_count            = $leftoverOmxr.Count
     }
     media_audit     = [ordered]@{
@@ -2535,10 +2776,10 @@ foreach ($g in $gates) {
 $rssDisp = if ($null -ne $peakRssMiB) { Format-Inv '{0:F1} MiB' @($peakRssMiB) } else { 'n/a' }
 $pwsDisp = if ($null -ne $peakPrivWsMiB) { Format-Inv '{0:F1} MiB' @($peakPrivWsMiB) } else { 'n/a' }
 $slopeDisp = if ($null -ne $memSlopeMiBPerHr) { Format-Inv '{0:F2} MiB/hr' @($memSlopeMiBPerHr) } else { 'n/a' }
-[void]$md.AppendLine((Format-Inv '- **PID / Exit:** PID `{0}`, exit code `{1}` (`{2}`), orphaned descendants: `{3}` (`ffmpeg`: `{4}`, CIM ok: `{5}`), leftover `.omxr`: `{6}`' @($openmixPid, $reportObj['telemetry']['exit_code'], $reportObj['telemetry']['shutdown_method'], $postShutdownTree.AllCount, $postShutdownTree.FfmpegCount, $postShutdownTree.QueryOk, $leftoverOmxr.Count)))
+[void]$md.AppendLine((Format-Inv '- **PID / Exit:** PID `{0}`, exit code `{1}` (`{2}`), tracked descendants observed: `{3}`, orphaned descendants: `{4}` (`ffmpeg`: `{5}`, CIM ok: `{6}`), leftover `.omxr`: `{7}`' @($openmixPid, $reportObj['telemetry']['exit_code'], $reportObj['telemetry']['shutdown_method'], $script:TrackedDescendants.Count, $survivingOrphans.OrphanCount, $survivingOrphans.FfmpegCount, $survivingOrphans.QueryOk, $leftoverOmxr.Count)))
 [void]$md.AppendLine((Format-Inv '- **Memory:** Peak RSS `{0}`, Peak Private Working Set `{1}`, Post-Warmup Private WS Slope `{2}` (`n={3}` valid samples after `{4:F0}s` warmup, metric errors: `{5}`)' @($rssDisp, $pwsDisp, $slopeDisp, $validPostWarmup.Count, $warmupSeconds, $metricSampleErrors)))
 [void]$md.AppendLine((Format-Inv '- **Handles & Threads:** Peak Handles `{0}` (post-warmup delta `{1}`), Peak Threads `{2}` (post-warmup delta `{3}`), Avg System CPU `{4:F1}%`' @($peakHandles, $postWarmupHandleDelta, $peakThreads, $postWarmupThreadDelta, $avgCpuSystemPct)))
-[void]$md.AppendLine((Format-Inv '- **Workload Counters:** Switches `{0}`, Score Updates `{1}`, Replay Marks `{2}` (return errors `{3}`), Call Rotations `{4}`, SRT Egress Live `{5}` (mid-soak restart `{6}`, reconnect verified `{7}`)' @($switchCycleCount, $scoreUpdateCount, $replayMarkCount, $replayReturnErrors, $callRotateCount, $srtEgressActive, $srtRestartPerformed, $srtReconnectVerified)))
+[void]$md.AppendLine((Format-Inv '- **Workload Counters:** Switches `{0}`, Score Updates `{1}`, Replay Marks `{2}` (return errors `{3}`), Call Rotations `{4}`, SRT Egress Live `{5}` (mid-soak restart `{6}`, reconnect `{7}`, post-restart frames `{8}`)' @($switchCycleCount, $scoreUpdateCount, $replayMarkCount, $replayReturnErrors, $callRotateCount, $srtEgressActive, $srtRestartPerformed, $srtReconnectStatus, $srtPostRestartFrames)))
 [void]$md.AppendLine('')
 [void]$md.AppendLine('## Media Integrity Audit (`ffprobe` + `ffmpeg -v error -xerror`)')
 [void]$md.AppendLine('')
