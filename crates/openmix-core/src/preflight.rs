@@ -1,7 +1,8 @@
 //! Shared preflight diagnostics and local media relinking types.
 
-use crate::{InputId, InputSourceConfig};
+use crate::{InputId, InputRecord};
 use serde::Serialize;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -163,7 +164,7 @@ pub struct Assessment {
     /// Studio revision captured when the check started, independent of subsequent ticks.
     pub revision: Option<u64>,
     pub freshness: Freshness,
-    pub checks: Vec<Check>,
+    pub checks: Arc<[Check]>,
 }
 
 /// A local path on an input. Playlist entries have no separate ID, so an edit
@@ -184,7 +185,7 @@ pub struct MediaTarget {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RelinkEdit {
     pub target: MediaTarget,
-    pub expected_source: InputSourceConfig,
+    pub expected_input: Arc<InputRecord>,
     pub expected_override: Option<String>,
     pub replacement: String,
 }

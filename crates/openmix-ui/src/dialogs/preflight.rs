@@ -45,6 +45,7 @@ impl StudioApp {
                 )
                 .clicked()
             {
+                self.preflight_panel.generation = None;
                 self.request_dialog(FileDialogKind::RelinkMedia {
                     target: None,
                     directory: true,
@@ -95,8 +96,9 @@ impl StudioApp {
         view: &PreflightView,
         pending: bool,
     ) {
+        let mut issues = view.media.iter().peekable();
         for (index, check) in view.assessment.checks.iter().enumerate() {
-            let issue = view.media.iter().find(|issue| issue.check_index == index);
+            let issue = issues.next_if(|issue| issue.check_index == index);
             ui.horizontal_wrapped(|ui| {
                 let color = match check.severity {
                     Severity::Pass => Color32::LIGHT_GREEN,
@@ -136,7 +138,7 @@ impl StudioApp {
             self.preflight_panel.selected = matches
                 .iter()
                 .filter_map(|item| {
-                    if let [only] = item.candidates.as_slice() {
+                    if let [only] = item.candidates.as_ref() {
                         Some((item.target.clone(), only.clone()))
                     } else {
                         None
@@ -168,7 +170,7 @@ impl StudioApp {
                         ))
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut choice, None, tr(M::PreflightSkip));
-                            for path in &item.candidates {
+                            for path in item.candidates.iter() {
                                 ui.selectable_value(
                                     &mut choice,
                                     Some(path.clone()),

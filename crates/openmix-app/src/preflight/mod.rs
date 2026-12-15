@@ -26,7 +26,9 @@ const PROBE_LIMIT: Duration = Duration::from_secs(20);
 // job loses publication rights immediately, but counts until its thread exits.
 const MAX_WORKERS: usize = 2;
 const MAX_AGE: Duration = Duration::from_secs(120);
+const MAX_ASSETS: usize = 4096;
 const MAX_FOLDER_ENTRIES: usize = 4096;
+const MAX_PREVIEW_PATH_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FOLDER_DEPTH: usize = 16;
 
 #[derive(Debug, Default)]
@@ -108,7 +110,7 @@ impl State {
             checks: if freshness == Freshness::Fresh {
                 self.view.assessment.checks.clone()
             } else {
-                Vec::new()
+                Arc::default()
             },
         }
     }
@@ -121,7 +123,7 @@ impl Preflight {
         let media = if assessment.freshness == Freshness::Fresh {
             state.view.media.clone()
         } else {
-            Vec::new()
+            Arc::default()
         };
         PreflightView {
             assessment,
@@ -168,9 +170,9 @@ impl Preflight {
             state.view.assessment = Assessment {
                 revision: Some(snapshot.revision),
                 freshness: Freshness::Pending,
-                checks: Vec::new(),
+                checks: Arc::default(),
             };
-            state.view.media.clear();
+            state.view.media = Arc::default();
             (state.view.generation, job)
         };
         let state = self.state.clone();
@@ -178,6 +180,8 @@ impl Preflight {
             .name("openmix-preflight".into())
             .spawn(move || {
                 let (checks, media) = probes::assess(&snapshot, &outputs, job.deadline, &job.stop);
+                let checks = checks.into();
+                let media = media.into();
                 let timed_out = probes::timed_out(job.deadline, &job.stop);
                 let mut state = state.lock();
                 state.expire();
@@ -247,7 +251,7 @@ impl Preflight {
         let worker = std::thread::Builder::new()
             .name("openmix-relink-find".into())
             .spawn(move || {
-                let result = find_matches(&directory, &issues, deadline, &job.stop);
+                let result = find_matches(&directory, &issues, deadline, &job.stop).map(Into::into);
                 let mut state = state.lock();
                 if !state.owns_relink(deadline) {
                     return;
@@ -338,23 +342,28 @@ fn prepare_edits(
     deadline: Instant,
     stop: &AtomicBool,
 ) -> Result<Vec<RelinkEdit>, RelinkError> {
-    if selection.replacements.is_empty() {
+    if selection.replacements.is_empty() || selection.replacements.len() > MAX_ASSETS {
         return Err(RelinkError::Stale);
     }
     let assets = media::assets(snapshot, stop);
+    let assets = assets
+        .iter()
+        .filter_map(|asset| Some((asset.target.as_ref()?, asset)))
+        .collect::<BTreeMap<_, _>>();
+    let issues = issues
+        .iter()
+        .map(|issue| (&issue.target, issue))
+        .collect::<BTreeMap<_, _>>();
     let backend = openmix_video::FfmpegCliBackend::new(Default::default());
     let mut edits = Vec::with_capacity(selection.replacements.len());
     for (target, path) in &selection.replacements {
         if probes::timed_out(deadline, stop) {
             return Err(RelinkError::TimedOut);
         }
-        let issue = issues
-            .iter()
-            .find(|issue| &issue.target == target)
-            .ok_or(RelinkError::Stale)?;
+        let issue = issues.get(target).ok_or(RelinkError::Stale)?;
         let asset = assets
-            .iter()
-            .find(|asset| asset.target.as_ref() == Some(target) && asset.path == issue.path)
+            .get(target)
+            .filter(|asset| asset.path == issue.path)
             .ok_or(RelinkError::Stale)?;
         let edit = media::validate_replacement(snapshot, asset, path, &backend, stop);
         if probes::timed_out(deadline, stop) {
@@ -371,11 +380,15 @@ fn find_matches(
     deadline: Instant,
     stop: &AtomicBool,
 ) -> Result<Vec<RelinkMatch>, RelinkError> {
-    if !media::local_path(directory) {
+    if issues.len() > MAX_ASSETS || !media::local_path(directory) {
         return Err(RelinkError::InvalidReplacement);
     }
+    let mut budget = MAX_PREVIEW_PATH_BYTES;
     let mut wanted = BTreeMap::new();
     for issue in issues {
+        budget = budget
+            .checked_sub(issue.path.as_os_str().len())
+            .ok_or(RelinkError::TimedOut)?;
         if let Some(name) = issue.path.file_name() {
             wanted
                 .entry((name.to_owned(), issue.directory))
@@ -406,6 +419,9 @@ fn find_matches(
                 continue;
             }
             let path = entry.path();
+            budget = budget
+                .checked_sub(path.as_os_str().len())
+                .ok_or(RelinkError::TimedOut)?;
             if let Some(candidates) = wanted.get_mut(&(entry.file_name(), kind.is_dir())) {
                 candidates.push(path.clone());
             }
@@ -417,13 +433,19 @@ fn find_matches(
             }
         }
     }
+    let wanted = wanted
+        .into_iter()
+        .map(|(key, mut paths)| {
+            paths.sort();
+            (key, Arc::<[PathBuf]>::from(paths))
+        })
+        .collect::<BTreeMap<_, _>>();
     Ok(issues
         .iter()
         .filter_map(|issue| {
-            let mut candidates = wanted
+            let candidates = wanted
                 .get(&(issue.path.file_name()?.to_owned(), issue.directory))?
                 .clone();
-            candidates.sort();
             (!candidates.is_empty()).then(|| RelinkMatch {
                 target: issue.target.clone(),
                 original: issue.path.clone(),
@@ -566,15 +588,19 @@ mod tests {
             std::fs::create_dir(&parent).unwrap();
             std::fs::write(parent.join("clip.mp4"), []).unwrap();
         }
-        let issue = issue(PathBuf::from("old/clip.mp4"));
+        let issues = [
+            issue(PathBuf::from("old/clip.mp4")),
+            issue(PathBuf::from("other/clip.mp4")),
+        ];
         let matches = find_matches(
             temp.path(),
-            &[issue],
+            &issues,
             Instant::now() + PROBE_LIMIT,
             &AtomicBool::new(false),
         )
         .unwrap();
-        assert_eq!(matches.len(), 1);
+        assert_eq!(matches.len(), 2);
+        assert!(Arc::ptr_eq(&matches[0].candidates, &matches[1].candidates));
         assert_eq!(matches[0].candidates.len(), 2);
         assert!(matches[0].candidates[0].ends_with(Path::new("a").join("clip.mp4")));
         assert!(matches[0].candidates[1].ends_with(Path::new("b").join("clip.mp4")));
@@ -591,7 +617,8 @@ mod tests {
                 checks: vec![Check::new(
                     CheckCode::MediaReadable,
                     CheckTarget::InputMedia,
-                )],
+                )]
+                .into(),
             };
             state.completed = Some(Instant::now());
         }
@@ -660,9 +687,9 @@ mod tests {
             state.view.assessment = Assessment {
                 revision: Some(17),
                 freshness: Freshness::Fresh,
-                checks: vec![check],
+                checks: vec![check].into(),
             };
-            state.view.media.push(issue);
+            state.view.media = vec![issue].into();
             state.completed = Some(Instant::now());
         }
         let mut config = ApiConfig::default();

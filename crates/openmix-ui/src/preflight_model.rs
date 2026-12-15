@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use openmix_core::preflight::{Assessment, MediaTarget, RelinkError};
 
@@ -6,7 +6,7 @@ use openmix_core::preflight::{Assessment, MediaTarget, RelinkError};
 pub struct PreflightView {
     pub assessment: Assessment,
     pub generation: u64,
-    pub media: Vec<MediaIssue>,
+    pub media: Arc<[MediaIssue]>,
 }
 
 #[derive(Debug, Clone)]
@@ -21,7 +21,7 @@ pub struct MediaIssue {
 pub struct RelinkMatch {
     pub target: MediaTarget,
     pub original: PathBuf,
-    pub candidates: Vec<PathBuf>,
+    pub candidates: Arc<[PathBuf]>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -31,7 +31,7 @@ pub enum RelinkUpdate {
     Pending,
     Preview {
         generation: u64,
-        matches: Vec<RelinkMatch>,
+        matches: Arc<[RelinkMatch]>,
     },
     Applied,
     Failed(RelinkError),

@@ -60,6 +60,9 @@ impl Asset {
 pub(super) fn assets(snapshot: &StudioSnapshot, stop: &AtomicBool) -> Vec<Asset> {
     let mut result = Vec::new();
     for input in &snapshot.inputs {
+        if result.len() > super::MAX_ASSETS {
+            stop.store(true, Ordering::Relaxed);
+        }
         if stop.load(Ordering::Relaxed) {
             break;
         }
@@ -73,6 +76,10 @@ pub(super) fn assets(snapshot: &StudioSnapshot, stop: &AtomicBool) -> Vec<Asset>
                 continue;
             }
             InputSourceConfig::Playlist { items, .. } => {
+                if items.len() > super::MAX_ASSETS.saturating_sub(result.len()) {
+                    stop.store(true, Ordering::Relaxed);
+                    break;
+                }
                 for (index, entry) in items.iter().enumerate() {
                     let mut asset = Asset::new(
                         input,
@@ -105,6 +112,9 @@ pub(super) fn assets(snapshot: &StudioSnapshot, stop: &AtomicBool) -> Vec<Asset>
             asset.channel = u32::try_from(stinger + 1).ok();
         }
         result.push(asset);
+    }
+    if result.len() > super::MAX_ASSETS {
+        stop.store(true, Ordering::Relaxed);
     }
     result
 }
@@ -365,7 +375,10 @@ pub(super) fn validate_replacement(
         return None;
     }
     let target = asset.target.clone()?;
-    let record = snapshot.input_by_id(target.input)?;
+    let record = snapshot
+        .inputs
+        .iter()
+        .find(|input| input.id == target.input)?;
     let expected_override = if let MediaField::TitleImage(name) = &target.field {
         record.dynamic_fields.image.get(name).cloned()
     } else {
@@ -373,7 +386,7 @@ pub(super) fn validate_replacement(
     };
     Some(RelinkEdit {
         target,
-        expected_source: record.source.clone(),
+        expected_input: record.clone(),
         expected_override,
         replacement: path.to_str()?.to_owned(),
     })

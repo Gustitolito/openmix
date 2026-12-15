@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use crate::preflight::{MediaField, ProtectedRoute, RelinkEdit, RelinkError};
 use crate::{CommandOutcome, InputSourceConfig, StudioEngine};
@@ -14,20 +17,36 @@ impl StudioEngine {
         for edit in edits {
             let id = edit.target.input;
             let original = self.state.input_by_id(id).ok_or(RelinkError::Stale)?;
-            if self.state.input_feeds_output(id) {
+            if !staged.contains_key(&id) && self.state.input_feeds_output(id) {
                 return Err(RelinkError::Protected(
                     ProtectedRoute::ProgramTransitionOrOverlay,
                 ));
             }
-            if !seen.insert(&edit.target) || original.source != edit.expected_source {
+            if !seen.insert(&edit.target) || edit.expected_input.id != id {
                 return Err(RelinkError::Stale);
             }
             if edit.replacement.trim().is_empty() {
                 return Err(RelinkError::InvalidReplacement);
             }
-            let (source, fields) = staged
-                .entry(id)
-                .or_insert_with(|| (original.source.clone(), original.dynamic_fields.clone()));
+            let (expected, source, fields) = match staged.entry(id) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    if original.source != edit.expected_input.source
+                        || (matches!(original.source, InputSourceConfig::Title { .. })
+                            && original.dynamic_fields != edit.expected_input.dynamic_fields)
+                    {
+                        return Err(RelinkError::Stale);
+                    }
+                    entry.insert((
+                        &edit.expected_input,
+                        original.source.clone(),
+                        original.dynamic_fields.clone(),
+                    ))
+                }
+            };
+            if !Arc::ptr_eq(expected, &edit.expected_input) {
+                return Err(RelinkError::Stale);
+            }
             match (&edit.target.field, source) {
                 (
                     MediaField::Source,
@@ -60,7 +79,7 @@ impl StudioEngine {
 
         let before = Before::capture(&self.state);
         let mut tx = Tx::default();
-        for (id, (source, fields)) in staged {
+        for (id, (_, source, fields)) in staged {
             self.update_input_config(id, &mut tx, |input| {
                 input.source = source;
                 input.dynamic_fields = fields;
@@ -95,7 +114,13 @@ mod tests {
                 input: id,
                 field: MediaField::Source,
             },
-            expected_source: source,
+            expected_input: engine
+                .state()
+                .inputs
+                .iter()
+                .find(|input| input.id == id)
+                .unwrap()
+                .clone(),
             expected_override: None,
             replacement: "replacement.mov".into(),
         }
@@ -132,7 +157,7 @@ mod tests {
         let second = add(&mut engine, "b.mov");
         let before = engine.snapshot();
         let mut stale = second.clone();
-        stale.expected_source = InputSourceConfig::VideoFile {
+        Arc::make_mut(&mut stale.expected_input).source = InputSourceConfig::VideoFile {
             path: "stale.mov".into(),
         };
         assert_eq!(
