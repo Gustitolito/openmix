@@ -165,6 +165,75 @@ mod tests {
     }
 
     #[test]
+    fn a_late_completion_cannot_trigger_recording_for_a_restored_clip_with_the_same_id() {
+        use openmix_core::{
+            InputCategory, InputId, InputSourceConfig, InputState, StudioEngine, StudioEventKind,
+        };
+        use openmix_video::CoreCommandSender;
+        use std::sync::Arc;
+
+        let mut engine = StudioEngine::new(ProductionSettings::default());
+        let id = InputId::new();
+        engine
+            .apply(CoreCommand::AddInput {
+                id: Some(id),
+                title: "Clip".into(),
+                short_title: None,
+                category: InputCategory::None,
+                source: InputSourceConfig::VideoFile {
+                    path: "clip.mp4".into(),
+                },
+                insert_at: None,
+                auto_assign_bus: false,
+            })
+            .unwrap();
+        let old = engine.state().session_revision;
+        let (gateway, mut queue) =
+            Gateway::new(engine.snapshot(), None, &AppConfig::default(), true);
+        let completed = || CoreCommand::ReportInputPlayback {
+            id,
+            state: InputState::Completed,
+            position_ms: 100,
+            duration_ms: 100,
+        };
+        gateway.try_send_core_in_session(old, completed()).unwrap();
+        let preset = engine.export_preset("Recovered", "");
+        engine.restore_recovery(preset).unwrap();
+        assert!(engine.state().contains_input(id));
+        gateway.store.publish_snapshot(Arc::new(engine.snapshot()));
+
+        // The original reader may finish either side of publication. The
+        // command already queued must fail even without an epoch increment.
+        let (epoch, _, session) = queue.try_recv().unwrap();
+        assert_eq!(session, Some(old));
+        assert!(!gateway.is_current(epoch, session, engine.state()));
+        assert!(gateway.try_send_core_in_session(old, completed()).is_err());
+        assert!(queue.try_recv().is_err());
+        assert!(!engine.state().has_protected_output());
+        assert_ne!(
+            engine.state().input_by_id(id).unwrap().playback.state,
+            InputState::Completed
+        );
+
+        // A completion from the new reader can still produce the trigger event.
+        gateway
+            .try_send_core_in_session(engine.state().session_revision, completed())
+            .unwrap();
+        let (epoch, Request::Core(command, _), session) = queue.try_recv().unwrap() else {
+            panic!("expected playback feedback")
+        };
+        assert!(gateway.is_current(epoch, session, engine.state()));
+        assert!(
+            engine
+                .apply(*command)
+                .unwrap()
+                .events
+                .iter()
+                .any(|event| event.kind == StudioEventKind::InputPlaybackCompleted { id })
+        );
+    }
+
+    #[test]
     fn either_fullscreen_or_virtual_output_blocks_restore() {
         let mut state = StudioSnapshot::new(ProductionSettings::default());
         assert!(!state.has_protected_output());

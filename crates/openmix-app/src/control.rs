@@ -106,8 +106,20 @@ impl Gateway {
     }
 
     pub(crate) fn send(&self, request: Request) -> Result<(), ApiDispatchError> {
+        self.send_in_session(request, openmix_api::engine::trigger_session())
+    }
+
+    fn is_current(&self, epoch: u64, source_session: Option<u64>, state: &StudioSnapshot) -> bool {
+        epoch == self.recovery_epoch.load(Ordering::Acquire)
+            && source_session.is_none_or(|session| session == state.session_revision)
+    }
+
+    fn send_in_session(
+        &self,
+        request: Request,
+        source_session: Option<u64>,
+    ) -> Result<(), ApiDispatchError> {
         let epoch = self.recovery_epoch.load(Ordering::Acquire);
-        let source_session = openmix_api::engine::trigger_session();
         if source_session.is_some_and(|session| session != self.snapshot().session_revision) {
             return Err(ApiDispatchError::Closed);
         }
@@ -300,6 +312,18 @@ impl CommandSink for Gateway {
 }
 
 impl CoreCommandSender for Gateway {
+    fn try_send_core_in_session(
+        &self,
+        session_revision: u64,
+        command: CoreCommand,
+    ) -> Result<(), VideoError> {
+        self.send_in_session(
+            Request::Core(Box::new(command), None),
+            Some(session_revision),
+        )
+        .map_err(|_| VideoError::EngineDisconnected)
+    }
+
     fn try_send_core(&self, command: CoreCommand) -> Result<(), VideoError> {
         if let CoreCommand::Tick { dt_us } = command {
             // Preserve elapsed time even if the control or render worker misses a frame.
@@ -386,9 +410,7 @@ impl Actor {
                 request = commands.recv() => {
                     let Some((epoch, request, source_session)) = request else { break; };
                     let flags = request.output_flags();
-                    if epoch == self.gateway.recovery_epoch.load(Ordering::Acquire)
-                        && source_session.is_none_or(|session| session == self.engine.state().session_revision)
-                    {
+                    if self.gateway.is_current(epoch, source_session, self.engine.state()) {
                         self.request(request);
                     } else {
                         self.reject_stale(request);
