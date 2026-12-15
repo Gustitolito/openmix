@@ -39,21 +39,83 @@ fn platform() -> Option<BrowserBinaryInfo> {
     )
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 fn platform() -> Option<BrowserBinaryInfo> {
+    let system = macos_bundle_binaries(std::path::Path::new("/Applications"));
+    let local = env::var_os("HOME")
+        .into_iter()
+        .flat_map(|home| macos_bundle_binaries(&PathBuf::from(home).join("Applications")));
+    first_binary(system.chain(local)).or_else(path_browser)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_bundle_binaries(applications: &std::path::Path) -> impl Iterator<Item = PathBuf> + use<> {
+    [
+        "Google Chrome",
+        "Microsoft Edge",
+        "Brave Browser",
+        "Chromium",
+    ]
+    .map(|name| applications.join(format!("{name}.app/Contents/MacOS/{name}")))
+    .into_iter()
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn platform() -> Option<BrowserBinaryInfo> {
+    path_browser()
+}
+
+#[cfg(not(windows))]
+fn path_browser() -> Option<BrowserBinaryInfo> {
     let path = env::var_os("PATH")?;
     first_binary(
         [
             "google-chrome-stable",
             "google-chrome",
             "microsoft-edge",
+            "msedge",
             "brave-browser",
+            "brave",
             "chromium",
             "chromium-browser",
         ]
         .into_iter()
         .flat_map(|name| env::split_paths(&path).map(move |dir| dir.join(name))),
     )
+}
+
+#[test]
+fn discovery_checks_macos_bundle_executables_in_order() {
+    let root = tempfile::tempdir().unwrap();
+    let system = root.path().join("Applications");
+    let local = root.path().join("user/Applications");
+    let chrome = local.join("Google Chrome.app/Contents/MacOS/Google Chrome");
+    let edge = system.join("Microsoft Edge.app/Contents/MacOS/Microsoft Edge");
+    let brave = system.join("Brave Browser.app/Contents/MacOS/Brave Browser");
+    let chromium = system.join("Chromium.app/Contents/MacOS/Chromium");
+    assert_eq!(
+        macos_bundle_binaries(&system).collect::<Vec<_>>(),
+        [
+            system.join("Google Chrome.app/Contents/MacOS/Google Chrome"),
+            edge.clone(),
+            brave.clone(),
+            chromium
+        ]
+    );
+    for binary in [&chrome, &edge, &brave] {
+        std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        std::fs::write(binary, []).unwrap();
+    }
+    let discover = || {
+        first_binary(macos_bundle_binaries(&system).chain(macos_bundle_binaries(&local)))
+            .unwrap()
+            .path
+    };
+    assert_eq!(discover(), edge);
+    std::fs::remove_file(edge).unwrap();
+    assert_eq!(discover(), brave);
+    std::fs::remove_file(brave).unwrap();
+    assert_eq!(discover(), chrome);
 }
 
 #[test]

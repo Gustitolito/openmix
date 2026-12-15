@@ -4,10 +4,11 @@ use serde::{Deserialize, Serialize};
 pub enum HwDecoderKind {
     #[default]
     Auto,
-    D3d11va,  // Windows Direct3D 11 Video Acceleration (NVIDIA, AMD, Intel)
-    Nvdec,    // NVIDIA NVDEC / CUVID (Windows & Linux)
-    Qsv,      // Intel Quick Sync Video / oneVPL (Windows & Linux)
-    Vaapi,    // Linux Video Acceleration API (AMD, Intel)
+    D3d11va, // Windows Direct3D 11 Video Acceleration (NVIDIA, AMD, Intel)
+    Nvdec,   // NVIDIA NVDEC / CUVID (Windows & Linux)
+    Qsv,     // Intel Quick Sync Video / oneVPL (Windows & Linux)
+    Vaapi,   // Linux Video Acceleration API (AMD, Intel)
+    VideoToolbox,
     Software, // Multithreaded FFmpeg CPU decoder (always available when FFmpeg present)
 }
 
@@ -16,11 +17,12 @@ pub enum EncoderPreference {
     /// Automatically picks highest-priority verified hardware encoder, falling back to Software.
     #[default]
     AutoHw,
-    Nvenc,    // h264_nvenc / hevc_nvenc / av1_nvenc
-    Qsv,      // h264_qsv / hevc_qsv / av1_qsv
-    Amf,      // h264_amf / hevc_amf / av1_amf (Windows AMD)
-    Vaapi,    // h264_vaapi / hevc_vaapi / av1_vaapi (Linux AMD/Intel)
-    Software, // libx264 / libx265 / libsvtav1 / prores_ks
+    Nvenc, // h264_nvenc / hevc_nvenc / av1_nvenc
+    Qsv,   // h264_qsv / hevc_qsv / av1_qsv
+    Amf,   // h264_amf / hevc_amf / av1_amf (Windows AMD)
+    Vaapi, // h264_vaapi / hevc_vaapi / av1_vaapi (Linux AMD/Intel)
+    VideoToolbox,
+    Software, // CPU encoders and platform fallbacks
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -39,11 +41,24 @@ pub struct HwCapabilities {
 }
 
 use std::{
+    io::Write as _,
+    process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
 use crate::{FfmpegCliBackend, VideoError, VideoEvent};
+
+const DECODER_SAMPLE_ENCODERS: &[&str] = &[
+    "libx264",
+    "libopenh264",
+    "h264_mf",
+    "h264_videotoolbox",
+    "h264_nvenc",
+    "h264_qsv",
+    "h264_amf",
+    "h264_vaapi",
+];
 
 const VERIFICATION_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -65,8 +80,10 @@ impl HwAccelProbe {
         } else {
             HwDecoderKind::Vaapi
         };
-        let ladder = if cfg!(any(windows, target_os = "linux")) {
-            &[automatic, HwDecoderKind::Nvdec, HwDecoderKind::Qsv][..]
+        let ladder: &[HwDecoderKind] = if cfg!(any(windows, target_os = "linux")) {
+            &[automatic, HwDecoderKind::Nvdec, HwDecoderKind::Qsv]
+        } else if cfg!(target_os = "macos") {
+            &[HwDecoderKind::VideoToolbox]
         } else {
             &[]
         };
@@ -84,20 +101,26 @@ impl HwAccelProbe {
         codec: VideoCodec,
     ) -> Vec<EncoderPreference> {
         if codec == VideoCodec::ProRes422 {
-            return vec![EncoderPreference::Software];
+            return if cfg!(target_os = "macos") && requested != EncoderPreference::Software {
+                vec![EncoderPreference::VideoToolbox, EncoderPreference::Software]
+            } else {
+                vec![EncoderPreference::Software]
+            };
         }
-        let ladder = if cfg!(windows) {
+        let ladder: &[EncoderPreference] = if cfg!(windows) {
             &[
                 EncoderPreference::Nvenc,
                 EncoderPreference::Qsv,
                 EncoderPreference::Amf,
-            ][..]
+            ]
         } else if cfg!(target_os = "linux") {
             &[
                 EncoderPreference::Nvenc,
                 EncoderPreference::Vaapi,
                 EncoderPreference::Qsv,
-            ][..]
+            ]
+        } else if cfg!(target_os = "macos") {
+            &[EncoderPreference::VideoToolbox]
         } else {
             &[]
         };
@@ -115,10 +138,22 @@ impl HwAccelProbe {
     }
 
     pub(crate) fn probe_cancellable(&self, cancel: &AtomicBool) -> HwCapabilities {
+        let sample = std::sync::OnceLock::new();
         std::thread::scope(|scope| {
+            let sample = &sample;
             let decoders = Self::decoder_candidates(HwDecoderKind::Auto)
                 .into_iter()
-                .map(|kind| (kind, scope.spawn(move || self.verify_decoder(kind, cancel))))
+                .map(|kind| {
+                    (
+                        kind,
+                        scope.spawn(move || {
+                            sample
+                                .get_or_init(|| self.decoder_sample(cancel))
+                                .as_ref()
+                                .is_some_and(|file| self.verify_decoder(kind, file.path(), cancel))
+                        }),
+                    )
+                })
                 .collect::<Vec<_>>();
             let encoders = [
                 VideoCodec::H264,
@@ -217,25 +252,13 @@ impl HwAccelProbe {
             if cancel.load(Ordering::Relaxed) {
                 return false;
             }
-            let mut cmd = self.backend.ffmpeg();
-            cmd.args(["-hide_banner", "-loglevel", "error", "-filter_threads", "1"]);
-            if kind == EncoderPreference::Vaapi {
-                cmd.args(["-vaapi_device", "/dev/dri/renderD128"]);
+            let mut cmd = self.ffmpeg_encoder_probe(name, 256, 256);
+            cmd.args(["-frames:v", "1", "-threads", "2", "-c:v", name]);
+            if let Some(format) = encoder_pixel_format(name) {
+                cmd.args(["-pix_fmt", format]);
             }
-            cmd.args([
-                "-f",
-                "lavfi",
-                "-i",
-                "color=black:s=256x256:r=30",
-                "-frames:v",
-                "1",
-                "-threads",
-                "2",
-                "-c:v",
-                name,
-            ]);
-            if kind == EncoderPreference::Vaapi {
-                cmd.args(["-vf", "format=nv12,hwupload"]);
+            if codec == VideoCodec::ProRes422 && kind == EncoderPreference::VideoToolbox {
+                cmd.args(["-profile:v", "standard"]);
             }
             if *name == "libsvtav1" {
                 cmd.args(["-preset", "12", "-svtav1-params", "lp=2"]);
@@ -247,42 +270,62 @@ impl HwAccelProbe {
         Some(name)
     }
 
-    fn verify_decoder(&self, kind: HwDecoderKind, cancel: &AtomicBool) -> bool {
-        use std::process::Stdio;
-        if cancel.load(Ordering::Relaxed) {
-            return false;
+    fn decoder_sample(&self, cancel: &AtomicBool) -> Option<tempfile::NamedTempFile> {
+        let bytes = DECODER_SAMPLE_ENCODERS.iter().find_map(|encoder| {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let mut cmd = self.ffmpeg_encoder_probe(encoder, 256, 256);
+            cmd.args(["-frames:v", "1", "-c:v", encoder, "-threads:v", "1"]);
+            if let Some(format) = encoder_pixel_format(encoder) {
+                cmd.args(["-pix_fmt", format]);
+            }
+            crate::ffmpeg::capture(
+                cmd.args(["-f", "h264", "pipe:1"]),
+                VERIFICATION_TIMEOUT,
+                cancel,
+            )
+            .filter(|data| !data.is_empty())
+        })?;
+        let mut file = tempfile::NamedTempFile::new().ok()?;
+        file.write_all(&bytes).ok()?;
+        Some(file)
+    }
+
+    pub(crate) fn ffmpeg_encoder_probe(&self, encoder: &str, width: u32, height: u32) -> Command {
+        let mut cmd = self.backend.ffmpeg();
+        cmd.args(["-hide_banner", "-loglevel", "error", "-filter_threads", "1"]);
+        let vaapi = encoder.ends_with("_vaapi");
+        if vaapi {
+            cmd.args(["-vaapi_device", "/dev/dri/renderD128"]);
         }
-        let mut encode = self.backend.ffmpeg();
-        encode
-            .args([
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=s=256x256:r=30",
-                "-threads",
-                "1",
-                "-frames:v",
-                "1",
-                "-c:v",
-                "libx264",
-                "-f",
-                "h264",
-                "pipe:1",
-            ])
-            .stdout(Stdio::piped());
-        let Ok(mut generator) = encode.spawn() else {
+        cmd.args([
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("color=black:s={width}x{height}:r=30"),
+        ]);
+        if vaapi {
+            cmd.args(["-vf", "format=nv12,hwupload"]);
+        }
+        cmd
+    }
+
+    fn verify_decoder(
+        &self,
+        kind: HwDecoderKind,
+        sample: &std::path::Path,
+        cancel: &AtomicBool,
+    ) -> bool {
+        let Ok(input) = std::fs::File::open(sample) else {
             return false;
         };
         let mut decode = self.backend.ffmpeg();
+        decode.stdin(Stdio::from(input));
         if let Some(name) = decoder_name(kind) {
             decode.args(["-hwaccel", name]);
         }
-        if let Some(out) = generator.stdout.take() {
-            decode.stdin(out);
-        }
-        let ok = crate::ffmpeg::capture(
+        crate::ffmpeg::capture(
             decode.args([
                 "-v",
                 "error",
@@ -299,8 +342,7 @@ impl HwAccelProbe {
             VERIFICATION_TIMEOUT,
             cancel,
         )
-        .is_some();
-        ok & crate::ffmpeg::wait_child(&mut generator, Duration::from_millis(50), cancel)
+        .is_some()
     }
 }
 
@@ -310,7 +352,19 @@ pub(crate) const fn decoder_name(kind: HwDecoderKind) -> Option<&'static str> {
         HwDecoderKind::Nvdec => Some("cuda"),
         HwDecoderKind::Qsv => Some("qsv"),
         HwDecoderKind::Vaapi => Some("vaapi"),
+        HwDecoderKind::VideoToolbox => Some("videotoolbox"),
         HwDecoderKind::Auto | HwDecoderKind::Software => None,
+    }
+}
+
+pub(crate) fn encoder_pixel_format(encoder: &str) -> Option<&'static str> {
+    match encoder {
+        "h264_videotoolbox" | "hevc_videotoolbox" | "h264_mf" | "hevc_mf" | "h264_qsv" => {
+            Some("nv12")
+        }
+        "prores_videotoolbox" => Some("p210le"),
+        "libopenh264" => Some("yuv420p"),
+        _ => None,
     }
 }
 
@@ -367,7 +421,7 @@ fn cascade<K: Copy + std::fmt::Debug, T>(
 }
 
 fn encoder_names(kind: EncoderPreference, codec: VideoCodec) -> &'static [&'static str] {
-    use EncoderPreference::{Amf, AutoHw, Nvenc, Qsv, Software, Vaapi};
+    use EncoderPreference::{Amf, AutoHw, Nvenc, Qsv, Software, Vaapi, VideoToolbox};
     use VideoCodec::{Av1, H264, Hevc, ProRes422};
     match (kind, codec) {
         (Nvenc, H264) => &["h264_nvenc"],
@@ -382,10 +436,48 @@ fn encoder_names(kind: EncoderPreference, codec: VideoCodec) -> &'static [&'stat
         (Vaapi, H264) => &["h264_vaapi"],
         (Vaapi, Hevc) => &["hevc_vaapi"],
         (Vaapi, Av1) => &["av1_vaapi"],
+        (VideoToolbox, H264) => &["h264_videotoolbox"],
+        (VideoToolbox, Hevc) => &["hevc_videotoolbox"],
+        (VideoToolbox, ProRes422) => &["prores_videotoolbox"],
         (Software, H264) => &["libx264", "h264_mf", "libopenh264"],
-        (Software, Hevc) => &["libx265"],
+        (Software, Hevc) => &["libx265", "hevc_mf", "libkvazaar"],
         (Software, Av1) => &["libsvtav1", "libaom-av1"],
         (Software, ProRes422) => &["prores_ks"],
-        (AutoHw, _) | (_, ProRes422) => &[],
+        (AutoHw, _) | (_, ProRes422) | (VideoToolbox, Av1) => &[],
+    }
+}
+
+#[test]
+fn videotoolbox_maps_codecs_and_falls_back() {
+    use EncoderPreference::{AutoHw, Software, VideoToolbox};
+    use VideoCodec::{Av1, H264, Hevc, ProRes422};
+    assert_eq!(
+        decoder_name(HwDecoderKind::VideoToolbox),
+        Some("videotoolbox")
+    );
+    assert_eq!(encoder_names(VideoToolbox, H264), ["h264_videotoolbox"]);
+    assert_eq!(encoder_names(VideoToolbox, Hevc), ["hevc_videotoolbox"]);
+    assert_eq!(
+        encoder_names(VideoToolbox, ProRes422),
+        ["prores_videotoolbox"]
+    );
+    assert_eq!(encoder_names(VideoToolbox, Av1), &[] as &[&str]);
+    let prores = HwAccelProbe::encoder_candidates(AutoHw, ProRes422);
+    if cfg!(target_os = "macos") {
+        assert_eq!(prores, [VideoToolbox, Software]);
+        assert_eq!(
+            HwAccelProbe::encoder_candidates(AutoHw, H264),
+            [VideoToolbox, Software]
+        );
+        assert_eq!(
+            HwAccelProbe::encoder_candidates(AutoHw, Av1),
+            [VideoToolbox, Software]
+        );
+        assert_eq!(
+            HwAccelProbe::decoder_candidates(HwDecoderKind::Auto),
+            [HwDecoderKind::VideoToolbox, HwDecoderKind::Software]
+        );
+    } else {
+        assert_eq!(prores, [Software]);
     }
 }

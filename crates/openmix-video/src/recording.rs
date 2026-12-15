@@ -490,6 +490,9 @@ impl EncodeJob {
         apply_encoding(&mut cmd, &self.options, selected, geometry)?;
         match &self.target {
             EncodeTarget::File { path, container } => {
+                if selected.1 == "hevc_videotoolbox" && *container != RecordingContainer::Mkv {
+                    cmd.args(["-tag:v", "hvc1"]);
+                }
                 match container {
                     RecordingContainer::Mkv => {
                         cmd.args(["-f", "matroska", "-cluster_time_limit", "350"]);
@@ -558,20 +561,24 @@ fn apply_encoding(
     let resized = (width, height) != (w, h);
     let prores = settings.codec == VideoCodec::ProRes422;
     let vaapi = kind == EncoderPreference::Vaapi;
+    let encoder_format = crate::hardware::encoder_pixel_format(encoder);
     if in_format != PixelFormat::Nv12 || resized || prores || vaapi {
         let mut filter = if resized {
             format!("scale={width}:{height},")
         } else {
             String::new()
         };
-        filter.push_str(if vaapi {
+        if vaapi {
             cmd.args(["-vaapi_device", "/dev/dri/renderD128"]);
-            "format=nv12,hwupload"
-        } else if prores {
-            "format=yuv422p10le"
+            filter.push_str("format=nv12,hwupload");
         } else {
-            "format=yuv420p"
-        });
+            filter.push_str("format=");
+            filter.push_str(encoder_format.unwrap_or(if prores {
+                "yuv422p10le"
+            } else {
+                "yuv420p"
+            }));
+        }
         cmd.args(["-vf", &filter]);
     }
     cmd.args([
@@ -586,15 +593,28 @@ fn apply_encoding(
         "-bf",
         "0",
     ]);
-    if settings.codec == VideoCodec::H264 && kind != EncoderPreference::Vaapi {
+    if let Some(format) = encoder_format {
+        cmd.args(["-pix_fmt", format]);
+    }
+    if settings.codec == VideoCodec::H264 && !vaapi && encoder != "libopenh264" {
         cmd.args([
             "-profile:v",
-            match settings.h264_profile {
-                H264Profile::Baseline => "baseline",
-                H264Profile::Main => "main",
-                H264Profile::High => "high",
+            match (encoder, settings.h264_profile) {
+                ("h264_mf", H264Profile::Baseline) => "66",
+                ("h264_mf", H264Profile::Main) => "77",
+                ("h264_mf", H264Profile::High) => "100",
+                ("h264_amf", H264Profile::Baseline) => "constrained_baseline",
+                (_, H264Profile::Baseline) => "baseline",
+                (_, H264Profile::Main) => "main",
+                (_, H264Profile::High) => "high",
             },
         ]);
+    }
+    if kind == EncoderPreference::VideoToolbox {
+        cmd.args(["-realtime", "true"]);
+        if prores {
+            cmd.args(["-profile:v", "standard"]);
+        }
     }
     if encoder == "libx264" {
         cmd.args([
@@ -624,7 +644,9 @@ fn apply_encoding(
     }
     let bitrate = settings.bitrate_kbps.clamp(200, 250_000);
     match settings.rate_control {
-        RateControlMode::Crf { crf } if encoder.starts_with("lib") => {
+        RateControlMode::Crf { crf }
+            if matches!(encoder, "libx264" | "libx265" | "libaom-av1" | "libsvtav1") =>
+        {
             cmd.args(["-crf", &crf.clamp(14, 35).to_string()]);
         }
         control => {
@@ -640,7 +662,10 @@ fn apply_encoding(
                 "-bufsize",
                 &format!("{}k", max.saturating_mul(2)),
             ]);
-            if control == RateControlMode::Cbr {
+            if control == RateControlMode::Cbr
+                && kind != EncoderPreference::VideoToolbox
+                && !matches!(encoder, "libopenh264" | "h264_mf" | "hevc_mf")
+            {
                 cmd.args(["-minrate", &format!("{bitrate}k")]);
             }
         }
@@ -730,6 +755,83 @@ fn encoding_filters_only_when_conversion_is_needed() {
             expected,
             "{encoder}, {format:?}"
         );
+    }
+}
+
+#[test]
+fn recording_and_streaming_build_lgpl_encoder_commands() {
+    #[derive(Debug)]
+    struct Transport;
+    impl TransportReader for Transport {
+        fn read(&self, _: &mut dyn Read) {}
+    }
+
+    use EncoderPreference::{Software, VideoToolbox};
+    use VideoCodec::{H264, Hevc, ProRes422};
+    for (codec, kind, encoder, format) in [
+        (H264, VideoToolbox, "h264_videotoolbox", "nv12"),
+        (Hevc, VideoToolbox, "hevc_videotoolbox", "nv12"),
+        (ProRes422, VideoToolbox, "prores_videotoolbox", "p210le"),
+        (H264, Software, "libopenh264", "yuv420p"),
+        (H264, Software, "h264_mf", "nv12"),
+    ] {
+        for streaming in [false, true] {
+            if streaming && codec == ProRes422 {
+                continue;
+            }
+            let job = EncodeJob {
+                backend: FfmpegCliBackend::new(crate::FfmpegPaths::default()),
+                options: EncoderOptions {
+                    video: VideoEncodeSettings {
+                        codec,
+                        rate_control: RateControlMode::Crf { crf: 20 },
+                        bitrate_kbps: 4000,
+                        keyframe_interval_secs: 2,
+                        ..VideoEncodeSettings::default()
+                    },
+                    fps: FrameRate::new(30, 1),
+                    audio_tracks: 0,
+                    audio_codec: AudioEncoderCodec::AacLc,
+                    audio_bitrate: 128,
+                    events: None,
+                },
+                target: if streaming {
+                    EncodeTarget::Transport(Arc::new(Transport))
+                } else {
+                    EncodeTarget::File {
+                        path: "recording.mov".into(),
+                        container: RecordingContainer::Mov,
+                    }
+                },
+                cancel: Arc::default(),
+                closed_at: Arc::default(),
+                encoded: Arc::default(),
+                active: Arc::default(),
+                process: Arc::default(),
+            };
+            let command = job
+                .command((1920, 1080, PixelFormat::Rgba8), (kind, encoder), &[])
+                .unwrap();
+            let args: Vec<_> = command.get_args().collect();
+            let has = |pair: [&str; 2]| args.windows(2).any(|arg| arg == pair);
+            assert!(has(["-c:v", encoder]));
+            assert!(has(["-pix_fmt", format]));
+            assert!(has(["-vf", &format!("format={format}")]));
+            assert!(has(["-b:v", "4000k"]));
+            assert!(has(["-maxrate", "4000k"]));
+            assert!(has(["-bufsize", "8000k"]));
+            assert!(has(["-g", "60"]));
+            assert_eq!(has(["-realtime", "true"]), kind == VideoToolbox);
+            assert_eq!(has(["-tag:v", "hvc1"]), codec == Hevc && !streaming);
+            assert_eq!(has(["-profile:v", "standard"]), codec == ProRes422);
+            assert!(has(["-f", if streaming { "mpegts" } else { "mov" }]));
+            for invalid in ["-preset", "-tune", "-x264-params", "-crf"] {
+                assert!(
+                    !args.iter().any(|arg| *arg == invalid),
+                    "{encoder}: {args:?}"
+                );
+            }
+        }
     }
 }
 

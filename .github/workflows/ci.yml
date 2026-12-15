@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ windows-latest, ubuntu-latest ]
+        os: [ windows-latest, ubuntu-latest, macos-15 ]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -28,6 +28,9 @@ jobs:
       - name: Install Linux audio, desktop, Vulkan (Lavapipe), and FFmpeg packages
         if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config mesa-vulkan-drivers libvulkan1 ffmpeg libxkbcommon-dev libwayland-dev libx11-dev libdbus-1-dev sway swaybg xdg-desktop-portal-wlr pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-base
+      - name: Ensure FFmpeg is available on macOS
+        if: matrix.os == 'macos-15'
+        run: command -v ffmpeg || brew install ffmpeg
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run clippy (openmix-audio WASAPI backend)

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::{process::Command, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
@@ -14,8 +14,8 @@ use openmix_core::{
 use openmix_video::{
     AudioBridgeFactory, AudioBusTap, AudioIngestStream, CallServerConfig, Colorimetry,
     CompositorFrameSink, CompositorOutputFrame, CompositorOutputTap, CoreCommandSender,
-    OutputSinkConfig, PixelFormat, VideoCommand, VideoEngine, VideoError, VideoFrame,
-    frame_rates::FPS_60,
+    FfmpegCliBackend, HwAccelProbe, OutputSinkConfig, PixelFormat, VideoCodec, VideoCommand,
+    VideoEngine, VideoError, VideoFrame, frame_rates::FPS_60,
 };
 use parking_lot::Mutex;
 use tokio::{
@@ -559,10 +559,14 @@ fn start_studio(
     incoming: &Pcm,
     feedback: &Arc<Feedback>,
 ) -> (VideoEngine, Option<Arc<Video>>) {
-    let video = Command::new("ffmpeg")
-        .args(["-hide_banner", "-h", "encoder=libx264"])
-        .output()
-        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("Encoder libx264"))
+    let video = FfmpegCliBackend::probe()
+        .is_ok_and(|backend| {
+            HwAccelProbe::new(backend)
+                .probe()
+                .available_encoders
+                .iter()
+                .any(|&(_, codec)| codec == VideoCodec::H264)
+        })
         .then(|| Arc::new(Video::new()));
     let mut builder = VideoEngine::builder()
         .with_audio_bridge(Arc::new(Audio {

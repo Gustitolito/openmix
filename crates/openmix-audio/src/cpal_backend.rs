@@ -1,4 +1,5 @@
 //! Native shared-mode output through CPAL, including WASAPI on Windows.
+#![forbid(unsafe_code)]
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -20,6 +21,7 @@ pub struct CpalBackend {
     running: Option<JoinHandle<AudioGraph>>,
     graph: Option<AudioGraph>,
     stop: Arc<AtomicBool>,
+    startup: Option<mpsc::Receiver<bool>>,
 }
 
 impl CpalBackend {
@@ -30,7 +32,15 @@ impl CpalBackend {
             running: None,
             graph: None,
             stop: Arc::new(AtomicBool::new(false)),
+            startup: None,
         }
+    }
+
+    /// Wait for the first attempt to open and play the default output stream.
+    pub fn wait_for_device(&mut self, timeout: Duration) -> bool {
+        self.startup
+            .take()
+            .is_some_and(|ready| ready.recv_timeout(timeout) == Ok(true))
     }
 }
 
@@ -52,9 +62,10 @@ impl AudioBackend for CpalBackend {
         self.stop.store(false, Ordering::Release);
         let stop = self.stop.clone();
         let (tx, rx) = mpsc::sync_channel(1);
+        let (startup_tx, startup_rx) = mpsc::sync_channel(1);
         let thread = thread::Builder::new()
             .name("openmix-audio-device".into())
-            .spawn(move || device_loop(rx.recv().expect("graph handoff"), &stop))
+            .spawn(move || device_loop(rx.recv().expect("graph handoff"), &stop, startup_tx))
             .map_err(|e| AudioError::BackendUnavailable(e.to_string()))?;
         if let Some(graph) = self.graph.take()
             && let Err(e) = tx.send(graph)
@@ -63,9 +74,11 @@ impl AudioBackend for CpalBackend {
             return Err(AudioError::InvalidBackendState("CPAL graph handoff failed"));
         }
         self.running = Some(thread);
+        self.startup = Some(startup_rx);
         Ok(())
     }
     fn stop(&mut self) -> Result<AudioGraph, AudioError> {
+        self.startup = None;
         if let Some(handle) = self.running.take() {
             self.stop.store(true, Ordering::Release);
             handle.thread().unpark();
@@ -176,13 +189,18 @@ fn recover(rx: &mut Consumer<BlockAdapter>) -> BlockAdapter {
     }
 }
 
-fn device_loop(graph: AudioGraph, stop: &AtomicBool) -> AudioGraph {
+fn device_loop(
+    graph: AudioGraph,
+    stop: &AtomicBool,
+    startup: mpsc::SyncSender<bool>,
+) -> AudioGraph {
     let rate = graph.sample_rate();
     let block = graph.block_size();
     let interval = Duration::from_secs_f64(block as f64 / f64::from(rate));
     let mut sink = vec![0.0; block * 2];
     let mut adapter = BlockAdapter::new(graph);
     let mut backoff = Duration::from_millis(250);
+    let mut startup = Some(startup);
     while !stop.load(Ordering::Acquire) {
         if let Some((device, config, format)) = open_device(rate) {
             let (tx, mut rx) = RingBuffer::new(1);
@@ -200,6 +218,9 @@ fn device_loop(graph: AudioGraph, stop: &AtomicBool) -> AudioGraph {
             };
             if let Ok(stream) = result {
                 if stream.play().is_ok() {
+                    if let Some(ready) = startup.take() {
+                        let _ = ready.send(true);
+                    }
                     backoff = Duration::from_millis(250);
                     while !stop.load(Ordering::Acquire) && !failed.load(Ordering::Acquire) {
                         thread::park_timeout(Duration::from_millis(5));
@@ -211,6 +232,9 @@ fn device_loop(graph: AudioGraph, stop: &AtomicBool) -> AudioGraph {
             if failed.load(Ordering::Acquire) {
                 adapter.output_xrun();
             }
+        }
+        if let Some(ready) = startup.take() {
+            let _ = ready.send(false);
         }
         adapter.update_latency(0);
         let mut next = Instant::now();

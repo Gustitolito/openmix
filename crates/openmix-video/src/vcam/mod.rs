@@ -12,12 +12,31 @@ use convert::{CameraFormat, convert};
 use parking_lot::Mutex;
 use shm::{CameraFrameInfo, VirtualCameraShmWriter};
 use std::sync::Arc;
-#[derive(Debug, Clone, Default)]
+const BACKEND_NAME: &str = if cfg!(target_os = "macos") {
+    "macos-mjpeg-bridge"
+} else {
+    "OpenMix Virtual Camera"
+};
+
+#[derive(Debug, Clone)]
 pub struct VirtualCameraRuntimeSnapshot {
     pub name: String,
+    pub backend: &'static str,
     pub active: bool,
     pub frames_sent: u64,
     pub last_error: Option<String>,
+}
+
+impl Default for VirtualCameraRuntimeSnapshot {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            backend: BACKEND_NAME,
+            active: false,
+            frames_sent: 0,
+            last_error: None,
+        }
+    }
 }
 #[derive(Default, Debug)]
 struct State {
@@ -85,7 +104,7 @@ struct Sink {
 }
 fn error(reason: String) -> VideoError {
     VideoError::BackendUnavailable {
-        backend: "OpenMix Virtual Camera",
+        backend: BACKEND_NAME,
         reason,
     }
 }
@@ -169,7 +188,7 @@ impl Sink {
 }
 impl VideoSink for Sink {
     fn name(&self) -> &'static str {
-        "OpenMix Virtual Camera"
+        BACKEND_NAME
     }
     fn push_video_frame(&mut self, frame: CompositorOutputFrame) -> Result<(), VideoError> {
         let result = self.send(&frame);
