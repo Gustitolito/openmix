@@ -8,7 +8,7 @@ use clap::Parser;
 use openmix_api::{ApiAuthConfig, ApiConfig, AuthMode};
 use openmix_app::{AppConfig, AppError, StudioRuntime};
 use openmix_ui::UiBackend;
-use openmix_video::CallServerConfig;
+use openmix_video::{CallServerConfig, OutputSinkConfig, StreamEgressProtocol};
 use parking_lot::Mutex;
 use tracing_subscriber::EnvFilter;
 
@@ -36,6 +36,40 @@ struct Cli {
     /// Call signaling base URL. Defaults to `OPENMIX_CALL_SERVER_URL`.
     #[arg(long)]
     call_server_url: Option<String>,
+    /// Stream channel 1 destination URL (`srt://`, `rtmp://`, `rtmps://`). Defaults to `OPENMIX_STREAM_URL`.
+    #[arg(long)]
+    stream_url: Option<String>,
+}
+
+fn outputs_config(cli_stream_url: Option<String>) -> Result<OutputSinkConfig, AppError> {
+    let mut outputs = OutputSinkConfig::default();
+    let Some(raw) = cli_stream_url
+        .or_else(|| std::env::var("OPENMIX_STREAM_URL").ok())
+        .map(|url| url.trim().to_owned())
+        .filter(|url| !url.is_empty())
+    else {
+        return Ok(outputs);
+    };
+    let lower = raw.to_ascii_lowercase();
+    let protocol = if lower.starts_with("rtmps://") {
+        StreamEgressProtocol::Rtmps
+    } else if lower.starts_with("rtmp://") {
+        StreamEgressProtocol::Rtmp
+    } else if lower.starts_with("srt://") {
+        if lower.contains("mode=listener") {
+            StreamEgressProtocol::SrtListener
+        } else if lower.contains("mode=rendezvous") {
+            StreamEgressProtocol::SrtRendezvous
+        } else {
+            StreamEgressProtocol::SrtCaller
+        }
+    } else {
+        return Err("--stream-url must start with srt://, rtmp://, or rtmps://".into());
+    };
+    outputs.streams[0].enabled = true;
+    outputs.streams[0].protocol = protocol;
+    outputs.streams[0].url = raw;
+    Ok(outputs)
 }
 
 fn call_server_config(cli_url: Option<String>) -> Option<CallServerConfig> {
@@ -90,6 +124,7 @@ fn main() -> Result<(), AppError> {
         preset: cli.preset,
         audio_null: cli.audio_null,
         no_default_inputs: cli.no_default_inputs,
+        outputs: outputs_config(cli.stream_url)?,
         call_server: call_server_config(cli.call_server_url),
         ..AppConfig::default()
     };
@@ -144,4 +179,20 @@ async fn wait_for_shutdown() -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     tokio::signal::ctrl_c().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_url_configures_channel_one_protocol() {
+        let srt = outputs_config(Some("srt://127.0.0.1:19001?mode=caller".into())).unwrap();
+        assert!(srt.streams[0].enabled);
+        assert_eq!(srt.streams[0].protocol, StreamEgressProtocol::SrtCaller);
+        let rtmps = outputs_config(Some("rtmps://live.example/app".into())).unwrap();
+        assert!(rtmps.streams[0].enabled);
+        assert_eq!(rtmps.streams[0].protocol, StreamEgressProtocol::Rtmps);
+        assert!(outputs_config(Some("http://invalid".into())).is_err());
+    }
 }
