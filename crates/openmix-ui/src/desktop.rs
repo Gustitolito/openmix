@@ -39,8 +39,15 @@ impl eframe::App for DesktopApp {
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let monitors_changed = self.refresh_monitors(ctx, frame);
+        let snapshot = self.studio.backend.snapshot();
+        let outputs = &snapshot.outputs.fullscreen;
+        for (slot, active) in [outputs.active, outputs.output_2_active].into_iter().enumerate() {
+            let id = crate::fullscreen::fullscreen_viewport_id(if slot == 0 { 1 } else { 2 });
+            if !active && !ctx.input(|input| input.raw.viewports.contains_key(&id)) {
+                self.studio.backend.fullscreen_closed(slot, snapshot.revision);
+            }
+        }
         if ctx.input(|input| input.viewport().visible() != Some(true)) {
-            let snapshot = self.studio.backend.snapshot();
             let fullscreen = &snapshot.outputs.fullscreen;
             let active = fullscreen.active || fullscreen.output_2_active;
             let was_active =

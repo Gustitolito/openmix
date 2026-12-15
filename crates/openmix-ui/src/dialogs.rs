@@ -214,39 +214,6 @@ fn input_name(snapshot: &StudioSnapshot, value: Option<InputId>) -> String {
     )
 }
 
-fn input_choice(
-    ui: &mut Ui,
-    label: &str,
-    snapshot: &StudioSnapshot,
-    input: &mut Option<InputId>,
-    exclude: Option<InputId>,
-) -> bool {
-    let previous = *input;
-    egui::ComboBox::new(("source input", ui.next_auto_id()), label)
-        .selected_text(input_name(snapshot, *input))
-        .show_ui(ui, |ui| {
-            ui.selectable_value(input, None, tr(Message::DesktopNone));
-            for available in &snapshot.inputs {
-                if Some(available.id) != exclude {
-                    ui.selectable_value(
-                        input,
-                        Some(available.id),
-                        input_name(snapshot, Some(available.id)),
-                    );
-                }
-            }
-        });
-    *input != previous
-}
-
-fn text(ui: &mut Ui, label: &str, value: &mut String) -> bool {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        ui.text_edit_singleline(value).changed()
-    })
-    .inner
-}
-
 fn slider(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>) -> bool {
     ui.add(egui::Slider::new(value, range).text(label))
         .changed()

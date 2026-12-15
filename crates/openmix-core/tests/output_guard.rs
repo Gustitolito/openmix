@@ -186,3 +186,20 @@ fn nested_routes_remain_protected_until_rerouted() {
         apply(&mut studio, C::ResetStudio);
     }
 }
+
+#[test]
+fn microphone_is_protected_through_direct_and_submix_sends() {
+    use openmix_core::{AudioBusId as Bus, AudioBusRouting as Send};
+    let mut studio=engine();
+    let mic=add(&mut studio,id(1),"mic",InputSourceConfig::AudioDevice {
+        device_id:"mic".to_owned(), channels:2, sample_rate_hz:None,loopback:false,app_audio:None,
+    });
+    let mut state=studio.snapshot();
+    assert!(state.input_feeds_audio_bus(mic,Bus::Master));
+    std::sync::Arc::make_mut(&mut state.inputs[0]).audio.buses=Send::BUS_A;
+    assert!(state.input_feeds_audio_bus(mic,Bus::Master));
+    assert!(!state.input_feeds_audio_bus(mic,Bus::BusB));
+    state.audio.buses[Bus::BusA.index()].send_to_master=false;
+    assert!(!state.input_feeds_audio_bus(mic,Bus::Master));
+    assert!(state.input_feeds_audio_bus(mic,Bus::BusA));
+}

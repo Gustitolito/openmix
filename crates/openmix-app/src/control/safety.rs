@@ -19,6 +19,7 @@ pub(super) struct OutputGuard {
     queued: [u16; 10],
     draining: P,
     through: u64,
+    fullscreen_stops: [u64; 2],
     first_stop: u64,
     last_routes: [Option<Arc<StudioSnapshot>>; 10],
     pub(super) closing: bool,
@@ -101,6 +102,9 @@ impl OutputGuard {
             }
             self.draining |= stopped;
             self.through = state.revision;
+            for (slot, flag) in [P::FULLSCREEN_1, P::FULLSCREEN_2].into_iter().enumerate() {
+                if stopped.contains(flag) { self.fullscreen_stops[slot] = state.revision; }
+            }
             for (flag, routes) in P::all().iter().zip(&mut self.last_routes) {
                 if stopped.contains(flag) {
                     *routes = Some(previous.clone());
@@ -114,7 +118,8 @@ impl OutputGuard {
         self.stamp.preset = preset;
     }
 
-    fn acknowledge(&mut self, applied: u64, failed: u64) -> bool {
+    fn acknowledge(&mut self, applied: u64, failed: u64, closed: [u64;2]) -> bool {
+        if self.fullscreen_stops.into_iter().zip(closed).any(|(stop,ack)| stop > ack) {return false;}
         if self.draining.is_empty() || applied < self.through {
             return false;
         }
@@ -331,7 +336,8 @@ impl Actor {
 
     pub(super) async fn poll_session(&mut self) {
         let (applied, failed) = self.video.output_revisions();
-        let error = self.gateway.guard.lock().acknowledge(applied, failed);
+        let closed = self.gateway.fullscreen_closed.each_ref().map(|ack| ack.load(std::sync::atomic::Ordering::Acquire));
+        let error = self.gateway.guard.lock().acknowledge(applied, failed, closed);
         if error {
             self.session.drain = None;
             self.ui.notice(UiNotice::GuardFailed(Failure::Shutdown));
@@ -451,6 +457,21 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_stop_waits_for_the_matching_native_window() {
+        let mut state = StudioSnapshot::new(openmix_core::ProductionSettings::default());
+        state.outputs.fullscreen.output_2_active = true;
+        let mut guard = OutputGuard::new(&state);
+        let previous = Arc::new(state.clone());
+        state.outputs.fullscreen.output_2_active = false;
+        state.revision=7;
+        guard.publish(&state,0,previous);
+        assert!(!guard.acknowledge(8,0,[8,6]));
+        assert_eq!(guard.draining,P::FULLSCREEN_2);
+        assert!(!guard.acknowledge(8,0,[8,7]));
+        assert!(guard.draining.is_empty());
+    }
+
+    #[test]
     fn queued_activities_and_concurrent_stops_hold_until_the_last_ack() {
         let mut snapshot = StudioSnapshot::new(openmix_core::ProductionSettings::default());
         let mut guard = OutputGuard::new(&snapshot);
@@ -469,9 +490,9 @@ mod tests {
         snapshot.outputs.iso_recorder.active = false;
         snapshot.revision = 13;
         guard.publish(&snapshot, 3, old);
-        assert!(!guard.acknowledge(12, 12));
+        assert!(!guard.acknowledge(12, 12,[0;2]));
         assert_eq!(guard.draining, P::RECORDING | P::ISO);
-        assert!(guard.acknowledge(13, 12), "first finalizer failed");
+        assert!(guard.acknowledge(13, 12,[0;2]), "first finalizer failed");
         assert!(guard.draining.is_empty());
     }
 }

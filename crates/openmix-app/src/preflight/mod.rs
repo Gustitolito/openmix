@@ -10,7 +10,7 @@ use std::{
 
 use openmix_core::{
     InputId, OutputRoutingSource, StudioSnapshot,
-    preflight::{Assessment, Freshness, MediaTarget, ProtectedRoute, RelinkEdit, RelinkError},
+    preflight::{Assessment, Freshness, ProtectedRoute, RelinkEdit, RelinkError},
 };
 use openmix_ui::{MediaIssue, PreflightView, RelinkMatch, RelinkSelection, RelinkUpdate};
 use openmix_video::{ExternalOutputBackendKind, OutputSinkConfig};
@@ -458,7 +458,7 @@ mod tests {
     use super::*;
     use openmix_core::{
         ProductionSettings, StudioSnapshot,
-        preflight::{Check, CheckCode, CheckTarget, MediaField},
+        preflight::{Check, CheckCode, CheckTarget, MediaField, MediaTarget},
     };
 
     fn issue(path: PathBuf) -> MediaIssue {

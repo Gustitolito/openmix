@@ -242,8 +242,12 @@ impl UiBackend for AppUiBackend {
 
     fn open_preset(&self, path: &Path) -> Result<(), UiNotice> {
         let mut guard = self.session_guard();
-        guard.outputs.clear();
+        guard.outputs = openmix_core::ProtectedOutputs::empty();
         self.submit_session(openmix_ui::SessionAction::Open(path.to_owned()), guard)
+    }
+
+    fn fullscreen_closed(&self, index: usize, revision: u64) {
+        self.gateway.fullscreen_closed[index].fetch_max(revision, std::sync::atomic::Ordering::Release);
     }
 
     fn update_output_busy(&self) -> bool {
@@ -281,7 +285,7 @@ impl UiBackend for AppUiBackend {
         if self.snapshot().preset_dirty {
             return Err(UiNotice::GuardFailed(openmix_ui::GuardFailure::Changed));
         }
-        guard.outputs.clear();
+        guard.outputs = openmix_core::ProtectedOutputs::empty();
         self.submit_session(openmix_ui::SessionAction::Restore, guard)
     }
 

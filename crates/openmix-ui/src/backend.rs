@@ -189,6 +189,8 @@ pub trait UiBackend: Send + Sync + std::fmt::Debug {
     fn request_file_dialog(&self, req: FileDialogRequest);
     fn poll_file_dialog_results(&self) -> Vec<FileDialogResult>;
     /// Installs a wakeup callback for asynchronous snapshots and events.
+    /// Native host confirms that the inactive viewport has left the window list.
+    fn fullscreen_closed(&self, _index: usize, _revision: u64) {}
     fn connect_repaint(&self, _ctx: &egui::Context) {}
     /// Latest application-owned output configuration.
     fn output_config(&self) -> Option<openmix_video::OutputSinkConfig> {
