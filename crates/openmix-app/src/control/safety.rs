@@ -103,7 +103,9 @@ impl OutputGuard {
             self.draining |= stopped;
             self.through = state.revision;
             for (slot, flag) in [P::FULLSCREEN_1, P::FULLSCREEN_2].into_iter().enumerate() {
-                if stopped.contains(flag) { self.fullscreen_stops[slot] = state.revision; }
+                if stopped.contains(flag) {
+                    self.fullscreen_stops[slot] = state.revision;
+                }
             }
             for (flag, routes) in P::all().iter().zip(&mut self.last_routes) {
                 if stopped.contains(flag) {
@@ -118,8 +120,15 @@ impl OutputGuard {
         self.stamp.preset = preset;
     }
 
-    fn acknowledge(&mut self, applied: u64, failed: u64, closed: [u64;2]) -> bool {
-        if self.fullscreen_stops.into_iter().zip(closed).any(|(stop,ack)| stop > ack) {return false;}
+    fn acknowledge(&mut self, applied: u64, failed: u64, closed: [u64; 2]) -> bool {
+        if self
+            .fullscreen_stops
+            .into_iter()
+            .zip(closed)
+            .any(|(stop, ack)| stop > ack)
+        {
+            return false;
+        }
         if self.draining.is_empty() || applied < self.through {
             return false;
         }
@@ -213,6 +222,21 @@ impl Actor {
         }
     }
 
+    pub(super) fn protected_input_route(
+        &self,
+        id: InputId,
+    ) -> Option<openmix_core::preflight::ProtectedRoute> {
+        let outputs = self.gateway.session_guard().outputs;
+        let config = self.gateway.outputs.load();
+        let attached = self.video.output_routes();
+        let previous = self.gateway.guard.lock().last_routes.clone();
+        let check = |state: &StudioSnapshot| {
+            crate::preflight::protected_route(state, &config, id, outputs, &attached)
+        };
+        check(self.engine.state())
+            .or_else(|| previous.iter().flatten().find_map(|state| check(state)))
+    }
+
     pub(super) fn session_busy(&self) -> bool {
         self.session.file.is_some()
             || self.session.drain.is_some()
@@ -293,8 +317,16 @@ impl Actor {
 
     pub(super) async fn poll_session(&mut self) {
         let (applied, failed) = self.video.output_revisions();
-        let closed = self.gateway.fullscreen_closed.each_ref().map(|ack| ack.load(std::sync::atomic::Ordering::Acquire));
-        let error = self.gateway.guard.lock().acknowledge(applied, failed, closed);
+        let closed = self
+            .gateway
+            .fullscreen_closed
+            .each_ref()
+            .map(|ack| ack.load(std::sync::atomic::Ordering::Acquire));
+        let error = self
+            .gateway
+            .guard
+            .lock()
+            .acknowledge(applied, failed, closed);
         if error {
             self.session.drain = None;
             self.ui.notice(UiNotice::GuardFailed(Failure::Shutdown));
@@ -420,11 +452,11 @@ mod tests {
         let mut guard = OutputGuard::new(&state);
         let previous = Arc::new(state.clone());
         state.outputs.fullscreen.output_2_active = false;
-        state.revision=7;
-        guard.publish(&state,0,previous);
-        assert!(!guard.acknowledge(8,0,[8,6]));
-        assert_eq!(guard.draining,P::FULLSCREEN_2);
-        assert!(!guard.acknowledge(8,0,[8,7]));
+        state.revision = 7;
+        guard.publish(&state, 0, previous);
+        assert!(!guard.acknowledge(8, 0, [8, 6]));
+        assert_eq!(guard.draining, P::FULLSCREEN_2);
+        assert!(!guard.acknowledge(8, 0, [8, 7]));
         assert!(guard.draining.is_empty());
     }
 
@@ -447,9 +479,9 @@ mod tests {
         snapshot.outputs.iso_recorder.active = false;
         snapshot.revision = 13;
         guard.publish(&snapshot, 3, old);
-        assert!(!guard.acknowledge(12, 12,[0;2]));
+        assert!(!guard.acknowledge(12, 12, [0; 2]));
         assert_eq!(guard.draining, P::RECORDING | P::ISO);
-        assert!(guard.acknowledge(13, 12,[0;2]), "first finalizer failed");
+        assert!(guard.acknowledge(13, 12, [0; 2]), "first finalizer failed");
         assert!(guard.draining.is_empty());
     }
 }

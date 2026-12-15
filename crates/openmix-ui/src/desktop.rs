@@ -41,10 +41,15 @@ impl eframe::App for DesktopApp {
         let monitors_changed = self.refresh_monitors(ctx, frame);
         let snapshot = self.studio.backend.snapshot();
         let outputs = &snapshot.outputs.fullscreen;
-        for (slot, active) in [outputs.active, outputs.output_2_active].into_iter().enumerate() {
+        for (slot, active) in [outputs.active, outputs.output_2_active]
+            .into_iter()
+            .enumerate()
+        {
             let id = crate::fullscreen::fullscreen_viewport_id(if slot == 0 { 1 } else { 2 });
             if !active && !ctx.input(|input| input.raw.viewports.contains_key(&id)) {
-                self.studio.backend.fullscreen_closed(slot, snapshot.revision);
+                self.studio
+                    .backend
+                    .fullscreen_closed(slot, snapshot.revision);
             }
         }
         if ctx.input(|input| input.viewport().visible() != Some(true)) {
@@ -209,7 +214,9 @@ pub fn spawn_file_dialog_in(
                 | FileDialogKind::SelectRecordDirectory
                 | FileDialogKind::SelectIsoDirectory
                 | FileDialogKind::SelectReplayDirectory
-                | FileDialogKind::RelinkMedia { directory: true, .. } => dialog.pick_folder(),
+                | FileDialogKind::RelinkMedia {
+                    directory: true, ..
+                } => dialog.pick_folder(),
                 FileDialogKind::ExportReplayClip { .. } => dialog
                     .add_filter(tr(Message::DesktopReplayFilter), &["mp4", "mkv", "mov"])
                     .set_file_name("Replay.mp4")
@@ -229,7 +236,9 @@ pub fn spawn_file_dialog_in(
                 FileDialogKind::SelectMediaFile
                 | FileDialogKind::SelectImageOrFolder
                 | FileDialogKind::SelectAudioFile
-                | FileDialogKind::RelinkMedia { directory: false, .. } => dialog.pick_file(),
+                | FileDialogKind::RelinkMedia {
+                    directory: false, ..
+                } => dialog.pick_file(),
             };
             let _ = sender.send(FileDialogResult {
                 request_id: request.request_id,

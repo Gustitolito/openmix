@@ -87,12 +87,22 @@ impl StudioSnapshot {
     /// Includes direct sends and live submixes routed into Master.
     #[must_use]
     pub fn input_feeds_audio_bus(&self, id: InputId, bus: crate::AudioBusId) -> bool {
-        let Some(record) = self.input_by_id(id) else { return false; };
+        let Some(record) = self.input_by_id(id) else {
+            return false;
+        };
         let audio = &record.audio;
         let destination = self.audio.bus(bus);
-        audio.effective_on_air && destination.enabled && !destination.muted &&
-            (audio.buses.routes_to(bus) || (bus == crate::AudioBusId::Master &&
-                self.audio.buses.iter().any(|sub| sub.enabled && !sub.muted && sub.send_to_master && audio.buses.routes_to(sub.id))))
+        audio.effective_on_air
+            && destination.enabled
+            && !destination.muted
+            && (audio.buses.routes_to(bus)
+                || (bus == crate::AudioBusId::Master
+                    && self.audio.buses.iter().any(|sub| {
+                        sub.enabled
+                            && !sub.muted
+                            && sub.send_to_master
+                            && audio.buses.routes_to(sub.id)
+                    })))
     }
 
     /// Program, transitions and active overlays count even for an offline studio.

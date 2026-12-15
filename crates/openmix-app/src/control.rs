@@ -103,7 +103,9 @@ impl Gateway {
                 commands,
                 recovery_epoch: AtomicU64::new(0),
                 deliberate_exit: AtomicBool::new(false),
-                fullscreen_closed: std::array::from_fn(|_| AtomicU64::new(if interactive { 0 } else { u64::MAX })),
+                fullscreen_closed: std::array::from_fn(|_| {
+                    AtomicU64::new(if interactive { 0 } else { u64::MAX })
+                }),
                 interactive,
                 events,
                 preset_name: Mutex::new(name),

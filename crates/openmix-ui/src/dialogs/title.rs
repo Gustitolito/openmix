@@ -619,7 +619,11 @@ impl TitleDraft {
                 Message::PanelTitleIntroAnimation,
                 &mut motion.intro_kind,
             );
-            animation_picker(ui, Message::PanelTitleOutroAnimation, &mut motion.outro_kind);
+            animation_picker(
+                ui,
+                Message::PanelTitleOutroAnimation,
+                &mut motion.outro_kind,
+            );
         });
         picker(
             ui,

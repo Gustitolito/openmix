@@ -1166,10 +1166,13 @@ fn notice_text(notice: &UiNotice) -> String {
                 F::Shutdown => Message::GuardShutdownFailed,
                 F::SaveChanged => Message::GuardSaveChanged,
                 F::Remove => Message::GuardRemove,
-            }).into()
+            })
+            .into()
         }
         UiNotice::SessionFailed(reason) => reason.clone(),
-        UiNotice::SessionClosed | UiNotice::SessionOpened(_) | UiNotice::SessionReset => String::new(),
+        UiNotice::SessionClosed | UiNotice::SessionOpened(_) | UiNotice::SessionReset => {
+            String::new()
+        }
         UiNotice::PresetSaved { .. } => tr(Message::DesktopPresetSaved).into(),
         UiNotice::DispatchFailed(UiDispatchError::QueueFull) => {
             tr(Message::DesktopQueueFull).into()
@@ -1185,7 +1188,12 @@ fn notice_text(notice: &UiNotice) -> String {
         UiNotice::ReplayExportFailed { reason, .. } => {
             format(Message::DesktopExportFailed, &[("reason", reason)])
         }
-        UiNotice::RecoveryResolved { restored } => tr(if *restored { Message::RecoveryRestored } else { Message::RecoveryDiscarded }).into(),
+        UiNotice::RecoveryResolved { restored } => tr(if *restored {
+            Message::RecoveryRestored
+        } else {
+            Message::RecoveryDiscarded
+        })
+        .into(),
         UiNotice::RecoveryFailed => tr(Message::RecoveryFailed).into(),
         UiNotice::RecoveryWarning => tr(Message::RecoveryWarning).into(),
         UiNotice::RecoveryAvailable { timestamp, .. } => {

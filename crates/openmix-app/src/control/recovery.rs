@@ -128,8 +128,14 @@ impl Actor {
                 .ui
                 .notice(UiNotice::GuardFailed(openmix_ui::GuardFailure::Changed)),
             Request::RestoreRecovery(_) | Request::DiscardRecovery => self.recovery_failed(),
-            Request::Relink { deadline, .. } => self.gateway.preflight.finish_relink(deadline, Err(openmix_core::preflight::RelinkError::Stale)),
-            Request::RefreshPreflight | Request::Core(_, None) | Request::Audio(_) | Request::Video(_) => {}
+            Request::Relink { deadline, .. } => self
+                .gateway
+                .preflight
+                .finish_relink(deadline, Err(openmix_core::preflight::RelinkError::Stale)),
+            Request::RefreshPreflight
+            | Request::Core(_, None)
+            | Request::Audio(_)
+            | Request::Video(_) => {}
         }
     }
 }

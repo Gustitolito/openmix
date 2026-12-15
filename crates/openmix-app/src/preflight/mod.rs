@@ -454,8 +454,8 @@ pub(crate) fn protected_route(
     flags: openmix_core::ProtectedOutputs,
     attached: &[openmix_video::SinkRoute],
 ) -> Option<ProtectedRoute> {
-    use openmix_core::{AudioBusId, ProtectedOutputs as F};
     use ProtectedRoute as P;
+    use openmix_core::{AudioBusId, ProtectedOutputs as F};
     let depends = |route| snapshot.input_feeds_route(id, route);
     let audio = |bus| snapshot.input_feeds_audio_bus(id, bus);
     // Live sinks retain the routes from when they opened even if the operator
@@ -467,37 +467,65 @@ pub(crate) fn protected_route(
     }
     if flags.contains(F::RECORDING)
         && std::iter::once(&outputs.recording)
-            .chain(outputs.dual_recording.iter().filter(|_| snapshot.outputs.recording.dual_record))
-            .any(|profile| depends(profile.video_source) || audio(profile.primary_audio_bus) ||
-                profile.additional_audio_buses.iter().copied().any(audio))
+            .chain(
+                outputs
+                    .dual_recording
+                    .iter()
+                    .filter(|_| snapshot.outputs.recording.dual_record),
+            )
+            .any(|profile| {
+                depends(profile.video_source)
+                    || audio(profile.primary_audio_bus)
+                    || profile.additional_audio_buses.iter().copied().any(audio)
+            })
     {
         return Some(P::Recording);
     }
-    if F::STREAMS.into_iter().zip(&outputs.streams)
-        .any(|(flag, profile)| flags.contains(flag) && (depends(profile.video_source) || audio(profile.audio_bus)))
+    if F::STREAMS
+        .into_iter()
+        .zip(&outputs.streams)
+        .any(|(flag, profile)| {
+            flags.contains(flag) && (depends(profile.video_source) || audio(profile.audio_bus))
+        })
     {
         return Some(P::Streaming);
     }
     if flags.contains(F::ISO)
         && ((outputs.iso_recorder.include_master_audio_track && audio(AudioBusId::Master))
-        || snapshot.outputs.iso_recorder.selected_inputs.iter()
-            .any(|&input| depends(OutputRoutingSource::Input(input))))
+            || snapshot
+                .outputs
+                .iso_recorder
+                .selected_inputs
+                .iter()
+                .any(|&input| depends(OutputRoutingSource::Input(input))))
     {
         return Some(P::Iso);
     }
     if flags.contains(F::REPLAY)
-        && snapshot.replay.config.camera_inputs.iter().flatten()
+        && snapshot
+            .replay
+            .config
+            .camera_inputs
+            .iter()
+            .flatten()
             .any(|&input| depends(OutputRoutingSource::Input(input)))
     {
         return Some(P::Replay);
     }
     if flags.intersects(F::EXTERNAL | F::VIRTUAL_CAMERA)
-        && (depends(snapshot.outputs.external.source) || depends(outputs.external.video_source)
+        && (depends(snapshot.outputs.external.source)
+            || depends(outputs.external.video_source)
             || audio(outputs.external.audio_bus))
     {
-        return Some(if flags.contains(F::VIRTUAL_CAMERA) || outputs.external.backend == ExternalOutputBackendKind::VirtualCamera {
-            P::VirtualCamera
-        } else { P::External });
+        return Some(
+            if flags.contains(F::VIRTUAL_CAMERA)
+                || outputs.external.backend == ExternalOutputBackendKind::VirtualCamera
+            {
+                P::VirtualCamera
+            } else {
+                P::External
+            },
+        );
     }
     let fullscreen = &snapshot.outputs.fullscreen;
     if (flags.contains(F::FULLSCREEN_1) && depends(fullscreen.source_1))
@@ -505,7 +533,9 @@ pub(crate) fn protected_route(
     {
         return Some(P::Fullscreen);
     }
-    snapshot.input_feeds_output(id).then_some(P::ProgramTransitionOrOverlay)
+    snapshot
+        .input_feeds_output(id)
+        .then_some(P::ProgramTransitionOrOverlay)
 }
 
 #[cfg(test)]

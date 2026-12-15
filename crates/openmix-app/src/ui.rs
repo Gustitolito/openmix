@@ -247,7 +247,8 @@ impl UiBackend for AppUiBackend {
     }
 
     fn fullscreen_closed(&self, index: usize, revision: u64) {
-        self.gateway.fullscreen_closed[index].fetch_max(revision, std::sync::atomic::Ordering::Release);
+        self.gateway.fullscreen_closed[index]
+            .fetch_max(revision, std::sync::atomic::Ordering::Release);
     }
 
     fn update_output_busy(&self) -> bool {
