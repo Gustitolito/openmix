@@ -605,7 +605,7 @@ pub(crate) fn route_choice(
     source: &mut OutputRoutingSource,
 ) -> bool {
     let original = *source;
-    egui::ComboBox::new("output route", label)
+    egui::ComboBox::new(("output route", ui.next_auto_id()), label)
         .selected_text(route_name(snapshot, *source))
         .show_ui(ui, |ui| {
             for route in [

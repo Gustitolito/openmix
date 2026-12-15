@@ -25,6 +25,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
         run: cargo fmt --all -- --check
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Verify release inventory and checksum rules
         run: python packaging/test_release.py
       - name: Install Linux audio, desktop, Vulkan (Lavapipe), and FFmpeg packages
