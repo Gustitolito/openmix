@@ -1244,7 +1244,7 @@ fn optional_number(
     }
 }
 
-pub(super) fn combo(label: Message) -> ComboBox {
+pub(super) fn combo(label: Message) -> ComboBox<'static> {
     ComboBox::new(label, tr(label))
 }
 

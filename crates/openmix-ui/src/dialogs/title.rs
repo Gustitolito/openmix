@@ -59,7 +59,7 @@ pub(super) fn template_name(path: &str) -> &'static str {
 
 fn picker<T: Copy + PartialEq>(
     ui: &mut Ui,
-    id: impl std::hash::Hash,
+    id: impl std::hash::Hash + std::fmt::Debug,
     label: &str,
     value: &mut T,
     options: &[(T, &str)],
@@ -77,11 +77,11 @@ fn picker<T: Copy + PartialEq>(
         });
 }
 
-pub(super) fn animation_picker(ui: &mut Ui, label: &str, value: &mut Animation) {
+fn animation_picker(ui: &mut Ui, label: Message, value: &mut Animation) {
     picker(
         ui,
-        "title animation",
         label,
+        tr(label),
         value,
         &[
             (Animation::None, tr(Message::PanelNone)),
@@ -616,16 +616,10 @@ impl TitleDraft {
         ui.horizontal_wrapped(|ui| {
             animation_picker(
                 ui,
-                tr(Message::PanelTitleIntroAnimation),
+                Message::PanelTitleIntroAnimation,
                 &mut motion.intro_kind,
             );
-            ui.push_id("outro", |ui| {
-                animation_picker(
-                    ui,
-                    tr(Message::PanelTitleOutroAnimation),
-                    &mut motion.outro_kind,
-                );
-            });
+            animation_picker(ui, Message::PanelTitleOutroAnimation, &mut motion.outro_kind);
         });
         picker(
             ui,

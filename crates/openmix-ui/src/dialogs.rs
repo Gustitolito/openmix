@@ -207,7 +207,7 @@ fn input_choice(
     exclude: Option<InputId>,
 ) -> bool {
     let previous = *input;
-    egui::ComboBox::new("source input", label)
+    egui::ComboBox::new(("source input", ui.next_auto_id()), label)
         .selected_text(input_name(snapshot, *input))
         .show_ui(ui, |ui| {
             ui.selectable_value(input, None, tr(Message::DesktopNone));

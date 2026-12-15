@@ -1078,7 +1078,7 @@ impl StudioApp {
             .unwrap_or_else(|| event.name.clone());
         let response = ui.add(
             egui::TextEdit::singleline(&mut name)
-                .id_salt("replay event name")
+                .id_salt(("replay event name", event.id))
                 .desired_width(130.0)
                 .hint_text(tr(Message::PanelReplayEventName)),
         );

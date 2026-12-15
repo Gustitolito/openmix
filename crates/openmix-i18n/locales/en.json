@@ -198,6 +198,7 @@
   "desktopSendPreview": "Send to Preview",
   "desktopSequence": "Image sequence",
   "desktopSettings": "Settings",
+  "desktopShortcutHint": "{action} ({shortcut})",
   "desktopShortcuts": "Shortcuts",
   "desktopShortcutsTriggers": "Shortcuts & Triggers",
   "desktopSlot": "#{slot}",
