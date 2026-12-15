@@ -1,6 +1,4 @@
-use std::{
-    collections::BTreeSet, io::Read, process::Stdio, sync::atomic::AtomicBool, time::Duration,
-};
+use std::{collections::BTreeSet, time::Duration};
 
 use openmix_core::FrameRate;
 use parking_lot::Mutex;
@@ -242,7 +240,7 @@ struct DirectShowCamera {
     alternate: Option<String>,
 }
 
-fn directshow_devices(backend: &FfmpegCliBackend) -> Vec<DirectShowCamera> {
+fn directshow_devices(backend: &FfmpegCliBackend) -> Option<Vec<DirectShowCamera>> {
     let mut cmd = backend.ffmpeg();
     cmd.args([
         "-hide_banner",
@@ -252,23 +250,9 @@ fn directshow_devices(backend: &FfmpegCliBackend) -> Vec<DirectShowCamera> {
         "dshow",
         "-i",
         "dummy",
-    ])
-    .stdout(Stdio::null())
-    .stderr(Stdio::piped());
-    let Ok(mut child) = cmd.spawn() else {
-        return Vec::new();
-    };
-    let stderr = child
-        .stderr
-        .take()
-        .expect("piped DirectShow discovery output");
-    let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stderr.take(512 * 1024).read_to_end(&mut bytes);
-        bytes
-    });
-    let _ = crate::ffmpeg::wait_child(&mut child, Duration::from_secs(2), &AtomicBool::new(false));
-    parse_directshow_listing(&String::from_utf8_lossy(&reader.join().unwrap_or_default()))
+    ]);
+    let bytes = crate::ffmpeg::device_listing(&mut cmd, Duration::from_secs(2))?;
+    Some(parse_directshow_listing(&String::from_utf8_lossy(&bytes)))
 }
 
 fn parse_directshow_listing(listing: &str) -> Vec<DirectShowCamera> {
@@ -338,7 +322,11 @@ fn camera_inventory(
     let native = media_foundation_devices(include_formats);
     let native_known = native.is_ok();
     let mut devices = native.unwrap_or_default();
-    let directshow = directshow_devices(backend);
+    let listing = directshow_devices(backend);
+    if !include_formats && (listing.is_none() || !native_known) {
+        return None;
+    }
+    let directshow = listing.unwrap_or_default();
     // Device links distinguish identical cameras. Unique friendly names cover software devices
     // whose DirectShow monikers use a different scheme from their MF symbolic link.
     let fallback = directshow
@@ -427,7 +415,7 @@ fn query_camera_modes(backend: &FfmpegCliBackend, device_id: &str) -> CameraMode
     let Some(native) = native else {
         return default_camera_modes(device_id);
     };
-    let directshow = directshow_devices(backend);
+    let directshow = directshow_devices(backend).unwrap_or_default();
     let bridged = directshow
         .iter()
         .find(|device| is_same_device(native, device))

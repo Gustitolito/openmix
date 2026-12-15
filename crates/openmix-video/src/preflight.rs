@@ -1,8 +1,6 @@
 //! Non-opening asset and encoder inventory probes for preflight.
 
 use std::{collections::BTreeSet, path::Path, sync::atomic::AtomicBool, time::Duration};
-#[cfg(target_os = "macos")]
-use std::{io::Read as _, process::Stdio};
 
 use openmix_core::preflight::ToolOrigin;
 
@@ -210,9 +208,8 @@ pub fn video_inventory(_backend: &FfmpegCliBackend) -> Option<Vec<String>> {
 // FFmpeg reports the device list on stderr and then exits with an input error.
 #[cfg(target_os = "macos")]
 pub(crate) fn avfoundation_listing(backend: &FfmpegCliBackend) -> Option<Vec<u8>> {
-    let mut child = backend
-        .ffmpeg()
-        .args([
+    ffmpeg::device_listing(
+        backend.ffmpeg().args([
             "-hide_banner",
             "-f",
             "avfoundation",
@@ -220,18 +217,9 @@ pub(crate) fn avfoundation_listing(backend: &FfmpegCliBackend) -> Option<Vec<u8>
             "true",
             "-i",
             "",
-        ])
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
-    let stderr = child.stderr.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stderr.take(512 * 1024).read_to_end(&mut bytes).ok()?;
-        Some(bytes)
-    });
-    let _ = ffmpeg::wait_child(&mut child, Duration::from_secs(2), &AtomicBool::new(false));
-    reader.join().ok().flatten()
+        ]),
+        Duration::from_secs(2),
+    )
 }
 
 #[cfg(test)]

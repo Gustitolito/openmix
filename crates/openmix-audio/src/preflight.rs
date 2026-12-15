@@ -9,13 +9,10 @@ pub fn capture_status(id: &str, loopback: bool, application: Option<&AppAudioTar
         if applications.is_empty() {
             return CheckCode::DeviceUnknown;
         }
-        return if applications.iter().any(|entry| {
-            application.pid.is_some_and(|pid| pid == entry.pid)
-                || (!application.process_name.is_empty()
-                    && application
-                        .process_name
-                        .eq_ignore_ascii_case(&entry.process_name))
-        }) {
+        return if applications
+            .iter()
+            .any(|entry| crate::app_audio::score(application, entry).is_some())
+        {
             CheckCode::DevicePresent
         } else {
             CheckCode::DeviceMissing
@@ -68,4 +65,26 @@ fn endpoint_status(id: &str, loopback: bool) -> CheckCode {
 )))]
 fn endpoint_status(_id: &str, _loopback: bool) -> CheckCode {
     CheckCode::DeviceUnknown
+}
+
+#[test]
+fn reused_pid_does_not_identify_a_different_application() {
+    let mut target = AppAudioTarget {
+        process_name: "player.exe".into(),
+        pid: Some(42),
+        ..Default::default()
+    };
+    let entry = crate::AudioApplicationInfo {
+        pid: 42,
+        process_name: "other.exe".into(),
+        window_title: None,
+        has_active_audio_session: true,
+        backend: String::new(),
+    };
+    assert!(crate::app_audio::score(&target, &entry).is_none());
+    target.process_name = "OTHER.EXE".into();
+    target.pid = Some(7);
+    assert!(crate::app_audio::score(&target, &entry).is_some());
+    target.process_name.clear();
+    assert!(crate::app_audio::score(&target, &entry).is_none());
 }

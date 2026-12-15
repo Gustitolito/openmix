@@ -344,8 +344,41 @@ pub(crate) fn capture_result(
     result.map(|()| output)
 }
 
-pub(crate) fn wait_child(child: &mut Child, timeout: Duration, cancel: &AtomicBool) -> bool {
-    wait_child_result(child, timeout, cancel).is_ok()
+// Device-list commands print to stderr and normally exit with an input error.
+// A killed or truncated command cannot establish that a device is absent.
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) fn device_listing(cmd: &mut Command, timeout: Duration) -> Option<Vec<u8>> {
+    const LIMIT: u64 = 512 * 1024;
+    let mut child = cmd
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let stderr = child.stderr.take()?;
+    let reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stderr.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 <= LIMIT).then_some(bytes)
+    });
+    let result = wait_child_result(&mut child, timeout, &AtomicBool::new(false));
+    let bytes = reader.join().ok()??;
+    match result {
+        Ok(()) | Err(CaptureFailure::Exit) => Some(bytes),
+        Err(CaptureFailure::Unknown) => None,
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn camera_listing_ignores_partial_stderr_on_timeout() {
+    let run = |script: &str| {
+        device_listing(
+            Command::new("sh").args(["-c", script]),
+            Duration::from_millis(200),
+        )
+    };
+    assert_eq!(run("echo camera >&2; exit 1"), Some(b"camera\n".to_vec()));
+    assert_eq!(run("echo camera >&2; exec sleep 3"), None);
 }
 
 fn wait_child_result(

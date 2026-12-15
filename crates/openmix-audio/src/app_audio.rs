@@ -38,13 +38,15 @@ pub fn enumerate_audio_applications() -> Vec<AudioApplicationInfo> {
 fn application_audio_enumeration_is_empty_on_macos() {
     assert_eq!(enumerate_audio_applications(), []);
 }
-#[cfg(any(target_os = "linux", all(windows, feature = "wasapi-backend")))]
 pub(crate) fn score(
     spec: &AppAudioCaptureSpec,
     app: &AudioApplicationInfo,
 ) -> Option<(bool, bool, bool)> {
-    (app.process_name.eq_ignore_ascii_case(&spec.process_name)
-        || (spec.process_name.is_empty() && spec.pid == Some(app.pid)))
+    (if spec.process_name.is_empty() {
+        spec.pid == Some(app.pid)
+    } else {
+        app.process_name.eq_ignore_ascii_case(&spec.process_name)
+    })
     .then_some((
         Some(app.pid) == spec.pid,
         spec.window_title.is_some() && app.window_title == spec.window_title,
