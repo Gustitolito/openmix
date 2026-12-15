@@ -22,6 +22,9 @@ pub struct StudioSnapshot {
     #[serde(default)]
     pub replay: crate::ReplayState,
     pub revision: u64,
+    /// Local generation for runtime resources which must not follow a preset swap.
+    #[serde(skip)]
+    pub session_revision: u64,
     pub clock_us: u64,
     pub preset_dirty: bool,
     pub production: ProductionSettings,
@@ -51,6 +54,7 @@ impl StudioSnapshot {
     pub fn new(production: ProductionSettings) -> Self {
         Self {
             revision: 0,
+            session_revision: 0,
             clock_us: 0,
             preset_dirty: false,
             production,

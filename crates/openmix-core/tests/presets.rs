@@ -632,6 +632,7 @@ fn rich_engine() -> StudioEngine {
 fn assert_same_studio(actual: &StudioSnapshot, expected: &StudioSnapshot) {
     let mut expected = expected.clone();
     expected.revision = actual.revision;
+    expected.session_revision = actual.session_revision;
     expected.clock_us = actual.clock_us;
     expected.preset_dirty = actual.preset_dirty;
     assert_eq!(actual, &expected);
@@ -1452,6 +1453,7 @@ fn reset_studio_restores_clean_defaults() {
 
     let mut expected = StudioSnapshot::new(ProductionSettings::default());
     expected.revision = revision + 1;
+    expected.session_revision = revision + 1;
     // ResetStudio preserves `clock_us` so timestamps stay monotonic; only
     // LoadPreset rewinds it (§5.2).
     expected.clock_us = clock_us;

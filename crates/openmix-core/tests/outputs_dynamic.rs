@@ -214,6 +214,38 @@ fn streaming_channels_transition_independently() {
 }
 
 #[test]
+fn a_retired_transport_cannot_restart_or_stop_a_new_stream() {
+    let mut studio = engine();
+    let toggle = |active| CoreCommand::SetStreaming {
+        channel: Some(1),
+        active,
+    };
+    apply(&mut studio, toggle(true));
+    let initial = studio.state().outputs.streaming.channels[0].start_revision;
+    let delayed = |status| CoreCommand::ReportStreamStatusAt {
+        channel: 1,
+        start_revision: initial,
+        status,
+    };
+    apply(&mut studio, delayed(StreamStatus::Live));
+    assert_eq!(streams(&studio)[0].0, StreamStatus::Live);
+    apply(&mut studio, toggle(false));
+    assert_noop(&mut studio, report(1, StreamStatus::Live));
+    assert_noop(
+        &mut studio,
+        delayed(StreamStatus::Reconnecting { attempt: 2 }),
+    );
+    apply(&mut studio, toggle(true));
+    assert_noop(&mut studio, delayed(StreamStatus::Stopped));
+    assert_noop(&mut studio, delayed(StreamStatus::Live));
+    assert_eq!(streams(&studio)[0].0, StreamStatus::Connecting);
+    apply(&mut studio, toggle(false));
+    apply(&mut studio, CoreCommand::ResetStudio);
+    apply(&mut studio, toggle(true));
+    assert_noop(&mut studio, delayed(StreamStatus::Error("old".into())));
+}
+
+#[test]
 fn stream_channel_numbers_are_validated() {
     let mut engine = engine();
     for channel in [0, 4] {

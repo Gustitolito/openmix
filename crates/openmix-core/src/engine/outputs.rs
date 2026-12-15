@@ -78,7 +78,20 @@ impl StudioEngine {
             }
             CoreCommand::ReportStreamStatus { channel, status } => {
                 validate_channel(channel, &STREAM_CHANNEL_RANGE)?;
-                self.set_stream_status(channel, status, tx);
+                if self.stream_status(channel).is_active() {
+                    self.set_stream_status(channel, status, tx);
+                }
+            }
+            CoreCommand::ReportStreamStatusAt {
+                channel,
+                start_revision,
+                status,
+            } => {
+                validate_channel(channel, &STREAM_CHANNEL_RANGE)?;
+                let stream = &self.state.outputs.streaming.channels[usize::from(channel - 1)];
+                if stream.status.is_active() && stream.start_revision == start_revision {
+                    self.set_stream_status(channel, status, tx);
+                }
             }
             CoreCommand::SetExternalOutput { active } => {
                 let external = &mut self.state.outputs.external;
@@ -255,6 +268,9 @@ impl StudioEngine {
             return;
         }
         let starting = !stream.status.is_active() && status.is_active();
+        if starting {
+            stream.start_revision = self.state.revision.saturating_add(1);
+        }
         if status == StreamStatus::Stopped || starting {
             stream.elapsed_ms = 0;
             self.timers.stream_us[index] = 0;

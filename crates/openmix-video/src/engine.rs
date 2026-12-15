@@ -1053,6 +1053,14 @@ impl Coordinator {
                 .as_ref()
                 .is_none_or(|previous| !Arc::ptr_eq(previous, &snapshot))
             {
+                let replaced = self
+                    .active_snapshot
+                    .as_ref()
+                    .is_some_and(|active| active.session_revision != snapshot.session_revision);
+                if replaced {
+                    self.replay.new_session();
+                    self.context.replay = self.replay.hub.clone();
+                }
                 if self.context.production != snapshot.production
                     && crate::clock::validate_rate(snapshot.production.frame_rate).is_ok()
                 {
@@ -1085,25 +1093,24 @@ impl Coordinator {
             }
             self.sync_and_publish_routes(&snapshot, &shared.routes);
             self.flush_commands();
-            let mut replay_synced = false;
             let wait = if self.mode == ClockMode::RealTime {
                 let mut wait = clock.time_until_next();
                 if wait.is_zero() {
                     self.tick(clock.step_realtime(), &snapshot);
-                    replay_synced = true;
                     wait = clock.time_until_next();
                 }
                 wait.min(Duration::from_millis(8))
             } else {
                 Duration::from_millis(8)
             };
+            let capture = self.replay.capture_synced();
+            self.stop_failed |= capture == Some(false);
             if std::mem::take(&mut self.stop_failed) {
                 shared
                     .failed_stop
                     .store(snapshot.revision, Ordering::Release);
             }
-            // Replay capture consumes the snapshot on tick, after sink synchronization.
-            if replay_synced || self.mode == ClockMode::ManualStep {
+            if capture.is_some() {
                 shared
                     .applied_outputs
                     .store(snapshot.revision, Ordering::Release);
@@ -1362,6 +1369,10 @@ impl Coordinator {
         let program = snapshot.tally_program_set();
         let preview = snapshot.tally_preview_set();
         let mut previous = std::mem::take(&mut self.sources);
+        let new_session = self
+            .active_snapshot
+            .as_ref()
+            .is_some_and(|active| active.session_revision != snapshot.session_revision);
         for record in &snapshot.inputs {
             if matches!(
                 record.source,
@@ -1373,7 +1384,9 @@ impl Coordinator {
             }
             let entry = previous.remove(&record.id);
             let entry = if let Some(mut entry) = entry {
-                if record.source == entry.desired.source
+                let reset_replay =
+                    new_session && matches!(record.source, InputSourceConfig::Replay(_));
+                if (!reset_replay && record.source == entry.desired.source)
                     || matches!(
                         (&record.source, &entry.desired.source),
                         (InputSourceConfig::Call(_), InputSourceConfig::Call(_))
@@ -1389,6 +1402,9 @@ impl Coordinator {
                 } else {
                     entry.worker.stop();
                     self.retired_sources.push(entry.worker);
+                    if reset_replay && let Some(sink) = &self.compositor {
+                        sink.clear_input(record.id);
+                    }
                     self.new_source(record, snapshot)
                 }
             } else {
@@ -1583,6 +1599,7 @@ impl Coordinator {
     }
 
     fn sync_outputs(&mut self, snapshot: &StudioSnapshot) {
+        self.replay.sync_state(&snapshot.replay, &self.audio_relay);
         self.sync_streams(snapshot);
         self.sync_recording(snapshot);
         self.sync_iso(snapshot);
@@ -1609,22 +1626,30 @@ impl Coordinator {
             let Ok(index) = channel_index(channel) else {
                 continue;
             };
-            let active = self.streams.is_active(channel);
-            if state.status.is_active() && !active {
+            // The snapshot handoff can coalesce a stop then restart. Never
+            // reuse a transport or accept its delayed feedback across starts.
+            if let Some(running) = self.streams.start_revision(channel)
+                && (!state.status.is_active() || running != state.start_revision)
+            {
+                self.stop_failed |= self.streams.stop(channel).is_err();
+            }
+            if state.status.is_active() && !self.streams.is_active(channel) {
                 let mut profile = self.config.streams[index].clone();
                 profile.channel = channel;
-                if !profile.enabled || self.streams.start(profile).is_err() {
-                    self.report(CoreCommand::ReportStreamStatus {
+                if !profile.enabled
+                    || self
+                        .streams
+                        .start_at(profile, state.start_revision)
+                        .is_err()
+                {
+                    self.report(CoreCommand::ReportStreamStatusAt {
                         channel,
+                        start_revision: state.start_revision,
                         status: StreamStatus::Error(
                             "stream profile configuration is unavailable (<REDACTED>)".into(),
                         ),
                     });
                 }
-            } else if active
-                && matches!(state.status, StreamStatus::Stopped | StreamStatus::Error(_))
-            {
-                self.stop_failed |= self.streams.stop(channel).is_err();
             }
         }
         self.stream_audio

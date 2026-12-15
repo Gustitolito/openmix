@@ -54,6 +54,9 @@ pub struct StreamChannelState {
     pub channel: u8,
     /// Ephemeral.
     pub status: StreamStatus,
+    /// Local identity of the latest explicit start, stable across reconnects.
+    #[serde(skip)]
+    pub start_revision: u64,
     /// Ephemeral; advances on `tick(dt)` when `status == Live`.
     pub elapsed_ms: u64,
     /// Persisted.
@@ -69,6 +72,7 @@ impl StreamChannelState {
         Self {
             channel,
             status: StreamStatus::Stopped,
+            start_revision: 0,
             elapsed_ms: 0,
             profile_name: String::new(),
             destination_label: String::new(),

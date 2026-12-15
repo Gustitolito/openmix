@@ -360,6 +360,7 @@ fn read_ts_pts(b: &[u8]) -> i64 {
 
 #[derive(Debug)]
 struct StreamWorker {
+    start_revision: u64,
     key: EncoderGroupKey,
     queue: Arc<PacketQueue>,
     stats: Arc<Mutex<StreamStats>>,
@@ -370,6 +371,7 @@ struct StreamWorker {
 impl StreamWorker {
     fn start(
         profile: StreamOutputProfile,
+        start_revision: u64,
         key: EncoderGroupKey,
         queue: Arc<PacketQueue>,
         backend: FfmpegCliBackend,
@@ -382,6 +384,7 @@ impl StreamWorker {
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let job = StreamJob {
+            start_revision,
             profile,
             queue: queue.clone(),
             backend,
@@ -391,6 +394,7 @@ impl StreamWorker {
         };
         let thread = thread::spawn(move || job.run());
         Self {
+            start_revision,
             key,
             queue,
             stats,
@@ -411,6 +415,7 @@ impl Drop for StreamWorker {
 
 #[derive(Debug)]
 struct StreamJob {
+    start_revision: u64,
     profile: StreamOutputProfile,
     queue: Arc<PacketQueue>,
     backend: FfmpegCliBackend,
@@ -423,10 +428,17 @@ impl StreamJob {
     fn status(&self, status: StreamStatus) {
         self.stats.lock().status = status.clone();
         if let Some(core) = &self.core {
-            let _ = core.try_send_core(CoreCommand::ReportStreamStatus {
-                channel: self.profile.channel,
-                status,
-            });
+            let channel = self.profile.channel;
+            let command = if self.start_revision == 0 {
+                CoreCommand::ReportStreamStatus { channel, status }
+            } else {
+                CoreCommand::ReportStreamStatusAt {
+                    channel,
+                    start_revision: self.start_revision,
+                    status,
+                }
+            };
+            let _ = core.try_send_core(command);
         }
     }
 
@@ -659,6 +671,20 @@ impl StreamSinkManager {
     }
 
     pub fn start(&mut self, profile: StreamOutputProfile) -> Result<(), VideoError> {
+        self.start_at(profile, 0)
+    }
+
+    pub(crate) fn start_revision(&self, channel: u8) -> Option<u64> {
+        self.channels[channel_index(channel).ok()?]
+            .as_ref()
+            .map(|worker| worker.start_revision)
+    }
+
+    pub(crate) fn start_at(
+        &mut self,
+        profile: StreamOutputProfile,
+        start_revision: u64,
+    ) -> Result<(), VideoError> {
         let index = channel_index(profile.channel)?;
         profile.destination()?;
         if self.channels[index].is_some() {
@@ -671,6 +697,7 @@ impl StreamSinkManager {
             .attach(key.clone(), u64::from(profile.channel), queue.clone());
         self.channels[index] = Some(StreamWorker::start(
             profile,
+            start_revision,
             key.clone(),
             queue,
             self.backend.clone(),
@@ -840,6 +867,7 @@ impl Drop for StreamSinkManager {
 #[cfg(test)]
 pub(crate) fn simulate_reconnect(profile: StreamOutputProfile, core: Arc<dyn CoreCommandSender>) {
     let job = StreamJob {
+        start_revision: 0,
         profile,
         queue: Arc::new(PacketQueue::new(120, true)),
         backend: FfmpegCliBackend::new(crate::FfmpegPaths::default()),
