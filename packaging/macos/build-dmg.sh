@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 3 ]]; then
-  echo "Usage: $0 <version> <bin_dir> <out_dir>" >&2
+if [[ $# -lt 3 || $# -gt 4 ]]; then
+  echo "Usage: $0 <version> <bin_dir> <out_dir> [ffmpeg_dir]" >&2
   exit 1
 fi
 
 raw_version="$1"
 bin_dir="$2"
 out_dir="$3"
+ffmpeg_dir="${4:-${bin_dir}/ffmpeg}"
 
 clean_version="${raw_version#v}"
 if [[ ! "$clean_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
@@ -33,6 +34,13 @@ for bin_name in openmix openmix-call-server; do
   fi
 done
 
+for ff_name in ffmpeg ffprobe LICENSE.txt; do
+  if [[ ! -f "${ffmpeg_dir}/${ff_name}" ]]; then
+    echo "Error: required bundled LGPL FFmpeg file not found: ${ffmpeg_dir}/${ff_name}" >&2
+    exit 1
+  fi
+done
+
 mkdir -p "${out_dir}"
 work_dir="$(mktemp -d)"
 trap 'rm -rf "${work_dir}"' EXIT
@@ -41,13 +49,17 @@ dmg_stage="${work_dir}/dmg-root"
 app_dir="${dmg_stage}/OpenMix.app"
 contents_dir="${app_dir}/Contents"
 macos_dir="${contents_dir}/MacOS"
+ffmpeg_bundle_dir="${macos_dir}/ffmpeg"
 resources_dir="${contents_dir}/Resources"
 docs_dir="${resources_dir}/docs"
 
-mkdir -p "${macos_dir}" "${resources_dir}" "${docs_dir}/deploy/openmix-call"
+mkdir -p "${macos_dir}" "${ffmpeg_bundle_dir}" "${resources_dir}" "${docs_dir}/deploy/openmix-call"
 
 install -m 0755 "${bin_dir}/openmix" "${macos_dir}/openmix"
 install -m 0755 "${bin_dir}/openmix-call-server" "${macos_dir}/openmix-call-server"
+install -m 0755 "${ffmpeg_dir}/ffmpeg" "${ffmpeg_bundle_dir}/ffmpeg"
+install -m 0755 "${ffmpeg_dir}/ffprobe" "${ffmpeg_bundle_dir}/ffprobe"
+install -m 0644 "${ffmpeg_dir}/LICENSE.txt" "${ffmpeg_bundle_dir}/LICENSE.txt"
 
 sed "s/@VERSION@/${clean_version}/g" "${script_dir}/Info.plist.template" > "${contents_dir}/Info.plist"
 chmod 0644 "${contents_dir}/Info.plist"
@@ -93,7 +105,10 @@ install -m 0644 \
   "${repo_root}/deploy/openmix-call/README.md" \
   "${docs_dir}/deploy/openmix-call/README.md"
 
-# Ad-hoc sign so Apple Silicon executes the bundle cleanly without an Apple Developer ID
+# Ad-hoc sign bundled executables and bundle so Apple Silicon executes cleanly
+codesign --force --sign - "${ffmpeg_bundle_dir}/ffmpeg"
+codesign --force --sign - "${ffmpeg_bundle_dir}/ffprobe"
+codesign --force --sign - "${macos_dir}/openmix-call-server"
 codesign --force --deep --sign - "${app_dir}"
 codesign --verify --deep --strict "${app_dir}"
 

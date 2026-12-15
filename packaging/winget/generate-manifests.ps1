@@ -120,9 +120,6 @@ InstallModes:
   - silentWithProgress
 UpgradeBehavior: install
 ReleaseDate: $ReleaseDate
-Dependencies:
-  PackageDependencies:
-    - PackageIdentifier: Gyan.FFmpeg
 Installers:
   - Architecture: x64
     InstallerUrl: $cleanUrl

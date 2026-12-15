@@ -13,6 +13,9 @@
     - openmix_vcam.dll is installed alongside openmix.exe so OpenMix Studio's
       built-in per-user HKCU DirectShow virtual camera registration works out
       of the box without manual regsvr32 steps.
+    - LGPL builds of ffmpeg.exe and ffprobe.exe (plus LICENSE.txt) are bundled
+      under INSTALLFOLDER\ffmpeg\ and auto-detected by OpenMix without requiring
+      manual FFmpeg installation.
     - ProductVersion must be numeric Major.Minor.Patch (e.g. 1.0.0).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
@@ -43,10 +46,11 @@
     <Feature
       Id="MainApplication"
       Title="OpenMix Studio"
-      Description="OpenMix Studio, OpenMix Call Server, Windows Virtual Camera driver, and documentation."
+      Description="OpenMix Studio, OpenMix Call Server, Windows Virtual Camera driver, bundled LGPL FFmpeg/FFprobe, and documentation."
       Level="1"
       ConfigurableDirectory="INSTALLFOLDER">
       <ComponentGroupRef Id="StudioBinaries" />
+      <ComponentGroupRef Id="BundledFfmpeg" />
       <ComponentGroupRef Id="StudioDocumentation" />
       <ComponentGroupRef Id="CallServerDeployDocs" />
       <ComponentGroupRef Id="ShortcutComponents" />
@@ -56,6 +60,7 @@
   <Fragment>
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="OpenMix">
+        <Directory Id="FfmpegDir" Name="ffmpeg" />
         <Directory Id="DeployDir" Name="deploy">
           <Directory Id="DeployOpenMixCallDir" Name="openmix-call" />
         </Directory>
@@ -79,6 +84,18 @@
       </Component>
       <Component Id="OpenMixVcamDllComponent" Guid="C3F6EA42-8D35-4F4A-9B73-904C1D6E3F03">
         <File Id="OpenMixVcamDll" Source="$(var.StageDir)\openmix_vcam.dll" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="BundledFfmpeg" Directory="FfmpegDir">
+      <Component Id="FfmpegExeComponent" Guid="4B7E62CA-05BD-47C2-935B-18C495E6B711">
+        <File Id="FfmpegExe" Source="$(var.StageDir)\ffmpeg\ffmpeg.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="FfprobeExeComponent" Guid="5C8F73DB-16CE-48D3-A46C-29D5A6F7C812">
+        <File Id="FfprobeExe" Source="$(var.StageDir)\ffmpeg\ffprobe.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="FfmpegLicenseComponent" Guid="6D9084EC-27DF-49E4-B57D-3AE6B708D913">
+        <File Id="FfmpegLicenseTxt" Source="$(var.StageDir)\ffmpeg\LICENSE.txt" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 

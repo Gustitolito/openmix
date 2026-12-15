@@ -121,10 +121,41 @@ jobs:
 
           $stage = "openmix-$env:RELEASE_TAG-$env:TARGET"
           $archive = "$stage.zip"
-          New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
+          New-Item -ItemType Directory -Force -Path $stage, "$stage/ffmpeg", "$stage/deploy/openmix-call", dist | Out-Null
+
+          # Fetch and verify LGPL FFmpeg + FFprobe (never GPL/nonfree)
+          $ffmpegUrl = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-lgpl-8.1.zip'
+          $ffmpegZip = Join-Path $env:RUNNER_TEMP 'ffmpeg-win64-lgpl.zip'
+          $ffmpegExtract = Join-Path $env:RUNNER_TEMP 'ffmpeg-win64-extract'
+          Invoke-WebRequest -Uri $ffmpegUrl -OutFile $ffmpegZip
+          if (Test-Path $ffmpegExtract) { Remove-Item -Recurse -Force $ffmpegExtract }
+          Expand-Archive -Path $ffmpegZip -DestinationPath $ffmpegExtract -Force
+
+          $ffmpegExe = Get-ChildItem -Path $ffmpegExtract -Recurse -File -Filter 'ffmpeg.exe' | Select-Object -First 1
+          $ffprobeExe = Get-ChildItem -Path $ffmpegExtract -Recurse -File -Filter 'ffprobe.exe' | Select-Object -First 1
+          $upstreamLicense = Get-ChildItem -Path $ffmpegExtract -Recurse -File -Filter 'LICENSE.txt' | Select-Object -First 1
+          if (-not $ffmpegExe -or -not $ffprobeExe -or -not $upstreamLicense) {
+            throw 'Failed to locate ffmpeg.exe, ffprobe.exe, or LICENSE.txt in Windows LGPL FFmpeg archive'
+          }
+
+          Copy-Item $ffmpegExe.FullName "$stage/ffmpeg/ffmpeg.exe"
+          Copy-Item $ffprobeExe.FullName "$stage/ffmpeg/ffprobe.exe"
+
+          $noticeText = Get-Content -Path 'packaging/ffmpeg/LGPL-NOTICE.txt' -Raw
+          $upstreamText = Get-Content -Path $upstreamLicense.FullName -Raw
+          $combinedLicense = ($noticeText.TrimEnd() + "`n`n--- Upstream FFmpeg LICENSE.txt ---`n`n" + $upstreamText.TrimEnd() + "`n") -replace "`r`n", "`n"
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$stage/ffmpeg").Path 'LICENSE.txt'), $combinedLicense, [System.Text.UTF8Encoding]::new($false))
+
+          $ffmpegVersionOut = (& "$stage/ffmpeg/ffmpeg.exe" -version | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw "Bundled ffmpeg.exe -version failed with exit code $LASTEXITCODE" }
+          if ($ffmpegVersionOut -match '--enable-gpl' -or $ffmpegVersionOut -match '--enable-nonfree') {
+            throw "Bundled Windows FFmpeg build must be strictly LGPL (found GPL/nonfree flag)"
+          }
+          & "$stage/ffmpeg/ffprobe.exe" -version | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Bundled ffprobe.exe -version failed with exit code $LASTEXITCODE" }
+
           Copy-Item "target/release/$env:BIN_NAME" "$stage/"
           Copy-Item target/release/openmix-call-server.exe, target/release/openmix_vcam.dll, README.md, INSTALAR.md, LICENSE, CHANGELOG.md "$stage/"
-          New-Item -ItemType Directory -Force -Path "$stage/deploy/openmix-call" | Out-Null
           Copy-Item deploy/openmix-call/README.md "$stage/deploy/openmix-call/"
 
           Compress-Archive -Path $stage -DestinationPath "dist/$archive" -Force
@@ -143,17 +174,49 @@ jobs:
           clean_version="${RELEASE_TAG#v}"
           stage="openmix-${RELEASE_TAG}-${TARGET}"
           archive="${stage}.tar.gz"
-          mkdir -p "$stage" dist
+          mkdir -p "${stage}/ffmpeg" "${stage}/deploy/openmix-call" dist
+
+          # Fetch and verify LGPL FFmpeg + FFprobe (never GPL/nonfree)
+          ffmpeg_url="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-lgpl-8.1.tar.xz"
+          ffmpeg_archive="${RUNNER_TEMP}/ffmpeg-linux64-lgpl.tar.xz"
+          ffmpeg_extract="${RUNNER_TEMP}/ffmpeg-linux64-extract"
+          curl -fsSL -o "${ffmpeg_archive}" "${ffmpeg_url}"
+          rm -rf "${ffmpeg_extract}"
+          mkdir -p "${ffmpeg_extract}"
+          tar -xJf "${ffmpeg_archive}" -C "${ffmpeg_extract}"
+
+          ffmpeg_bin="$(find "${ffmpeg_extract}" -type f -name ffmpeg | head -n 1)"
+          ffprobe_bin="$(find "${ffmpeg_extract}" -type f -name ffprobe | head -n 1)"
+          upstream_license="$(find "${ffmpeg_extract}" -type f -name LICENSE.txt | head -n 1)"
+          if [[ -z "${ffmpeg_bin}" || -z "${ffprobe_bin}" || -z "${upstream_license}" ]]; then
+            echo "Error: failed to locate ffmpeg, ffprobe, or LICENSE.txt in Linux LGPL FFmpeg archive" >&2
+            exit 1
+          fi
+
+          install -m 0755 "${ffmpeg_bin}" "${stage}/ffmpeg/ffmpeg"
+          install -m 0755 "${ffprobe_bin}" "${stage}/ffmpeg/ffprobe"
+          {
+            cat packaging/ffmpeg/LGPL-NOTICE.txt
+            printf '\n--- Upstream FFmpeg LICENSE.txt ---\n\n'
+            cat "${upstream_license}"
+          } > "${stage}/ffmpeg/LICENSE.txt"
+
+          ffmpeg_ver_out="$("${stage}/ffmpeg/ffmpeg" -version)"
+          if grep -qE -- '--enable-gpl|--enable-nonfree' <<< "${ffmpeg_ver_out}"; then
+            echo "Error: bundled Linux FFmpeg build must be strictly LGPL" >&2
+            exit 1
+          fi
+          "${stage}/ffmpeg/ffprobe" -version >/dev/null
+
           cp "target/release/${BIN_NAME}" "${stage}/"
           chmod +x "${stage}/${BIN_NAME}"
           cp target/release/openmix-call-server README.md INSTALAR.md LICENSE CHANGELOG.md "${stage}/"
           chmod +x "${stage}/openmix-call-server"
-          mkdir -p "${stage}/deploy/openmix-call"
           cp deploy/openmix-call/README.md "${stage}/deploy/openmix-call/"
           tar -czf "dist/${archive}" "$stage"
           (cd dist && sha256sum "$archive" > "${archive}.sha256")
 
-          bash packaging/linux/build-deb.sh "${RELEASE_TAG}" target/release dist
+          bash packaging/linux/build-deb.sh "${RELEASE_TAG}" target/release dist "${stage}/ffmpeg"
           deb_version="${clean_version/-/\~}"
           deb_file="openmix_${deb_version}_amd64.deb"
           (cd dist && sha256sum "$deb_file" > "${deb_file}.sha256")
@@ -165,7 +228,7 @@ jobs:
           chmod +x "${appimagetool_path}"
 
           ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 APPIMAGETOOL="${appimagetool_path}" \
-            bash packaging/linux/build-appimage.sh "${RELEASE_TAG}" target/release dist
+            bash packaging/linux/build-appimage.sh "${RELEASE_TAG}" target/release dist "${stage}/ffmpeg"
           appimage_file="openmix-v${clean_version}-x86_64.AppImage"
           (cd dist && sha256sum "$appimage_file" > "${appimage_file}.sha256")
 
@@ -177,17 +240,65 @@ jobs:
           clean_version="${RELEASE_TAG#v}"
           stage="openmix-${RELEASE_TAG}-${TARGET}"
           archive="${stage}.tar.gz"
-          mkdir -p "$stage" dist
+          mkdir -p "${stage}/ffmpeg" "${stage}/deploy/openmix-call" dist
+
+          # Fetch, checksum-verify, and validate LGPL FFmpeg + FFprobe (never GPL/nonfree)
+          ffmpeg_tag="v8.1.2-27"
+          ffmpeg_base="https://github.com/serversideup/ffmpeg-lgpl-builds/releases/download/${ffmpeg_tag}"
+          ffmpeg_name="ffmpeg-8.1.2-aarch64-apple-darwin.tar.gz"
+          ffmpeg_archive="${RUNNER_TEMP}/${ffmpeg_name}"
+          ffmpeg_sha_file="${RUNNER_TEMP}/${ffmpeg_name}.sha256"
+          ffmpeg_extract="${RUNNER_TEMP}/ffmpeg-macos-extract"
+
+          curl -fsSL -o "${ffmpeg_archive}" "${ffmpeg_base}/${ffmpeg_name}"
+          curl -fsSL -o "${ffmpeg_sha_file}" "${ffmpeg_base}/${ffmpeg_name}.sha256"
+
+          expected_sha="$(awk '{print $1}' "${ffmpeg_sha_file}" | tr '[:upper:]' '[:lower:]')"
+          actual_sha="$(shasum -a 256 "${ffmpeg_archive}" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
+          if [[ -z "${expected_sha}" || "${expected_sha}" != "${actual_sha}" ]]; then
+            echo "Error: SHA-256 mismatch for macOS LGPL FFmpeg (expected ${expected_sha}, got ${actual_sha})" >&2
+            exit 1
+          fi
+
+          rm -rf "${ffmpeg_extract}"
+          mkdir -p "${ffmpeg_extract}"
+          tar -xzf "${ffmpeg_archive}" -C "${ffmpeg_extract}"
+
+          ffmpeg_bin="$(find "${ffmpeg_extract}" -type f -name ffmpeg | head -n 1)"
+          ffprobe_bin="$(find "${ffmpeg_extract}" -type f -name ffprobe | head -n 1)"
+          if [[ -z "${ffmpeg_bin}" || -z "${ffprobe_bin}" ]]; then
+            echo "Error: failed to locate ffmpeg or ffprobe in macOS LGPL FFmpeg archive" >&2
+            exit 1
+          fi
+
+          install -m 0755 "${ffmpeg_bin}" "${stage}/ffmpeg/ffmpeg"
+          install -m 0755 "${ffprobe_bin}" "${stage}/ffmpeg/ffprobe"
+
+          upstream_license="$(find "${ffmpeg_extract}" -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' \) | head -n 1 || true)"
+          {
+            cat packaging/ffmpeg/LGPL-NOTICE.txt
+            if [[ -n "${upstream_license}" ]]; then
+              printf '\n--- Upstream FFmpeg License ---\n\n'
+              cat "${upstream_license}"
+            fi
+          } > "${stage}/ffmpeg/LICENSE.txt"
+
+          ffmpeg_ver_out="$("${stage}/ffmpeg/ffmpeg" -version)"
+          if grep -qE -- '--enable-gpl|--enable-nonfree' <<< "${ffmpeg_ver_out}"; then
+            echo "Error: bundled macOS FFmpeg build must be strictly LGPL" >&2
+            exit 1
+          fi
+          "${stage}/ffmpeg/ffprobe" -version >/dev/null
+
           cp "target/release/${BIN_NAME}" "${stage}/"
           chmod +x "${stage}/${BIN_NAME}"
           cp target/release/openmix-call-server README.md INSTALAR.md LICENSE CHANGELOG.md "${stage}/"
           chmod +x "${stage}/openmix-call-server"
-          mkdir -p "${stage}/deploy/openmix-call"
           cp deploy/openmix-call/README.md "${stage}/deploy/openmix-call/"
           tar -czf "dist/${archive}" "$stage"
           (cd dist && shasum -a 256 "$archive" > "${archive}.sha256")
 
-          bash packaging/macos/build-dmg.sh "${RELEASE_TAG}" target/release dist
+          bash packaging/macos/build-dmg.sh "${RELEASE_TAG}" target/release dist "${stage}/ffmpeg"
           dmg_file="openmix-v${clean_version}-aarch64-apple-darwin.dmg"
           (cd dist && shasum -a 256 "$dmg_file" > "${dmg_file}.sha256")
 

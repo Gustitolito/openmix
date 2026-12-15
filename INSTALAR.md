@@ -2,6 +2,8 @@
 
 O **Studio** (`openmix`) é o aplicativo de produção de vídeo ao vivo. O **Call Server** (`openmix-call-server`) é opcional e serve a página que o convidado abre no navegador. Para usar o Studio com um servidor já hospedado, peça ao administrador o endereço HTTPS e a chave do estúdio. O convidado precisa apenas do link da chamada.
 
+> **FFmpeg e FFprobe já vêm incluídos:** todos os instaladores nativos e pacotes portáteis oficiais (Windows, Linux e macOS) trazem compilações **LGPL v2.1** de `ffmpeg` e `ffprobe` dentro da pasta `ffmpeg/` ao lado do executável (junto com `ffmpeg/LICENSE.txt`). **Você não precisa instalar o FFmpeg manualmente.** Se desejar usar outra compilação do FFmpeg, substitua os binários na pasta `ffmpeg/` ou defina as variáveis de ambiente `OPENMIX_FFMPEG_PATH` e `OPENMIX_FFPROBE_PATH`.
+
 Todos os instaladores e pacotes portáteis oficiais ficam disponíveis na [página de releases](https://github.com/Gustitolito/openmix/releases/latest).
 
 ## Windows 64 bits (x86-64)
@@ -9,27 +11,22 @@ Todos os instaladores e pacotes portáteis oficiais ficam disponíveis na [pági
 ### Instalador nativo `.msi` (recomendado)
 
 1. Baixe `openmix-v<VERSÃO>-x86_64.msi` na [página de releases](https://github.com/Gustitolito/openmix/releases/latest).
-2. Execute o instalador `.msi`. Ele instala o `openmix.exe`, o `openmix-call-server.exe`, o driver `openmix_vcam.dll` (Câmera Virtual DirectShow) e a documentação em `C:\Program Files\OpenMix`, além de criar o atalho **OpenMix Studio** no Menu Iniciar.
+2. Execute o instalador `.msi`. Ele instala o `openmix.exe`, o `openmix-call-server.exe`, o driver `openmix_vcam.dll` (Câmera Virtual DirectShow), a pasta `ffmpeg\` (`ffmpeg.exe`, `ffprobe.exe` e `LICENSE.txt` LGPL) e a documentação em `C:\Program Files\OpenMix`, além de criar o atalho **OpenMix Studio** no Menu Iniciar.
    - Para instalação silenciosa com atalho na Área de Trabalho:
      ```powershell
      msiexec /i openmix-v<VERSÃO>-x86_64.msi /qn INSTALLDESKTOPSHORTCUT=1
      ```
-3. Instale o FFmpeg para arquivos de mídia, gravação, transmissão e chamadas com vídeo. No PowerShell, execute:
-   ```powershell
-   winget install --id Gyan.FFmpeg --exact
-   ```
-   Abra um novo PowerShell e confirme que `ffmpeg -version` e `ffprobe -version` exibem suas versões.
-4. Abra **OpenMix Studio** pelo Menu Iniciar. Com os drivers de vídeo instalados e uma GPU compatível, o Studio mostra os monitores **Preview** e **Program** e permite registrar a Câmera Virtual diretamente pela interface sem `regsvr32` manual.
+3. Abra **OpenMix Studio** pelo Menu Iniciar. Com os drivers de vídeo instalados e uma GPU compatível, o Studio já reconhece automaticamente o FFmpeg/FFprobe embutido, mostra os monitores **Preview** e **Program** e permite registrar a Câmera Virtual diretamente pela interface sem `regsvr32` manual.
 
 ### Pacote portátil `.zip`
 
 1. Baixe `openmix-v<VERSÃO>-x86_64-pc-windows-msvc.zip` da mesma release.
 2. Clique com o botão direito no ZIP, escolha **Extrair tudo** e abra a pasta extraída.
-3. Instale o FFmpeg (`winget install --id Gyan.FFmpeg --exact`) e execute **openmix.exe** diretamente da pasta.
+3. Execute **openmix.exe** diretamente da pasta (os binários `ffmpeg\ffmpeg.exe` e `ffmpeg\ffprobe.exe` já estão incluídos).
 
 ### `winget`
 
-Os manifestos oficiais do Windows Package Manager (`Gustitolito.OpenMix`, que também declara `Gyan.FFmpeg` como dependência) e o gerador de release estão em `packaging/winget/`. Assim que a versão estiver publicada no repositório comunitário `microsoft/winget-pkgs`, você poderá instalar com:
+Os manifestos oficiais do Windows Package Manager (`Gustitolito.OpenMix`) e o gerador de release estão em `packaging/winget/`. Assim que a versão estiver publicada no repositório comunitário `microsoft/winget-pkgs`, você poderá instalar com:
 
 ```powershell
 winget install --id Gustitolito.OpenMix --exact
@@ -40,17 +37,17 @@ winget install --id Gustitolito.OpenMix --exact
 ### Pacote Debian / Ubuntu (`.deb`)
 
 1. Baixe `openmix_<VERSÃO>_amd64.deb` na [página de releases](https://github.com/Gustitolito/openmix/releases/latest).
-2. Instale pelo `apt` para resolver automaticamente as dependências do sistema e recomendações de mídia:
+2. Instale pelo `apt` para resolver automaticamente as dependências de áudio, Vulkan e portal gráfico:
    ```sh
    sudo apt update
    sudo apt install ./openmix_<VERSÃO>_amd64.deb
    ```
-3. O pacote instala `openmix` e `openmix-call-server` em `/usr/bin`, o atalho no menu de aplicativos, o ícone vetorial e a documentação em `/usr/share/doc/openmix/`.
+3. O pacote instala os binários e o FFmpeg/FFprobe LGPL em `/opt/openmix/` (com `/opt/openmix/ffmpeg/`), cria links simbólicos `openmix` e `openmix-call-server` em `/usr/bin/` sem conflitar com um `ffmpeg` do sistema, e adiciona o atalho no menu de aplicativos, ícone vetorial e documentação em `/usr/share/doc/openmix/`.
 
 ### Pacote portátil `AppImage`
 
-1. Baixe `openmix-v<VERSÃO>-x86_64.AppImage`.
-2. Instale o FFmpeg e as bibliotecas gráficas/áudio da sua distribuição (no Ubuntu 24.04: `sudo apt install ffmpeg libasound2t64 libvulkan1 gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base xdg-desktop-portal`).
+1. Baixe `openmix-v<VERSÃO>-x86_64.AppImage` (já inclui `ffmpeg` e `ffprobe` LGPL internamente).
+2. Caso a sua distribuição ainda não tenha as bibliotecas básicas de Vulkan/áudio/portal instaladas (no Ubuntu 24.04: `sudo apt install libasound2t64 libvulkan1 gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base xdg-desktop-portal`), instale-as.
 3. Dê permissão de execução e inicie o Studio:
    ```sh
    chmod +x openmix-v<VERSÃO>-x86_64.AppImage
@@ -60,13 +57,11 @@ winget install --id Gustitolito.OpenMix --exact
 
 ### Pacote portátil `.tar.gz`
 
-Baixe `openmix-v<VERSÃO>-x86_64-unknown-linux-gnu.tar.gz`, extraia o arquivo e execute em uma sessão gráfica com drivers Vulkan. No Ubuntu 24.04:
+Baixe `openmix-v<VERSÃO>-x86_64-unknown-linux-gnu.tar.gz`, extraia o arquivo e execute `./openmix` em uma sessão gráfica com drivers Vulkan (a pasta `ffmpeg/` já acompanha o pacote). No Ubuntu 24.04, se necessário instale apenas as bibliotecas do ambiente gráfico/áudio:
 
 ```sh
 sudo apt update
-sudo apt install ffmpeg libasound2t64 libvulkan1 gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base xdg-desktop-portal
-ffmpeg -version
-ffprobe -version
+sudo apt install libasound2t64 libvulkan1 gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base xdg-desktop-portal
 ./openmix
 ```
 
@@ -80,24 +75,25 @@ O manifesto Flatpak (`io.github.gustitolito.OpenMix`, baseado no `org.freedeskto
 
 ### Imagem de disco `.dmg` (recomendado)
 
-1. Instale o FFmpeg via [Homebrew](https://brew.sh/) para decodificação/gravação, streaming e aceleração VideoToolbox:
-   ```sh
-   brew install ffmpeg
-   ffmpeg -version
-   ffprobe -version
-   ```
-2. Baixe `openmix-v<VERSÃO>-aarch64-apple-darwin.dmg` na [página de releases](https://github.com/Gustitolito/openmix/releases/latest).
-3. Abra o `.dmg` e arraste **OpenMix.app** para a pasta **Applications**.
-4. **Assinatura ad-hoc e Gatekeeper:** os builds comunitários são assinados com assinatura ad-hoc (`codesign --sign -`, sem notarização paga da Apple). Na primeira abertura, se o macOS bloquear o aplicativo, remova o atributo de quarentena no Terminal:
+1. Baixe `openmix-v<VERSÃO>-aarch64-apple-darwin.dmg` na [página de releases](https://github.com/Gustitolito/openmix/releases/latest).
+2. Abra o `.dmg` e arraste **OpenMix.app** para a pasta **Applications**. O bundle já inclui `ffmpeg` e `ffprobe` LGPL com suporte a **VideoToolbox** em `OpenMix.app/Contents/MacOS/ffmpeg/` — não é necessário instalar FFmpeg pelo Homebrew.
+3. **Assinatura ad-hoc e Gatekeeper:** os builds comunitários são assinados com assinatura ad-hoc (`codesign --sign -`, sem notarização paga da Apple). Na primeira abertura, se o macOS bloquear o aplicativo, remova o atributo de quarentena no Terminal:
    ```sh
    xattr -dr com.apple.quarantine /Applications/OpenMix.app
    ```
    Ou abra **Ajustes do Sistema → Privacidade e Segurança** e clique em **Abrir Mesmo Assim**.
-5. Ao usar câmeras, microfones ou captura de tela pela primeira vez, conceda permissão ao **OpenMix Studio** nas caixas de diálogo do macOS (Câmera, Microfone, Gravação de Tela e Rede Local).
+4. Ao usar câmeras, microfones ou captura de tela pela primeira vez, conceda permissão ao **OpenMix Studio** nas caixas de diálogo do macOS (Câmera, Microfone, Gravação de Tela e Rede Local).
 
 ### Pacote portátil `.tar.gz` (CLI / Headless / Call Server)
 
-Para execução via terminal ou servidor de chamadas no Apple Silicon, baixe `openmix-v<VERSÃO>-aarch64-apple-darwin.tar.gz`, extraia e execute `./openmix` ou `./openmix-call-server`.
+Para execução via terminal ou servidor de chamadas no Apple Silicon, baixe `openmix-v<VERSÃO>-aarch64-apple-darwin.tar.gz`, extraia e execute `./openmix` ou `./openmix-call-server` (a pasta `ffmpeg/` já está incluída no pacote).
+
+## Usar um FFmpeg personalizado (opcional)
+
+Por padrão, o OpenMix sempre dá preferência aos binários LGPL embutidos na pasta `ffmpeg/` ao lado do executável. Se você quiser apontar para outra instalação (por exemplo, um FFmpeg instalado via `winget`, `apt` ou `brew`), substitua os arquivos dentro de `ffmpeg/` ou defina antes de abrir o Studio:
+
+- `OPENMIX_FFMPEG_PATH=/caminho/para/ffmpeg`
+- `OPENMIX_FFPROBE_PATH=/caminho/para/ffprobe`
 
 ## Controlar o Studio pelo celular
 
@@ -142,7 +138,7 @@ curl --retry 5 --retry-connrefused --fail http://127.0.0.1:8910/healthz
 ./openmix --call-server-url http://127.0.0.1:8910
 ```
 
-No macOS com instalação via `.dmg`, os binários ficam dentro do bundle em `/Applications/OpenMix.app/Contents/MacOS/`.
+No Linux instalado via `.deb`, os binários ficam em `/opt/openmix/` (com links em `/usr/bin/`). No macOS com instalação via `.dmg`, os binários ficam dentro do bundle em `/Applications/OpenMix.app/Contents/MacOS/`.
 
 O endereço de saúde deve responder com `"status":"ok"`. Se a primeira consulta acontecer durante a inicialização, repita-a. No Studio, siga os passos de **OpenMix Call** acima. Ao terminar, feche o Studio e encerre o servidor no mesmo terminal com `Stop-Process -Id $callServer.Id` no Windows ou `kill "$call_server_pid"` no Linux/macOS.
 

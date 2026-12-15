@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 3 ]]; then
-  echo "Usage: $0 <version> <bin_dir> <out_dir>" >&2
+if [[ $# -lt 3 || $# -gt 4 ]]; then
+  echo "Usage: $0 <version> <bin_dir> <out_dir> [ffmpeg_dir]" >&2
   exit 1
 fi
 
 raw_version="$1"
 bin_dir="$2"
 out_dir="$3"
+ffmpeg_dir="${4:-${bin_dir}/ffmpeg}"
 
 clean_version="${raw_version#v}"
 if [[ ! "$clean_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
@@ -40,13 +41,20 @@ for bin_name in openmix openmix-call-server; do
   fi
 done
 
+for ff_name in ffmpeg ffprobe LICENSE.txt; do
+  if [[ ! -f "${ffmpeg_dir}/${ff_name}" ]]; then
+    echo "Error: required bundled LGPL FFmpeg file not found: ${ffmpeg_dir}/${ff_name}" >&2
+    exit 1
+  fi
+done
+
 mkdir -p "${out_dir}"
 work_dir="$(mktemp -d)"
 trap 'rm -rf "${work_dir}"' EXIT
 
 appdir="${work_dir}/OpenMix.AppDir"
 mkdir -p \
-  "${appdir}/usr/bin" \
+  "${appdir}/usr/bin/ffmpeg" \
   "${appdir}/usr/share/applications" \
   "${appdir}/usr/share/metainfo" \
   "${appdir}/usr/share/icons/hicolor/scalable/apps" \
@@ -54,6 +62,9 @@ mkdir -p \
 
 install -m 0755 "${bin_dir}/openmix" "${appdir}/usr/bin/openmix"
 install -m 0755 "${bin_dir}/openmix-call-server" "${appdir}/usr/bin/openmix-call-server"
+install -m 0755 "${ffmpeg_dir}/ffmpeg" "${appdir}/usr/bin/ffmpeg/ffmpeg"
+install -m 0755 "${ffmpeg_dir}/ffprobe" "${appdir}/usr/bin/ffmpeg/ffprobe"
+install -m 0644 "${ffmpeg_dir}/LICENSE.txt" "${appdir}/usr/bin/ffmpeg/LICENSE.txt"
 
 install -m 0644 \
   "${script_dir}/io.github.gustitolito.OpenMix.desktop" \

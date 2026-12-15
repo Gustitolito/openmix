@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 3 ]]; then
-  echo "Usage: $0 <version> <bin_dir> <out_dir>" >&2
+if [[ $# -lt 3 || $# -gt 4 ]]; then
+  echo "Usage: $0 <version> <bin_dir> <out_dir> [ffmpeg_dir]" >&2
   exit 1
 fi
 
 raw_version="$1"
 bin_dir="$2"
 out_dir="$3"
+ffmpeg_dir="${4:-${bin_dir}/ffmpeg}"
 
 clean_version="${raw_version#v}"
 if [[ ! "$clean_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
@@ -34,6 +35,13 @@ for bin_name in openmix openmix-call-server; do
   fi
 done
 
+for ff_name in ffmpeg ffprobe LICENSE.txt; do
+  if [[ ! -f "${ffmpeg_dir}/${ff_name}" ]]; then
+    echo "Error: required bundled LGPL FFmpeg file not found: ${ffmpeg_dir}/${ff_name}" >&2
+    exit 1
+  fi
+done
+
 mkdir -p "${out_dir}"
 work_dir="$(mktemp -d)"
 trap 'rm -rf "${work_dir}"' EXIT
@@ -41,14 +49,24 @@ trap 'rm -rf "${work_dir}"' EXIT
 pkg_root="${work_dir}/openmix_${deb_version}_amd64"
 mkdir -p \
   "${pkg_root}/DEBIAN" \
+  "${pkg_root}/opt/openmix/ffmpeg" \
   "${pkg_root}/usr/bin" \
   "${pkg_root}/usr/share/applications" \
   "${pkg_root}/usr/share/metainfo" \
   "${pkg_root}/usr/share/icons/hicolor/scalable/apps" \
   "${pkg_root}/usr/share/doc/openmix/deploy/openmix-call"
 
-install -m 0755 "${bin_dir}/openmix" "${pkg_root}/usr/bin/openmix"
-install -m 0755 "${bin_dir}/openmix-call-server" "${pkg_root}/usr/bin/openmix-call-server"
+# Install OpenMix binaries and bundled LGPL FFmpeg under /opt/openmix so
+# /proc/self/exe resolves to /opt/openmix/openmix (<exe_dir>/ffmpeg/ffmpeg)
+# without colliding with a system-installed /usr/bin/ffmpeg.
+install -m 0755 "${bin_dir}/openmix" "${pkg_root}/opt/openmix/openmix"
+install -m 0755 "${bin_dir}/openmix-call-server" "${pkg_root}/opt/openmix/openmix-call-server"
+install -m 0755 "${ffmpeg_dir}/ffmpeg" "${pkg_root}/opt/openmix/ffmpeg/ffmpeg"
+install -m 0755 "${ffmpeg_dir}/ffprobe" "${pkg_root}/opt/openmix/ffmpeg/ffprobe"
+install -m 0644 "${ffmpeg_dir}/LICENSE.txt" "${pkg_root}/opt/openmix/ffmpeg/LICENSE.txt"
+
+ln -s /opt/openmix/openmix "${pkg_root}/usr/bin/openmix"
+ln -s /opt/openmix/openmix-call-server "${pkg_root}/usr/bin/openmix-call-server"
 
 install -m 0644 \
   "${script_dir}/io.github.gustitolito.OpenMix.desktop" \
@@ -70,7 +88,7 @@ install -m 0644 \
   "${repo_root}/deploy/openmix-call/README.md" \
   "${pkg_root}/usr/share/doc/openmix/deploy/openmix-call/README.md"
 
-installed_size="$(du -sk "${pkg_root}/usr" | awk '{print $1}')"
+installed_size="$(du -sk "${pkg_root}/usr" "${pkg_root}/opt" | awk '{sum += $1} END {print sum}')"
 
 cat > "${pkg_root}/DEBIAN/control" <<EOF
 Package: openmix
@@ -82,12 +100,15 @@ Installed-Size: ${installed_size}
 Maintainer: OpenMix Contributors <noreply@github.com>
 Homepage: https://github.com/Gustitolito/openmix
 Depends: libc6, libasound2t64 | libasound2, libvulkan1, libxkbcommon0, libdbus-1-3
-Recommends: ffmpeg, xdg-desktop-portal, gstreamer1.0-pipewire, gstreamer1.0-tools, gstreamer1.0-plugins-base
+Recommends: xdg-desktop-portal, gstreamer1.0-pipewire, gstreamer1.0-tools, gstreamer1.0-plugins-base
 Description: Live video production switcher, audio mixer, and broadcast studio
  OpenMix is an open-source, cross-platform live video production studio
  built in Rust with GPU-accelerated compositing, multi-bus audio mixing,
  animated titles, instant replay, ISO recording, SRT/RTMP streaming, and
  WebRTC guest calls (OpenMix Call).
+ .
+ Includes bundled LGPL v2.1 builds of FFmpeg and FFprobe under
+ /opt/openmix/ffmpeg/ (replaceable or overridable via OPENMIX_FFMPEG_PATH).
 EOF
 
 chmod 0755 "${pkg_root}/DEBIAN"

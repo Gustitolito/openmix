@@ -13,9 +13,6 @@ InstallModes:
   - silent
   - silentWithProgress
 UpgradeBehavior: install
-Dependencies:
-  PackageDependencies:
-    - PackageIdentifier: Gyan.FFmpeg
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/Gustitolito/openmix/releases/download/v1.0.0/openmix-v1.0.0-x86_64.msi
