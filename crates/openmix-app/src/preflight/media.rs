@@ -1,0 +1,427 @@
+use std::{
+    fs::{self, File},
+    io::{self, Read as _},
+    path::{Component, Path, PathBuf, Prefix},
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+use openmix_core::{
+    InputRecord, InputSourceConfig, StudioSnapshot,
+    preflight::{CheckCode as C, CheckTarget, MediaField, MediaTarget, RelinkEdit},
+};
+use openmix_video::{FfmpegCliBackend, preflight::LocalProbe};
+
+const MAX_DIRECTORY_ENTRIES: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Video,
+    Audio,
+    Image,
+    Sequence,
+    Template,
+    TitleImage,
+}
+
+#[derive(Debug)]
+pub(super) struct Asset {
+    pub target: Option<MediaTarget>,
+    pub category: CheckTarget,
+    pub path: PathBuf,
+    pub kind: Kind,
+    pub item: openmix_core::InputId,
+    pub channel: Option<u32>,
+    template_root: Option<PathBuf>,
+}
+
+impl Asset {
+    fn new(
+        input: &InputRecord,
+        field: MediaField,
+        path: impl Into<PathBuf>,
+        kind: Kind,
+        category: CheckTarget,
+    ) -> Self {
+        Self {
+            target: Some(MediaTarget {
+                input: input.id,
+                field,
+            }),
+            category,
+            path: path.into(),
+            kind,
+            item: input.id,
+            channel: None,
+            template_root: None,
+        }
+    }
+}
+
+pub(super) fn assets(snapshot: &StudioSnapshot, stop: &AtomicBool) -> Vec<Asset> {
+    let mut result = Vec::new();
+    for input in &snapshot.inputs {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let (path, kind) = match &input.source {
+            InputSourceConfig::VideoFile { path } => (path, Kind::Video),
+            InputSourceConfig::Image { path } => (path, Kind::Image),
+            InputSourceConfig::ImageSequence { directory, .. } => (directory, Kind::Sequence),
+            InputSourceConfig::AudioFile { path } => (path, Kind::Audio),
+            InputSourceConfig::Title { template_path } => {
+                title_assets(input, template_path, &mut result);
+                continue;
+            }
+            InputSourceConfig::Playlist { items, .. } => {
+                for (index, entry) in items.iter().enumerate() {
+                    let mut asset = Asset::new(
+                        input,
+                        MediaField::PlaylistEntry(index),
+                        &entry.path,
+                        Kind::Video,
+                        CheckTarget::PlaylistEntry,
+                    );
+                    asset.channel = u32::try_from(index + 1).ok();
+                    result.push(asset);
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        let mut asset = Asset::new(
+            input,
+            MediaField::Source,
+            path,
+            kind,
+            CheckTarget::InputMedia,
+        );
+        if let Some(stinger) = snapshot
+            .transitions
+            .stingers
+            .iter()
+            .position(|stinger| stinger.input_id == Some(input.id))
+        {
+            asset.category = CheckTarget::Stinger;
+            asset.channel = u32::try_from(stinger + 1).ok();
+        }
+        result.push(asset);
+    }
+    result
+}
+
+fn title_assets(input: &InputRecord, template: &str, assets: &mut Vec<Asset>) {
+    let builtin = openmix_video::BUILTIN_TITLE_TEMPLATES
+        .iter()
+        .any(|item| item.id == template);
+    let path = Path::new(template);
+    let root = (!builtin).then(|| parent(path));
+    if !builtin {
+        assets.push(Asset::new(
+            input,
+            MediaField::Source,
+            template,
+            Kind::Template,
+            CheckTarget::TitleTemplate,
+        ));
+    }
+    let defaults = root
+        .and_then(|_| {
+            local_path(path)
+                .then(|| openmix_video::inspect_local_title_images(path).ok())
+                .flatten()
+        })
+        .unwrap_or_default();
+    let mut seen = std::collections::BTreeSet::new();
+    for (field, value) in defaults {
+        if let Some(name) = &field {
+            if !seen.insert(name.clone())
+                || input.dynamic_fields.hidden_fields.contains(name)
+                || input.dynamic_fields.image.contains_key(name)
+            {
+                continue;
+            }
+        }
+        append_title_image(input, field, &value, root, assets);
+    }
+    for (field, value) in &input.dynamic_fields.image {
+        if !input.dynamic_fields.hidden_fields.contains(field) {
+            append_title_image(input, Some(field.clone()), value, root, assets);
+        }
+    }
+}
+
+fn append_title_image(
+    input: &InputRecord,
+    field: Option<String>,
+    value: &str,
+    root: Option<&Path>,
+    assets: &mut Vec<Asset>,
+) {
+    if value.is_empty()
+        || value
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+    {
+        return;
+    }
+    let mut asset = Asset::new(
+        input,
+        MediaField::Source,
+        value,
+        Kind::TitleImage,
+        CheckTarget::TitleImage,
+    );
+    let path = Path::new(value);
+    if path.is_relative() && local_path(path) {
+        if let Some(root) = root {
+            asset.path = root.join(path);
+            asset.template_root = Some(root.to_owned());
+        } else {
+            // Built-in templates cannot resolve a relative image.
+            asset.template_root = Some(PathBuf::new());
+        }
+    } else if field
+        .as_ref()
+        .is_none_or(|name| !input.dynamic_fields.image.contains_key(name))
+    {
+        // Absolute template defaults are not permitted by title rendering.
+        asset.template_root = Some(PathBuf::new());
+    }
+    asset.target = field.map(|name| MediaTarget {
+        input: input.id,
+        field: MediaField::TitleImage(name),
+    });
+    assets.push(asset);
+}
+
+fn parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+pub(super) fn local_path(path: &Path) -> bool {
+    let name = path.as_os_str().to_string_lossy();
+    if let Some(Component::Prefix(prefix)) = path.components().next() {
+        return matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_));
+    }
+    !name.is_empty() && !name.contains("://") && !name.starts_with("//") && !name.starts_with(r"\\")
+}
+
+pub(super) fn probe(
+    asset: &Asset,
+    backend: &FfmpegCliBackend,
+    ffprobe: bool,
+    stop: &AtomicBool,
+) -> C {
+    if stop.load(Ordering::Relaxed) {
+        return C::MediaUnchecked;
+    }
+    if !local_path(&asset.path) {
+        return C::MediaUnsupported;
+    }
+    if let Some(root) = &asset.template_root {
+        if root.as_os_str().is_empty() {
+            return C::MediaUnsupported;
+        }
+        if let (Ok(root), Ok(image)) = (root.canonicalize(), asset.path.canonicalize())
+            && !image.starts_with(root)
+        {
+            return C::MediaUnsupported;
+        }
+    }
+    probe_path(&asset.path, asset.kind, backend, ffprobe, stop)
+}
+
+fn probe_path(
+    path: &Path,
+    kind: Kind,
+    backend: &FfmpegCliBackend,
+    ffprobe: bool,
+    stop: &AtomicBool,
+) -> C {
+    if !local_path(path) {
+        return C::MediaUnsupported;
+    }
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) => return io_code(&error),
+    };
+    if kind == Kind::Sequence {
+        return sequence(path, stop);
+    }
+    if !metadata.is_file() {
+        return C::MediaUnsupported;
+    }
+    if let Err(error) = File::open(path).and_then(|mut file| file.read(&mut [0])) {
+        return io_code(&error);
+    }
+    let result = match kind {
+        Kind::Video | Kind::Audio if ffprobe => {
+            // Give FFprobe an absolute path so relative filenames cannot be parsed
+            // as an input protocol. Reject symlinks that resolve off the local disk.
+            let Ok(path) = path.canonicalize() else {
+                return C::MediaInaccessible;
+            };
+            if !local_path(&path) {
+                return C::MediaUnsupported;
+            }
+            openmix_video::preflight::local_media(
+                backend,
+                &windows_path(path),
+                kind == Kind::Audio,
+                stop,
+            )
+        }
+        Kind::Video | Kind::Audio => LocalProbe::Unknown,
+        Kind::Image | Kind::TitleImage => {
+            if kind == Kind::TitleImage && metadata.len() > 16 * 1024 * 1024 {
+                return C::MediaUnsupported;
+            }
+            openmix_video::preflight::image_media(path, kind == Kind::TitleImage)
+        }
+        Kind::Template if openmix_video::inspect_local_title_images(path).is_ok() => {
+            LocalProbe::Readable
+        }
+        Kind::Template => LocalProbe::Unsupported,
+        Kind::Sequence => unreachable!(),
+    };
+    match result {
+        LocalProbe::Readable => C::MediaReadable,
+        LocalProbe::Unsupported => C::MediaUnsupported,
+        LocalProbe::Unknown => C::MediaUnchecked,
+    }
+}
+
+fn sequence(path: &Path, stop: &AtomicBool) -> C {
+    let entries = match fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error) => return io_code(&error),
+    };
+    let mut found = false;
+    for (index, entry) in entries.enumerate() {
+        if stop.load(Ordering::Relaxed) || index >= MAX_DIRECTORY_ENTRIES {
+            return C::MediaUnchecked;
+        }
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => return io_code(&error),
+        };
+        let path = entry.path();
+        if matches!(
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("png" | "jpg" | "jpeg" | "webp" | "bmp" | "tiff" | "tif")
+        ) {
+            let metadata = match fs::metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) => return io_code(&error),
+            };
+            if !metadata.is_file() {
+                continue;
+            }
+            if let Err(error) = File::open(&path).and_then(|mut file| file.read(&mut [0])) {
+                return io_code(&error);
+            }
+            if !matches!(
+                openmix_video::preflight::image_media(&path, false),
+                LocalProbe::Readable
+            ) {
+                return C::MediaUnsupported;
+            }
+            found = true;
+        }
+    }
+    if found {
+        C::MediaReadable
+    } else {
+        C::MediaUnsupported
+    }
+}
+
+fn io_code(error: &io::Error) -> C {
+    if error.kind() == io::ErrorKind::NotFound {
+        C::MediaMissing
+    } else {
+        C::MediaInaccessible
+    }
+}
+
+pub(super) fn validate_replacement(
+    snapshot: &StudioSnapshot,
+    asset: &Asset,
+    replacement: &Path,
+    backend: &FfmpegCliBackend,
+    stop: &AtomicBool,
+) -> Option<RelinkEdit> {
+    if !local_path(replacement) {
+        return None;
+    }
+    let path = replacement.canonicalize().ok()?;
+    let path = windows_path(path);
+    if probe_path(&path, asset.kind, backend, true, stop) != C::MediaReadable {
+        return None;
+    }
+    let target = asset.target.clone()?;
+    let record = snapshot.input_by_id(target.input)?;
+    let expected_override = if let MediaField::TitleImage(name) = &target.field {
+        record.dynamic_fields.image.get(name).cloned()
+    } else {
+        None
+    };
+    Some(RelinkEdit {
+        target,
+        expected_source: record.source.clone(),
+        expected_override,
+        replacement: path.to_str()?.to_owned(),
+    })
+}
+
+fn windows_path(path: PathBuf) -> PathBuf {
+    // Keep the canonical drive path, but FFmpeg interprets Win32's verbatim
+    // prefix differently from std's filesystem APIs.
+    if cfg!(windows) {
+        if let Some(path) = path.to_str().and_then(|path| path.strip_prefix(r"\\?\")) {
+            return PathBuf::from(path);
+        }
+    }
+    path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_inaccessible_and_unsupported_media_are_distinct() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = FfmpegCliBackend::new(Default::default());
+        let stop = AtomicBool::new(false);
+        assert_eq!(
+            probe_path(
+                &directory.path().join("missing.png"),
+                Kind::Image,
+                &backend,
+                false,
+                &stop
+            ),
+            C::MediaMissing
+        );
+        assert_eq!(
+            probe_path(directory.path(), Kind::Image, &backend, false, &stop),
+            C::MediaUnsupported
+        );
+        assert_eq!(
+            io_code(&io::Error::from(io::ErrorKind::PermissionDenied)),
+            C::MediaInaccessible
+        );
+        let malformed = directory.path().join("malformed.png");
+        fs::write(&malformed, b"not a PNG").unwrap();
+        assert_eq!(
+            probe_path(&malformed, Kind::Image, &backend, false, &stop),
+            C::MediaUnsupported
+        );
+    }
+}

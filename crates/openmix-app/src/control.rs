@@ -40,6 +40,12 @@ pub(crate) enum Request {
     Open(PathBuf),
     Save(PathBuf, String),
     DiscardRecovery(PathBuf),
+    RefreshPreflight,
+    Relink {
+        generation: u64,
+        deadline: std::time::Instant,
+        edits: Vec<openmix_core::preflight::RelinkEdit>,
+    },
 }
 
 #[derive(Debug)]
@@ -47,6 +53,7 @@ pub(crate) struct Gateway {
     pub(crate) camera: Arc<openmix_video::NativeVirtualCameraBackend>,
     pub(crate) store: StudioStore,
     pub(crate) outputs: arc_swap::ArcSwap<openmix_video::OutputSinkConfig>,
+    pub(crate) preflight: crate::preflight::Preflight,
     plugins: watch::Sender<Arc<openmix_video::PluginStatus>>,
     cameras: watch::Sender<Arc<Vec<openmix_video::DiscoveredPtzCamera>>>,
     jpeg: Arc<tokio::sync::Mutex<Option<JpegFrame>>>,
@@ -72,6 +79,7 @@ impl Gateway {
                     openmix_video::NativeVirtualCameraBackend::named,
                 )),
                 outputs: arc_swap::ArcSwap::from_pointee(config.outputs.clone()),
+                preflight: crate::preflight::Preflight::default(),
                 plugins: watch::Sender::new(Arc::default()),
                 cameras: watch::Sender::new(Arc::default()),
                 jpeg: Arc::default(),
@@ -104,6 +112,10 @@ async fn next_scan<T: Clone>(mut receiver: watch::Receiver<Arc<T>>) -> Result<T,
 }
 
 impl CommandSink for Gateway {
+    fn preflight(&self) -> openmix_core::preflight::Assessment {
+        self.preflight.assessment()
+    }
+
     fn dispatch_ecosystem_action(&self, action: VideoCommand) -> Result<(), ApiError> {
         self.send(Request::Video(Box::new(action)))?;
         Ok(())
@@ -333,6 +345,7 @@ impl Actor {
         mut commands: mpsc::Receiver<Request>,
         stop: CancellationToken,
     ) {
+        self.refresh_preflight();
         let mut ticks = self.gateway.ticks.subscribe();
         let mut previous_us = 0;
         loop {
@@ -417,6 +430,7 @@ impl Actor {
         let outcome = self.engine.apply(command)?;
         if let Some(name) = name {
             *self.gateway.preset_name.lock() = name;
+            self.gateway.preflight.invalidate();
         }
         self.publish(&outcome);
         Ok(outcome)
@@ -426,8 +440,12 @@ impl Actor {
         if let Err(error) = self.audio.apply(&outcome.audio_deltas) {
             tracing::error!(%error, "Could not apply studio audio controls");
         }
-        if self.gateway.snapshot().revision != outcome.revision {
+        let previous = self.gateway.snapshot();
+        if previous.revision != outcome.revision {
             let snapshot = Arc::new(self.engine.snapshot());
+            if crate::preflight::inputs_changed(&previous, &snapshot) {
+                self.gateway.preflight.invalidate();
+            }
             self.audio.sync_captures(&snapshot);
             self.gateway.store.publish_snapshot(snapshot.clone());
             let _ = self.video.notify_snapshot(snapshot);
@@ -442,6 +460,19 @@ impl Actor {
 
     async fn request(&mut self, request: Request) {
         match request {
+            Request::RefreshPreflight => self.refresh_preflight(),
+            Request::Relink {
+                generation,
+                deadline,
+                edits,
+            } => {
+                let result = self.apply_relink(generation, deadline, &edits);
+                self.gateway.preflight.finish_relink(result);
+                if result.is_ok() {
+                    self.refresh_preflight();
+                }
+                self.ui.repaint();
+            }
             Request::Core(command, reply) => {
                 if reply.as_ref().is_some_and(oneshot::Sender::is_closed) {
                     return;
@@ -505,6 +536,42 @@ impl Actor {
         }
     }
 
+    fn refresh_preflight(&self) {
+        self.gateway
+            .preflight
+            .refresh(self.gateway.snapshot(), self.gateway.outputs.load_full());
+    }
+
+    fn apply_relink(
+        &mut self,
+        generation: u64,
+        deadline: std::time::Instant,
+        edits: &[openmix_core::preflight::RelinkEdit],
+    ) -> Result<(), openmix_core::preflight::RelinkError> {
+        use openmix_core::preflight::RelinkError;
+        if std::time::Instant::now() >= deadline {
+            return Err(RelinkError::TimedOut);
+        }
+        if !self.gateway.preflight.is_current(generation) {
+            return Err(RelinkError::Stale);
+        }
+        let outputs = self.gateway.outputs.load();
+        let camera_active = self.gateway.camera.snapshot().active;
+        for edit in edits {
+            if let Some(route) = crate::preflight::protected_route(
+                self.engine.state(),
+                &outputs,
+                edit.target.input,
+                camera_active,
+            ) {
+                return Err(RelinkError::Protected(route));
+            }
+        }
+        let outcome = self.engine.relink_media(edits)?;
+        self.publish(&outcome);
+        Ok(())
+    }
+
     fn configure_virtual_camera(&mut self, config: VirtualCameraConfig) -> Result<(), ApiError> {
         if let Some(openmix_core::OutputRoutingSource::Input(id)) = config.source
             && self.engine.state().input_by_id(id).is_none()
@@ -547,7 +614,8 @@ impl Actor {
     }
 
     fn dispatch_video(&self, command: VideoCommand) -> Result<(), VideoError> {
-        let mut config = (**self.gateway.outputs.load()).clone();
+        let previous = self.gateway.outputs.load_full();
+        let mut config = (*previous).clone();
         match &command {
             VideoCommand::UpdateOutputConfig { config: new } => config = new.clone(),
             VideoCommand::UpdateStreamProfile { channel, profile } if (1..=3).contains(channel) => {
@@ -564,7 +632,10 @@ impl Actor {
             _ => {}
         }
         self.video.dispatch(command)?;
-        self.gateway.outputs.store(Arc::new(config));
+        if *previous != config {
+            self.gateway.preflight.invalidate();
+            self.gateway.outputs.store(Arc::new(config));
+        }
         Ok(())
     }
 }

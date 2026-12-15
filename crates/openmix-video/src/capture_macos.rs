@@ -59,6 +59,19 @@ fn parse_devices(stderr: &str) -> Devices {
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) fn readiness_cameras(backend: &crate::FfmpegCliBackend) -> Option<Vec<String>> {
+    let bytes = crate::preflight::avfoundation_listing(backend)?;
+    let listing = String::from_utf8_lossy(&bytes);
+    listing.contains("AVFoundation video devices:").then(|| {
+        parse_devices(&listing)
+            .cameras
+            .into_iter()
+            .map(|(index, _)| index.to_string())
+            .collect()
+    })
+}
+
+#[cfg(target_os = "macos")]
 mod platform {
     use std::process::Stdio;
 

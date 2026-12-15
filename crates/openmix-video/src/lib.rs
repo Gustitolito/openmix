@@ -43,6 +43,7 @@ pub mod hardware;
 mod iso_audio;
 #[forbid(unsafe_code)]
 pub mod pool;
+pub mod preflight;
 #[forbid(unsafe_code)]
 pub mod queues;
 #[forbid(unsafe_code)]

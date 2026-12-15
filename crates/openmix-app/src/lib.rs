@@ -4,6 +4,7 @@
 
 mod audio;
 mod control;
+mod preflight;
 mod readback;
 mod ui;
 mod video;

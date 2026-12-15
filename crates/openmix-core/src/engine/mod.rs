@@ -7,6 +7,7 @@ mod outputs;
 mod overlays;
 mod playback;
 mod rack;
+mod relink;
 mod replay;
 mod session;
 mod switcher;

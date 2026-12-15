@@ -297,6 +297,31 @@ impl Drop for NotificationSubscription {
 }
 
 pub(crate) fn device(id: Option<&str>) -> windows::core::Result<IMMDevice> {
+    readiness_endpoint(id, true)
+}
+
+pub(crate) fn readiness_capture(id: &str, loopback: bool) -> openmix_core::preflight::CheckCode {
+    use openmix_core::preflight::CheckCode as C;
+    let Ok(_com) = Com::init() else {
+        return C::DeviceUnknown;
+    };
+    let endpoint = (!id.is_empty() && id != "default").then_some(id);
+    match readiness_endpoint(endpoint, loopback).and_then(|device| {
+        // SAFETY: The caller retains COM and the endpoint is an owned reference.
+        unsafe { device.GetState() }
+    }) {
+        Ok(state) if state == windows::Win32::Media::Audio::DEVICE_STATE_ACTIVE => C::DevicePresent,
+        Ok(_) => C::DeviceMissing,
+        Err(error) => match error.code().0.cast_unsigned() {
+            0x8007_0490 => C::DeviceMissing,          // ERROR_NOT_FOUND
+            0x8007_0005 => C::DevicePermissionDenied, // E_ACCESSDENIED
+            0x8889_000A => C::DeviceBusy,             // AUDCLNT_E_DEVICE_IN_USE
+            _ => C::DeviceUnknown,
+        },
+    }
+}
+
+fn readiness_endpoint(id: Option<&str>, loopback: bool) -> windows::core::Result<IMMDevice> {
     // SAFETY: The caller holds a COM guard and the optional endpoint string is NUL-terminated.
     unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
@@ -304,7 +329,12 @@ pub(crate) fn device(id: Option<&str>) -> windows::core::Result<IMMDevice> {
             let id: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
             devices.GetDevice(PCWSTR(id.as_ptr()))
         } else {
-            devices.GetDefaultAudioEndpoint(eRender, eConsole)
+            let flow = if loopback {
+                eRender
+            } else {
+                windows::Win32::Media::Audio::eCapture
+            };
+            devices.GetDefaultAudioEndpoint(flow, eConsole)
         }
     }
 }

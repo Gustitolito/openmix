@@ -37,8 +37,8 @@ type VerifiedEncoders =
 
 #[derive(Debug, Clone)]
 pub struct FfmpegCliBackend {
-    ffmpeg: PathBuf,
-    ffprobe: PathBuf,
+    pub(crate) ffmpeg: PathBuf,
+    pub(crate) ffprobe: PathBuf,
     #[cfg(windows)]
     has_ddagrab: Arc<std::sync::OnceLock<bool>>,
     pub(crate) verified_encoders: Arc<parking_lot::Mutex<VerifiedEncoders>>,
@@ -308,8 +308,24 @@ pub(crate) fn capture(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Option<Vec<u8>> {
-    let mut child = cmd.stdout(Stdio::piped()).spawn().ok()?;
-    let stdout = child.stdout.take()?;
+    capture_result(cmd, timeout, cancel).ok()
+}
+
+pub(crate) enum CaptureFailure {
+    Exit,
+    Unknown,
+}
+
+pub(crate) fn capture_result(
+    cmd: &mut Command,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, CaptureFailure> {
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|_| CaptureFailure::Unknown)?;
+    let stdout = child.stdout.take().expect("piped command output");
     let reader = thread::spawn(move || {
         let mut bytes = Vec::new();
         let mut stdout = stdout;
@@ -323,16 +339,24 @@ pub(crate) fn capture(
         let _ = std::io::copy(&mut stdout, &mut std::io::sink());
         bytes
     });
-    let success = wait_child(&mut child, timeout, cancel);
-    let output = reader.join().ok()?;
-    success.then_some(output)
+    let result = wait_child_result(&mut child, timeout, cancel);
+    let output = reader.join().map_err(|_| CaptureFailure::Unknown)?;
+    result.map(|()| output)
 }
 
 pub(crate) fn wait_child(child: &mut Child, timeout: Duration, cancel: &AtomicBool) -> bool {
+    wait_child_result(child, timeout, cancel).is_ok()
+}
+
+fn wait_child_result(
+    child: &mut Child,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<(), CaptureFailure> {
     let start = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
+            Ok(Some(status)) => return status.success().then_some(()).ok_or(CaptureFailure::Exit),
             Err(_) => break,
             Ok(None) => {}
         }
@@ -342,7 +366,7 @@ pub(crate) fn wait_child(child: &mut Child, timeout: Duration, cancel: &AtomicBo
         thread::sleep(Duration::from_millis(4));
     }
     kill_child(child);
-    false
+    Err(CaptureFailure::Unknown)
 }
 
 pub(crate) fn kill_child(child: &mut Child) {

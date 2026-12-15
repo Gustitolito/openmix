@@ -201,7 +201,8 @@ pub fn spawn_file_dialog_in(
                 FileDialogKind::SelectImageFolder
                 | FileDialogKind::SelectRecordDirectory
                 | FileDialogKind::SelectIsoDirectory
-                | FileDialogKind::SelectReplayDirectory => dialog.pick_folder(),
+                | FileDialogKind::SelectReplayDirectory
+                | FileDialogKind::RelinkMedia { directory: true, .. } => dialog.pick_folder(),
                 FileDialogKind::ExportReplayClip { .. } => dialog
                     .add_filter(tr(Message::DesktopReplayFilter), &["mp4", "mkv", "mov"])
                     .set_file_name("Replay.mp4")
@@ -220,7 +221,8 @@ pub fn spawn_file_dialog_in(
                     .pick_file(),
                 FileDialogKind::SelectMediaFile
                 | FileDialogKind::SelectImageOrFolder
-                | FileDialogKind::SelectAudioFile => dialog.pick_file(),
+                | FileDialogKind::SelectAudioFile
+                | FileDialogKind::RelinkMedia { directory: false, .. } => dialog.pick_file(),
             };
             let _ = sender.send(FileDialogResult {
                 request_id: request.request_id,

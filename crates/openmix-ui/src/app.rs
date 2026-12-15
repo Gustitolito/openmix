@@ -81,6 +81,7 @@ pub struct StudioApp {
     pub(crate) call_copied: Option<(InputId, f64)>,
     pub(crate) output: Option<OutputSinkConfig>,
     pub(crate) shortcuts: ShortcutDraft,
+    pub(crate) preflight_panel: crate::dialogs::preflight::PreflightPanel,
     pub(crate) editing_preset_path: Option<PathBuf>,
     pub(crate) preset_name: Option<String>,
     pub(crate) language: Language,
@@ -126,6 +127,7 @@ impl StudioApp {
             call_copied: None,
             output: None,
             shortcuts: ShortcutDraft::default(),
+            preflight_panel: crate::dialogs::preflight::PreflightPanel::default(),
             editing_preset_path: None,
             preset_name: None,
             language: Language::default(),
@@ -489,6 +491,9 @@ impl StudioApp {
                 self.state.open_modal =
                     Some(ActiveModal::OutputSettings(OutputSettingsTab::Streaming));
             }
+            if ui.button(tr(Message::PreflightTitle)).clicked() {
+                self.state.open_modal = Some(ActiveModal::Preflight);
+            }
             if icon(ui, "?", tr(Message::DesktopAbout)).clicked() {
                 self.state.open_modal = Some(ActiveModal::About);
             }
@@ -685,6 +690,21 @@ impl StudioApp {
             return;
         };
         match result.kind {
+            FileDialogKind::RelinkMedia {
+                target, generation, ..
+            } => {
+                if self.state.open_modal == Some(ActiveModal::Preflight) {
+                    self.preflight_panel = crate::dialogs::preflight::PreflightPanel::default();
+                    if let Some(target) = target {
+                        self.backend.apply_relink(crate::RelinkSelection {
+                            generation,
+                            replacements: vec![(target, path)],
+                        });
+                    } else {
+                        self.backend.preview_relink(generation, path);
+                    }
+                }
+            }
             FileDialogKind::OpenPreset => match self.backend.open_preset(&path) {
                 Ok(()) => self.editing_preset_path = Some(path),
                 Err(notice) => self.notice(notice),

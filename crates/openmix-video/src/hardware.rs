@@ -427,7 +427,7 @@ fn cascade<K: Copy + std::fmt::Debug, T>(
     })
 }
 
-fn encoder_names(kind: EncoderPreference, codec: VideoCodec) -> &'static [&'static str] {
+pub(crate) fn encoder_names(kind: EncoderPreference, codec: VideoCodec) -> &'static [&'static str] {
     use EncoderPreference::{Amf, AutoHw, Nvenc, Qsv, Software, Vaapi, VideoToolbox};
     use VideoCodec::{Av1, H264, Hevc, ProRes422};
     match (kind, codec) {

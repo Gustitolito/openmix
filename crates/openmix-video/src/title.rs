@@ -25,6 +25,7 @@ use std::{
     sync::{Arc, OnceLock},
     time::Duration,
 };
+pub use template::inspect_local_title_images;
 pub use template::{
     BUILTIN_TITLE_TEMPLATES, BuiltinTitleTemplate, TitleTemplateSchema, inspect_title_template,
 };

@@ -3,6 +3,7 @@ mod browser;
 mod call;
 mod data;
 mod output;
+pub(crate) mod preflight;
 pub(crate) mod ptz;
 mod replay;
 mod settings;
@@ -33,6 +34,7 @@ impl StudioApp {
             return;
         };
         let title = match modal {
+            ActiveModal::Preflight => Message::PreflightTitle,
             ActiveModal::AddInput => Message::DesktopAddInput,
             ActiveModal::Ptz { .. } => Message::DesktopPtzController,
             ActiveModal::Browser { .. } => Message::DesktopBrowserControls,
@@ -55,6 +57,7 @@ impl StudioApp {
                 ActiveModal::TitleEditor { .. } | ActiveModal::Browser { .. } => 620.0,
                 ActiveModal::DataSources => 680.0,
                 ActiveModal::ReplayController => 760.0,
+                ActiveModal::Preflight => 720.0,
                 _ => 540.0,
             })
             .default_height(
@@ -116,6 +119,7 @@ impl StudioApp {
 
     fn modal_body(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, modal: ActiveModal) {
         match modal {
+            ActiveModal::Preflight => self.preflight_panel(ui, snapshot),
             ActiveModal::AddInput => self.add_modal(ui, snapshot),
             ActiveModal::Ptz { input_id } => self.ptz_controller(ui, snapshot, input_id),
             ActiveModal::Browser { input_id } => self.browser_controls(ui, snapshot, input_id),

@@ -322,7 +322,22 @@ fn is_same_device(native: &CaptureDeviceDescriptor, dshow: &DirectShowCamera) ->
 }
 
 pub(crate) fn enumerate_cameras(backend: &FfmpegCliBackend) -> Vec<CaptureDeviceDescriptor> {
-    let mut devices = media_foundation_devices(true).unwrap_or_default();
+    camera_inventory(backend, true).unwrap_or_default()
+}
+
+pub(crate) fn readiness_camera_inventory(
+    backend: &FfmpegCliBackend,
+) -> Option<Vec<CaptureDeviceDescriptor>> {
+    camera_inventory(backend, false)
+}
+
+fn camera_inventory(
+    backend: &FfmpegCliBackend,
+    include_formats: bool,
+) -> Option<Vec<CaptureDeviceDescriptor>> {
+    let native = media_foundation_devices(include_formats);
+    let native_known = native.is_ok();
+    let mut devices = native.unwrap_or_default();
     let directshow = directshow_devices(backend);
     // Device links distinguish identical cameras. Unique friendly names cover software devices
     // whose DirectShow monikers use a different scheme from their MF symbolic link.
@@ -352,7 +367,7 @@ pub(crate) fn enumerate_cameras(backend: &FfmpegCliBackend) -> Vec<CaptureDevice
         })
         .collect::<Vec<_>>();
     devices.extend(fallback);
-    devices
+    (native_known || !devices.is_empty()).then_some(devices)
 }
 
 pub(crate) fn camera_modes(backend: &FfmpegCliBackend, device_id: &str) -> CameraModeList {

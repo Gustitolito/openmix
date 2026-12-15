@@ -35,6 +35,9 @@ openmix-audio = { path = "../openmix-audio", features = ["wasapi-backend"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 openmix-audio = { path = "../openmix-audio", features = ["cpal-backend"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [dev-dependencies]
 futures-util = "0.3"
 openmix-call-server = { path = "../openmix-call-server" }

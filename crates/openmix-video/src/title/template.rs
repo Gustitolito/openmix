@@ -5,6 +5,7 @@ use roxmltree::Node;
 use std::{
     collections::BTreeMap,
     fs,
+    io::Read as _,
     path::{Component, Path, PathBuf, Prefix},
 };
 
@@ -86,6 +87,38 @@ pub(super) fn is_live_macro(key: &str) -> bool {
     super::LIVE_MACROS
         .iter()
         .any(|(pattern, _)| pattern.trim_matches(['{', '}']) == key)
+}
+
+/// Inspect external images in a local SVG. Dynamic image fields carry their name.
+pub fn inspect_local_title_images(
+    path: &Path,
+) -> Result<Vec<(Option<String>, String)>, VideoError> {
+    const MAX_BYTES: u64 = 4 * 1024 * 1024;
+    check_local_path(path)?;
+    let mut svg = String::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(MAX_BYTES + 1).read_to_string(&mut svg))
+        .map_err(|_| title_error("template could not be read"))?;
+    if svg.len() as u64 > MAX_BYTES {
+        return Err(title_error("template exceeds 4 MiB"));
+    }
+    let document = parse(&svg)?;
+    Ok(document
+        .descendants()
+        .filter_map(|node| {
+            if node.tag_name().name() != "image" {
+                return None;
+            }
+            let value = href(node)?;
+            if value.is_empty() || value.starts_with('#') || value.contains("{{") {
+                return None;
+            }
+            Some((
+                node.attribute("data-openmix-image").map(str::to_owned),
+                value.to_owned(),
+            ))
+        })
+        .collect())
 }
 
 fn tokens(value: &str) -> impl Iterator<Item = &str> {

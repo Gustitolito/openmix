@@ -24,6 +24,7 @@ pub mod ids;
 pub mod input;
 pub mod outputs;
 pub mod overlay;
+pub mod preflight;
 pub mod preset;
 pub mod replay;
 pub use ids::ReplayEventId;

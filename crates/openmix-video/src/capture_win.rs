@@ -75,7 +75,7 @@ use crate::{
 };
 
 mod camera;
-pub(crate) use camera::{camera_modes, enumerate_cameras};
+pub(crate) use camera::{camera_modes, enumerate_cameras, readiness_camera_inventory};
 
 const WGC_FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const WGC_BUFFERS: i32 = 2;

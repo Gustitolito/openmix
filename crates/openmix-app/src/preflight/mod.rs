@@ -1,0 +1,593 @@
+mod media;
+mod probes;
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool},
+    time::{Duration, Instant},
+};
+
+use openmix_core::{
+    InputId, OutputRoutingSource, StudioSnapshot,
+    preflight::{Assessment, Freshness, MediaTarget, ProtectedRoute, RelinkEdit, RelinkError},
+};
+use openmix_ui::{MediaIssue, PreflightView, RelinkMatch, RelinkSelection, RelinkUpdate};
+use openmix_video::{ExternalOutputBackendKind, OutputSinkConfig};
+use parking_lot::Mutex;
+
+use crate::control::{Gateway, Request};
+
+const PROBE_LIMIT: Duration = Duration::from_secs(20);
+const MAX_AGE: Duration = Duration::from_secs(120);
+const MAX_FOLDER_ENTRIES: usize = 4096;
+const MAX_FOLDER_DEPTH: usize = 16;
+
+#[derive(Debug, Default)]
+pub(crate) struct Preflight {
+    state: Arc<Mutex<State>>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    view: PreflightView,
+    probe: Option<Instant>,
+    completed: Option<Instant>,
+    relink: Option<Instant>,
+    update: RelinkUpdate,
+}
+
+impl State {
+    fn freshness(&self) -> Freshness {
+        if self
+            .probe
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            Freshness::TimedOut
+        } else if self.completed.is_some_and(|time| time.elapsed() >= MAX_AGE)
+            && self.view.assessment.freshness == Freshness::Fresh
+        {
+            Freshness::Stale
+        } else {
+            self.view.assessment.freshness
+        }
+    }
+
+    fn assessment(&self) -> Assessment {
+        let freshness = self.freshness();
+        Assessment {
+            revision: self.view.assessment.revision,
+            freshness,
+            checks: if freshness == Freshness::Fresh {
+                self.view.assessment.checks.clone()
+            } else {
+                Vec::new()
+            },
+        }
+    }
+}
+
+impl Preflight {
+    pub(crate) fn view(&self) -> PreflightView {
+        let state = self.state.lock();
+        let assessment = state.assessment();
+        let media = if assessment.freshness == Freshness::Fresh {
+            state.view.media.clone()
+        } else {
+            Vec::new()
+        };
+        PreflightView {
+            assessment,
+            generation: state.view.generation,
+            media,
+        }
+    }
+
+    pub(crate) fn assessment(&self) -> Assessment {
+        self.state.lock().assessment()
+    }
+
+    pub(crate) fn invalidate(&self) {
+        let mut state = self.state.lock();
+        state.view.generation = state.view.generation.saturating_add(1);
+        if state.view.assessment.freshness != Freshness::Unchecked {
+            state.view.assessment.freshness = Freshness::Stale;
+        }
+    }
+
+    pub(crate) fn is_current(&self, generation: u64) -> bool {
+        let state = self.state.lock();
+        state.view.generation == generation && state.freshness() == Freshness::Fresh
+    }
+
+    pub(crate) fn refresh(&self, snapshot: Arc<StudioSnapshot>, outputs: Arc<OutputSinkConfig>) {
+        let deadline = Instant::now() + PROBE_LIMIT;
+        let generation = {
+            let mut state = self.state.lock();
+            if state.probe.is_some() || state.relink.is_some() {
+                return;
+            }
+            state.probe = Some(deadline);
+            state.view.generation = state.view.generation.saturating_add(1);
+            state.view.assessment = Assessment {
+                revision: Some(snapshot.revision),
+                freshness: Freshness::Pending,
+                checks: Vec::new(),
+            };
+            state.view.media.clear();
+            state.view.generation
+        };
+        let state = self.state.clone();
+        let worker = std::thread::Builder::new()
+            .name("openmix-preflight".into())
+            .spawn(move || {
+                let stop = AtomicBool::new(false);
+                let (checks, media) = probes::assess(&snapshot, &outputs, deadline, &stop);
+                let timed_out = probes::timed_out(deadline, &stop);
+                let mut state = state.lock();
+                state.probe = None;
+                if state.view.generation == generation {
+                    if timed_out {
+                        state.view.assessment.freshness = Freshness::TimedOut;
+                    } else {
+                        state.view.assessment.freshness = Freshness::Fresh;
+                        state.view.assessment.checks = checks;
+                        state.view.media = media;
+                        state.completed = Some(Instant::now());
+                    }
+                }
+            });
+        if worker.is_err() {
+            let mut state = self.state.lock();
+            state.probe = None;
+            state.view.assessment.freshness = Freshness::TimedOut;
+        }
+    }
+
+    pub(crate) fn relink_update(&self) -> RelinkUpdate {
+        let state = self.state.lock();
+        if state
+            .relink
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            RelinkUpdate::Failed(RelinkError::TimedOut)
+        } else {
+            state.update.clone()
+        }
+    }
+
+    pub(crate) fn show_error(&self, error: RelinkError) {
+        self.state.lock().update = RelinkUpdate::Failed(error);
+    }
+
+    pub(crate) fn dismiss_relink(&self) {
+        let mut state = self.state.lock();
+        if state.relink.is_none() {
+            state.update = RelinkUpdate::Idle;
+        }
+    }
+
+    fn begin_relink(&self, generation: u64) -> Result<Instant, RelinkError> {
+        let mut state = self.state.lock();
+        if state.view.generation != generation || state.freshness() != Freshness::Fresh {
+            return Err(RelinkError::Stale);
+        }
+        if state.relink.is_some() {
+            return Err(RelinkError::Busy);
+        }
+        let deadline = Instant::now() + PROBE_LIMIT;
+        state.relink = Some(deadline);
+        state.update = RelinkUpdate::Pending;
+        Ok(deadline)
+    }
+
+    pub(crate) fn preview_folder(&self, generation: u64, directory: PathBuf) {
+        let deadline = match self.begin_relink(generation) {
+            Ok(deadline) => deadline,
+            Err(error) => {
+                self.show_error(error);
+                return;
+            }
+        };
+        let issues = self.view().media;
+        let state = self.state.clone();
+        let worker = std::thread::Builder::new()
+            .name("openmix-relink-find".into())
+            .spawn(move || {
+                let result = find_matches(&directory, &issues, deadline);
+                let mut state = state.lock();
+                state.relink = None;
+                state.update = if state.view.generation != generation {
+                    RelinkUpdate::Failed(RelinkError::Stale)
+                } else {
+                    match result {
+                        Ok(matches) => RelinkUpdate::Preview {
+                            generation,
+                            matches,
+                        },
+                        Err(error) => RelinkUpdate::Failed(error),
+                    }
+                };
+            });
+        if worker.is_err() {
+            self.finish_relink(Err(RelinkError::Busy));
+        }
+    }
+
+    pub(crate) fn validate_selection(gateway: &Arc<Gateway>, selection: RelinkSelection) {
+        let deadline = match gateway.preflight.begin_relink(selection.generation) {
+            Ok(deadline) => deadline,
+            Err(error) => {
+                gateway.preflight.show_error(error);
+                return;
+            }
+        };
+        let snapshot = gateway.store.load_snapshot();
+        let issues = gateway.preflight.view().media;
+        let worker_gateway = gateway.clone();
+        let worker = std::thread::Builder::new()
+            .name("openmix-relink-validate".into())
+            .spawn(move || {
+                let result = prepare_edits(&snapshot, &issues, &selection, deadline);
+                match result {
+                    Ok(edits) if worker_gateway.preflight.is_current(selection.generation) => {
+                        if worker_gateway
+                            .send(Request::Relink {
+                                generation: selection.generation,
+                                deadline,
+                                edits,
+                            })
+                            .is_err()
+                        {
+                            worker_gateway
+                                .preflight
+                                .finish_relink(Err(RelinkError::Busy));
+                        }
+                    }
+                    Ok(_) => worker_gateway
+                        .preflight
+                        .finish_relink(Err(RelinkError::Stale)),
+                    Err(error) => worker_gateway.preflight.finish_relink(Err(error)),
+                }
+            });
+        if worker.is_err() {
+            gateway.preflight.finish_relink(Err(RelinkError::Busy));
+        }
+    }
+
+    pub(crate) fn finish_relink(&self, result: Result<(), RelinkError>) {
+        let mut state = self.state.lock();
+        state.relink = None;
+        state.update = match result {
+            Ok(()) => RelinkUpdate::Applied,
+            Err(error) => RelinkUpdate::Failed(error),
+        };
+    }
+}
+
+fn prepare_edits(
+    snapshot: &StudioSnapshot,
+    issues: &[MediaIssue],
+    selection: &RelinkSelection,
+    deadline: Instant,
+) -> Result<Vec<RelinkEdit>, RelinkError> {
+    if selection.replacements.is_empty() {
+        return Err(RelinkError::Stale);
+    }
+    let stop = AtomicBool::new(false);
+    let assets = media::assets(snapshot, &stop);
+    let backend = openmix_video::FfmpegCliBackend::new(Default::default());
+    let mut edits = Vec::with_capacity(selection.replacements.len());
+    for (target, path) in &selection.replacements {
+        if probes::timed_out(deadline, &stop) {
+            return Err(RelinkError::TimedOut);
+        }
+        let issue = issues
+            .iter()
+            .find(|issue| &issue.target == target)
+            .ok_or(RelinkError::Stale)?;
+        let asset = assets
+            .iter()
+            .find(|asset| asset.target.as_ref() == Some(target) && asset.path == issue.path)
+            .ok_or(RelinkError::Stale)?;
+        let edit = media::validate_replacement(snapshot, asset, path, &backend, &stop);
+        if probes::timed_out(deadline, &stop) {
+            return Err(RelinkError::TimedOut);
+        }
+        edits.push(edit.ok_or(RelinkError::InvalidReplacement)?);
+    }
+    Ok(edits)
+}
+
+fn find_matches(
+    directory: &Path,
+    issues: &[MediaIssue],
+    deadline: Instant,
+) -> Result<Vec<RelinkMatch>, RelinkError> {
+    if !media::local_path(directory) {
+        return Err(RelinkError::InvalidReplacement);
+    }
+    let mut wanted = BTreeMap::new();
+    for issue in issues {
+        if let Some(name) = issue.path.file_name() {
+            wanted
+                .entry((name.to_owned(), issue.directory))
+                .or_insert_with(Vec::new);
+        }
+    }
+    let directory = directory
+        .canonicalize()
+        .map_err(|_| RelinkError::InvalidReplacement)?;
+    if let Some(name) = directory.file_name()
+        && let Some(candidates) = wanted.get_mut(&(name.to_owned(), true))
+    {
+        candidates.push(directory.clone());
+    }
+    let mut pending = vec![(directory, 0)];
+    let mut count = 0;
+    while let Some((directory, depth)) = pending.pop() {
+        for entry in std::fs::read_dir(&directory).map_err(|_| RelinkError::InvalidReplacement)? {
+            if Instant::now() >= deadline || count >= MAX_FOLDER_ENTRIES {
+                return Err(RelinkError::TimedOut);
+            }
+            count += 1;
+            let entry = entry.map_err(|_| RelinkError::InvalidReplacement)?;
+            let kind = entry
+                .file_type()
+                .map_err(|_| RelinkError::InvalidReplacement)?;
+            if !(kind.is_file() || kind.is_dir()) {
+                continue;
+            }
+            let path = entry.path();
+            if let Some(candidates) = wanted.get_mut(&(entry.file_name(), kind.is_dir())) {
+                candidates.push(path.clone());
+            }
+            if kind.is_dir() {
+                if depth >= MAX_FOLDER_DEPTH {
+                    return Err(RelinkError::TimedOut);
+                }
+                pending.push((path, depth + 1));
+            }
+        }
+    }
+    Ok(issues
+        .iter()
+        .filter_map(|issue| {
+            let mut candidates = wanted
+                .get(&(issue.path.file_name()?.to_owned(), issue.directory))?
+                .clone();
+            candidates.sort();
+            (!candidates.is_empty()).then(|| RelinkMatch {
+                target: issue.target.clone(),
+                original: issue.path.clone(),
+                candidates,
+            })
+        })
+        .collect())
+}
+
+pub(crate) fn inputs_changed(previous: &StudioSnapshot, next: &StudioSnapshot) -> bool {
+    previous.production != next.production
+        || previous.outputs.recording.dual_record != next.outputs.recording.dual_record
+        || previous.transitions.stingers != next.transitions.stingers
+        || previous.inputs.len() != next.inputs.len()
+        || previous.inputs.iter().zip(&next.inputs).any(|(old, new)| {
+            !Arc::ptr_eq(old, new)
+                && (old.id != new.id
+                    || old.source != new.source
+                    || old.dynamic_fields.image != new.dynamic_fields.image
+                    || old.dynamic_fields.hidden_fields != new.dynamic_fields.hidden_fields)
+        })
+}
+
+pub(crate) fn protected_route(
+    snapshot: &StudioSnapshot,
+    outputs: &OutputSinkConfig,
+    id: InputId,
+    camera_active: bool,
+) -> Option<ProtectedRoute> {
+    use ProtectedRoute as P;
+    let depends = |route| snapshot.input_feeds_route(id, route);
+    if snapshot.outputs.recording.active
+        && (depends(outputs.recording.video_source)
+            || (snapshot.outputs.recording.dual_record
+                && outputs
+                    .dual_recording
+                    .as_ref()
+                    .is_some_and(|profile| depends(profile.video_source))))
+    {
+        return Some(P::Recording);
+    }
+    if snapshot
+        .outputs
+        .streaming
+        .channels
+        .iter()
+        .zip(&outputs.streams)
+        .any(|(channel, profile)| channel.status.is_active() && depends(profile.video_source))
+    {
+        return Some(P::Streaming);
+    }
+    if snapshot.outputs.iso_recorder.active
+        && snapshot
+            .outputs
+            .iso_recorder
+            .selected_inputs
+            .iter()
+            .any(|&input| depends(OutputRoutingSource::Input(input)))
+    {
+        return Some(P::Iso);
+    }
+    if snapshot.replay.recording
+        && snapshot
+            .replay
+            .config
+            .camera_inputs
+            .iter()
+            .flatten()
+            .any(|&input| depends(OutputRoutingSource::Input(input)))
+    {
+        return Some(P::Replay);
+    }
+    let external = &snapshot.outputs.external;
+    if (external.active && depends(external.source))
+        || (camera_active && depends(outputs.external.video_source))
+    {
+        return Some(
+            if camera_active || outputs.external.backend == ExternalOutputBackendKind::VirtualCamera
+            {
+                P::VirtualCamera
+            } else {
+                P::External
+            },
+        );
+    }
+    let fullscreen = &snapshot.outputs.fullscreen;
+    if (fullscreen.active && depends(fullscreen.source_1))
+        || (fullscreen.output_2_active && depends(fullscreen.source_2))
+    {
+        return Some(P::Fullscreen);
+    }
+    snapshot
+        .input_feeds_output(id)
+        .then_some(P::ProgramTransitionOrOverlay)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openmix_core::{
+        ProductionSettings, StudioSnapshot,
+        preflight::{Check, CheckCode, CheckTarget, MediaField},
+    };
+
+    fn issue(path: PathBuf) -> MediaIssue {
+        MediaIssue {
+            check_index: 0,
+            target: MediaTarget {
+                input: InputId::new(),
+                field: MediaField::Source,
+            },
+            path,
+            directory: false,
+        }
+    }
+
+    #[test]
+    fn folder_preview_requires_choice_when_a_basename_is_duplicated() {
+        let temp = tempfile::tempdir().unwrap();
+        for name in ["a", "b"] {
+            let parent = temp.path().join(name);
+            std::fs::create_dir(&parent).unwrap();
+            std::fs::write(parent.join("clip.mp4"), []).unwrap();
+        }
+        let issue = issue(PathBuf::from("old/clip.mp4"));
+        let matches = find_matches(temp.path(), &[issue], Instant::now() + PROBE_LIMIT).unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].candidates.len(), 2);
+        assert!(matches[0].candidates[0].ends_with(Path::new("a").join("clip.mp4")));
+        assert!(matches[0].candidates[1].ends_with(Path::new("b").join("clip.mp4")));
+    }
+
+    #[test]
+    fn stale_pending_or_expired_results_cannot_report_pass() {
+        let cache = Preflight::default();
+        {
+            let mut state = cache.state.lock();
+            state.view.assessment = Assessment {
+                revision: Some(17),
+                freshness: Freshness::Fresh,
+                checks: vec![Check::new(
+                    CheckCode::MediaReadable,
+                    CheckTarget::InputMedia,
+                )],
+            };
+            state.completed = Some(Instant::now());
+        }
+        assert_eq!(cache.assessment().checks.len(), 1);
+        cache.invalidate();
+        assert_eq!(cache.assessment().freshness, Freshness::Stale);
+        assert!(cache.assessment().checks.is_empty());
+        cache.state.lock().probe = Some(Instant::now());
+        assert_eq!(cache.assessment().freshness, Freshness::TimedOut);
+        assert!(cache.assessment().checks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn diagnostics_never_serializes_local_issue_paths() {
+        use openmix_api::{ApiAuthConfig, ApiConfig, ApiServer, AuthMode};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let gateway = Gateway::new(
+            StudioSnapshot::new(ProductionSettings::default()),
+            None,
+            &crate::AppConfig::default(),
+        )
+        .0;
+        let issue = issue(PathBuf::from("private/credential-sentinel-password.mov"));
+        {
+            let mut state = gateway.preflight.state.lock();
+            let mut check = Check::new(CheckCode::MediaMissing, CheckTarget::InputMedia);
+            check.item_id = Some(issue.target.input);
+            state.view.assessment = Assessment {
+                revision: Some(17),
+                freshness: Freshness::Fresh,
+                checks: vec![check],
+            };
+            state.view.media.push(issue);
+            state.completed = Some(Instant::now());
+        }
+        let mut config = ApiConfig::default();
+        config.http_bind.set_port(0);
+        config.tcp_bind.set_port(0);
+        config.auth = ApiAuthConfig {
+            mode: AuthMode::BearerToken {
+                token: "diagnostics-test-token".into(),
+            },
+            ..Default::default()
+        };
+        let stop = tokio_util::sync::CancellationToken::new();
+        let server = ApiServer::serve(config, gateway.clone(), None, stop.clone())
+            .await
+            .unwrap();
+        for authorized in [false, true, true] {
+            let mut stream = tokio::net::TcpStream::connect(server.http_addr)
+                .await
+                .unwrap();
+            let authorization = if authorized {
+                "Authorization: Bearer diagnostics-test-token\r\n"
+            } else {
+                ""
+            };
+            stream
+                .write_all(
+                    format!(
+                        "GET /api/v1/diagnostics HTTP/1.0\r\nHost: {}\r\n{authorization}\r\n",
+                        server.http_addr
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            let mut response = String::new();
+            tokio::time::timeout(Duration::from_secs(2), stream.read_to_string(&mut response))
+                .await
+                .unwrap()
+                .unwrap();
+            let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+            if authorized {
+                assert!(headers.contains("200 OK"));
+                let json: serde_json::Value = serde_json::from_str(body).unwrap();
+                assert_eq!(json["preflight"]["revision"], 17);
+                assert_eq!(json["preflight"]["freshness"], "fresh");
+                assert_eq!(json["preflight"]["checks"][0]["code"], "media_missing");
+                assert!(!body.contains("credential-sentinel"));
+            } else {
+                assert!(headers.contains("401 Unauthorized"));
+            }
+        }
+        assert!(gateway.preflight.state.lock().probe.is_none());
+        stop.cancel();
+        server.wait().await.unwrap();
+    }
+}

@@ -64,6 +64,10 @@ impl std::fmt::Debug for CallControlAction {
 }
 
 pub trait CommandSink: Send + Sync + std::fmt::Debug {
+    /// Return only the most recent cached read model. No probes run on API requests.
+    fn preflight(&self) -> openmix_core::preflight::Assessment {
+        openmix_core::preflight::Assessment::default()
+    }
     fn dispatch(&self, cmd: CoreCommand) -> BoxFuture<'_, DispatchResult>;
     fn dispatch_call_action(&self, _action: CallControlAction) -> Result<(), ApiDispatchError> {
         Err(ApiDispatchError::CallControlUnsupported)

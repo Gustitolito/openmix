@@ -77,6 +77,11 @@ pub enum FileDialogKind {
     SelectRecordDirectory,
     SelectIsoDirectory,
     SelectReplayDirectory,
+    RelinkMedia {
+        target: Option<openmix_core::preflight::MediaTarget>,
+        directory: bool,
+        generation: u64,
+    },
     ExportReplayClip {
         event_id: ReplayEventId,
         camera: u8,
@@ -99,6 +104,16 @@ pub struct FileDialogResult {
 
 /// Backend boundary decoupling `openmix-ui` from live threads, GPU, and OS dialogs.
 pub trait UiBackend: Send + Sync + std::fmt::Debug {
+    fn preflight(&self) -> crate::PreflightView {
+        crate::PreflightView::default()
+    }
+    fn refresh_preflight(&self) {}
+    fn preview_relink(&self, _generation: u64, _directory: std::path::PathBuf) {}
+    fn apply_relink(&self, _selection: crate::RelinkSelection) {}
+    fn relink_update(&self) -> crate::RelinkUpdate {
+        crate::RelinkUpdate::default()
+    }
+    fn dismiss_relink(&self) {}
     /// Submit any pending compositor pass to the shared queue before egui paints.
     /// A backend that publishes already-submitted surfaces can leave this empty.
     fn prepare_frame(&self) {}
@@ -238,6 +253,7 @@ pub enum OutputSettingsTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveModal {
+    Preflight,
     AddInput,
     Ptz {
         input_id: Option<InputId>,

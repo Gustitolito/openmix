@@ -128,6 +128,33 @@ impl AppUiBackend {
 }
 
 impl UiBackend for AppUiBackend {
+    fn preflight(&self) -> openmix_ui::PreflightView {
+        self.gateway.preflight.view()
+    }
+
+    fn refresh_preflight(&self) {
+        if self.send(Request::RefreshPreflight).is_err() {
+            self.gateway
+                .preflight
+                .show_error(openmix_core::preflight::RelinkError::Busy);
+        }
+    }
+
+    fn preview_relink(&self, generation: u64, directory: PathBuf) {
+        self.gateway.preflight.preview_folder(generation, directory);
+    }
+
+    fn apply_relink(&self, selection: openmix_ui::RelinkSelection) {
+        crate::preflight::Preflight::validate_selection(&self.gateway, selection);
+    }
+
+    fn relink_update(&self) -> openmix_ui::RelinkUpdate {
+        self.gateway.preflight.relink_update()
+    }
+
+    fn dismiss_relink(&self) {
+        self.gateway.preflight.dismiss_relink();
+    }
     fn discovered_browser_binary(&self) -> Option<String> {
         self.browser_binary.clone()
     }

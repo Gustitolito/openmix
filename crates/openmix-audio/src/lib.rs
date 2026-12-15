@@ -24,6 +24,7 @@ mod meter;
 mod pcm;
 #[cfg(any(target_os = "linux", test))]
 pub mod pipewire_app;
+pub mod preflight;
 mod signal;
 mod types;
 #[cfg(all(windows, feature = "wasapi-backend"))]

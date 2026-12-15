@@ -491,6 +491,7 @@ async fn diagnostics(State(state): State<Arc<ServerState>>) -> Json<Value> {
         "virtual_camera_active": sink.virtual_camera_status().active,
         "replay_recording": snapshot.replay.recording,
         "replay_playing": snapshot.replay.channels.iter().any(|channel| channel.playing),
+        "preflight": sink.preflight(),
     }))
 }
 
