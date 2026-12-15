@@ -1185,7 +1185,7 @@ function Start-LocalFfmpegSrtListener {
         [string]$Tag,
         [string]$ProgressPath = ''
     )
-    $listenUrl = Format-Inv 'srt://127.0.0.1:{0}?mode=listener&latency=200000' @($Port)
+    $listenUrl = Format-Inv 'srt://127.0.0.1:{0}?mode=listener&latency=200000&listen_timeout=30000000' @($Port)
     $progressArg = ''
     if (-not [string]::IsNullOrWhiteSpace($ProgressPath)) {
         if (Test-Path -LiteralPath $ProgressPath) {
@@ -1622,16 +1622,12 @@ try {
     }
 
     # ========================================================================
-    # 2. Start Local FFmpeg SRT Listener (unless -SkipSrt or external -SrtUrl)
+    # 2. Configure SRT Egress Mode (local listener starts right before SetStreaming)
     # ========================================================================
     if (-not $SkipSrt) {
         if ([string]::IsNullOrWhiteSpace($SrtUrl)) {
-            Write-Log 'INFO' ("Starting local FFmpeg SRT listener on 127.0.0.1:{0}..." -f $SrtPort)
-            $srtListenerProc = Start-LocalFfmpegSrtListener -FfmpegPath $FfmpegPath -Port $SrtPort -LogsDir $LogsDir -Tag 'run1' -ProgressPath (Join-Path $LogsDir 'srt-listener-run1.progress.log')
-            $srtListenerActive = $true
             $srtRestartExpected = ($DurationSeconds -ge 60)
             $srtReconnectStatus = if ($srtRestartExpected) { 'pending' } else { 'not_scheduled_short_run' }
-            Start-Sleep -Milliseconds 500
         } else {
             Write-Log 'INFO' 'Using external outbound SRT destination supplied via -SrtUrl.'
             $srtReconnectStatus = 'external_not_triggered'
@@ -1663,6 +1659,7 @@ try {
         $openmixEnv
     )
     $openmixProc = [System.Diagnostics.Process]::GetProcessById($openmixPid)
+    try { $null = $openmixProc.Handle } catch {}
     Write-Log 'INFO' ("openmix.exe started (PID {0}). Waiting for /api/v1/health..." -f $openmixPid)
 
     $ready = $false
@@ -1930,6 +1927,12 @@ try {
 
     # Start & verify real Outbound SRT Egress Channel 1 (unless -SkipSrt)
     if (-not $SkipSrt) {
+        if ([string]::IsNullOrWhiteSpace($SrtUrl)) {
+            Write-Log 'INFO' ("Starting local FFmpeg SRT listener on 127.0.0.1:{0}..." -f $SrtPort)
+            $srtListenerProc = Start-LocalFfmpegSrtListener -FfmpegPath $FfmpegPath -Port $SrtPort -LogsDir $LogsDir -Tag 'run1' -ProgressPath (Join-Path $LogsDir 'srt-listener-run1.progress.log')
+            $srtListenerActive = $true
+            Start-Sleep -Milliseconds 400
+        }
         Write-Log 'INFO' 'Starting outbound SRT stream on Channel 1...'
         [void](Invoke-CoreCommand -BaseUrl $ApiBaseUrl -Token $EphemeralApiToken -Command @{
             SetStreaming = @{

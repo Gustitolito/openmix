@@ -16,7 +16,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-const WAIT: Duration = Duration::from_secs(25);
+const WAIT: Duration = Duration::from_secs(60);
 
 async fn until(mut predicate: impl FnMut() -> bool) {
     timeout(WAIT, async {

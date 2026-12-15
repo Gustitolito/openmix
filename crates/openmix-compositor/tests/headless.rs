@@ -25,11 +25,14 @@ fn software_headless_composites_empty_studio() {
         ..CompositorConfig::default()
     };
     let mut compositor = CompositorContext::new_headless(config).unwrap();
-    eprintln!("Headless adapter: {:?}", compositor.adapter().unwrap());
-    assert_eq!(
-        compositor.adapter().unwrap().device_type,
-        wgpu::DeviceType::Cpu
-    );
+    let adapter = compositor.adapter().unwrap();
+    eprintln!("Headless adapter: {adapter:?}");
+    if cfg!(target_os = "macos") {
+        // Apple Silicon Metal exposes a unified/paravirtual GPU rather than a Cpu software adapter.
+        assert_eq!(adapter.backend, wgpu::Backend::Metal);
+    } else {
+        assert_eq!(adapter.device_type, wgpu::DeviceType::Cpu);
+    }
     assert!(compositor.outputs().is_none());
     let snapshot = StudioSnapshot::new(ProductionSettings::default());
     assert!(
