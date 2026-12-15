@@ -219,14 +219,10 @@ impl ApiDispatcher {
     ) -> Result<(), ApiError> {
         if let Some(command) = self.file_action(context).await? {
             let _guard = self.mutation_guard().await?;
-            if !matches!(command, CoreCommand::MarkPresetSaved)
-                || saved_settings_match(context.snapshot, &self.sink.snapshot())
-            {
-                let outcome = self.dispatch(command).await?;
-                result.revision = outcome.revision;
-                result.events.extend(outcome.events);
-                result.audio_deltas.extend(outcome.audio_deltas);
-            }
+            let outcome = self.dispatch(command).await?;
+            result.revision = outcome.revision;
+            result.events.extend(outcome.events);
+            result.audio_deltas.extend(outcome.audio_deltas);
         }
         Ok(())
     }
@@ -293,11 +289,6 @@ impl ApiDispatcher {
             }
         });
     }
-}
-
-fn saved_settings_match(before: &StudioSnapshot, current: &StudioSnapshot) -> bool {
-    use openmix_core::StudioPreset;
-    StudioPreset::from_snapshot(before, "", "") == StudioPreset::from_snapshot(current, "", "")
 }
 
 pub(crate) fn resolve_input(

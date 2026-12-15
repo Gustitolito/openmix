@@ -18,6 +18,7 @@ openmix-api = { path = "../openmix-api" }
 openmix-audio = { path = "../openmix-audio" }
 openmix-compositor = { path = "../openmix-compositor" }
 openmix-core = { path = "../openmix-core" }
+openmix-recovery = { path = "../openmix-recovery" }
 openmix-ui = { path = "../openmix-ui", features = ["desktop"] }
 openmix-video = { path = "../openmix-video" }
 parking_lot = "0.12"

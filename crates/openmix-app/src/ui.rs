@@ -51,7 +51,6 @@ pub struct AppUiBackend {
     notices: Mutex<Vec<UiNotice>>,
     context: Mutex<Option<egui::Context>>,
     dialogs: Mutex<Vec<Dialog>>,
-    recovery: Option<PathBuf>,
     initial_call_server: Option<CallServerConfig>,
 }
 
@@ -67,25 +66,11 @@ impl AppUiBackend {
         config: &AppConfig,
     ) -> Self {
         let events = Mutex::new(gateway.subscribe_events());
-        let recovery = config
-            .api
-            .preset_sandbox_dir
-            .as_ref()
-            .map(|dir| dir.join(".openmix-recovery.omx.json"));
-        let notices = recovery
-            .as_ref()
-            .filter(|path| path.is_file())
-            .map(|_| UiNotice::RecoveryAvailable {
-                timestamp: "previous session".into(),
-            })
-            .into_iter()
-            .collect();
         Self {
             gateway,
             video,
             shortcuts,
             events,
-            recovery,
             initial_call_server: config.call_server.clone(),
             stats: ArcSwap::default(),
             screens: ArcSwap::default(),
@@ -94,7 +79,7 @@ impl AppUiBackend {
                 .map(|binary| binary.name),
             applications: Arc::default(),
             refreshing_applications: Arc::default(),
-            notices: Mutex::new(notices),
+            notices: Mutex::default(),
             shortcut_ids: Mutex::default(),
             context: Mutex::default(),
             dialogs: Mutex::default(),
@@ -120,10 +105,8 @@ impl AppUiBackend {
         })
     }
 
-    pub(crate) fn recovery_path(&self) -> Result<PathBuf, UiNotice> {
-        self.recovery
-            .clone()
-            .ok_or_else(|| UiNotice::FileIoError("No recovery path configured".into()))
+    pub(crate) fn clear_pending_triggers(&self) {
+        self.shortcuts.clear_pending_triggers();
     }
 }
 
@@ -263,6 +246,10 @@ impl UiBackend for AppUiBackend {
         self.submit_session(openmix_ui::SessionAction::Open(path.to_owned()), guard)
     }
 
+    fn update_output_busy(&self) -> bool {
+        self.session_guard().is_protected()
+    }
+
     fn session_guard(&self) -> openmix_ui::GuardStamp {
         self.gateway.session_guard()
     }
@@ -291,12 +278,15 @@ impl UiBackend for AppUiBackend {
 
     fn restore_recovery(&self) -> Result<(), UiNotice> {
         let mut guard = self.session_guard();
+        if self.snapshot().preset_dirty {
+            return Err(UiNotice::GuardFailed(openmix_ui::GuardFailure::Changed));
+        }
         guard.outputs.clear();
         self.submit_session(openmix_ui::SessionAction::Restore, guard)
     }
 
     fn discard_recovery(&self) -> Result<(), UiNotice> {
-        self.send(Request::DiscardRecovery(self.recovery_path()?))
+        self.send(Request::DiscardRecovery)
             .map_err(UiNotice::DispatchFailed)
     }
 

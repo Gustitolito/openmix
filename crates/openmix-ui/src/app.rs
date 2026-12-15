@@ -96,6 +96,9 @@ pub struct StudioApp {
     compact_open: bool,
     close_allowed: bool,
     guard: guard::SessionGuard,
+    pub(crate) recovery_pending: bool,
+    recovery_source: String,
+    recovery_fallback: bool,
     saving_path: Option<PathBuf>,
     next_dialog_id: u64,
     dialogs: HashMap<u64, FileDialogKind>,
@@ -142,6 +145,9 @@ impl StudioApp {
             compact_open: false,
             close_allowed: false,
             guard: guard::SessionGuard::default(),
+            recovery_pending: false,
+            recovery_source: String::new(),
+            recovery_fallback: false,
             saving_path: None,
             next_dialog_id: 0,
             dialogs: HashMap::new(),
@@ -568,6 +574,7 @@ impl StudioApp {
             UiNotice::GuardFailed(failure) => {
                 if *failure != crate::GuardFailure::Remove {
                     self.guard.in_flight = false;
+                    self.recovery_pending = false;
                 }
                 ToastSeverity::Error
             }
@@ -586,20 +593,42 @@ impl StudioApp {
                 self.state.active_preset_path = Some(path.clone());
                 return;
             }
-            UiNotice::SessionRestored => {
-                self.guard.in_flight = false;
-                self.state.active_preset_path = None;
-                self.state.recovery_banner_timestamp = None;
-                return;
-            }
             UiNotice::SessionFailed(_) => {
                 self.guard.in_flight = false;
+                self.recovery_pending = false;
                 ToastSeverity::Error
             }
-            UiNotice::RecoveryAvailable { timestamp } => {
+            UiNotice::RecoveryAvailable {
+                timestamp,
+                source,
+                fallback,
+            } => {
+                self.recovery_pending = false;
+                self.recovery_source.clone_from(source);
+                self.recovery_fallback = *fallback;
                 self.state.recovery_banner_timestamp = Some(timestamp.clone());
                 return;
             }
+            UiNotice::RecoveryResolved { restored } => {
+                self.guard.in_flight = false;
+                self.recovery_pending = false;
+                self.state.recovery_banner_timestamp = None;
+                if *restored {
+                    self.state.active_preset_path = None;
+                    self.state.pending_preset_action = None;
+                    self.saving_path = None;
+                    self.dialogs.clear();
+                    self.output = None;
+                    self.preset_name = Some(tr(Message::RecoveryName).to_owned());
+                }
+                ToastSeverity::Info
+            }
+            UiNotice::RecoveryFailed => {
+                self.guard.in_flight = false;
+                self.recovery_pending = false;
+                ToastSeverity::Warning
+            }
+            UiNotice::RecoveryWarning => ToastSeverity::Warning,
             UiNotice::PresetSaved { path } => {
                 self.set_preset_path(path.clone());
                 ToastSeverity::Info
@@ -859,18 +888,37 @@ impl StudioApp {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
                     STATUS_WARN,
-                    format(Message::DesktopRecovery, &[("timestamp", &timestamp)]),
+                    format(
+                        Message::RecoveryAvailable,
+                        &[
+                            ("source", self.recovery_source.as_str()),
+                            ("time", timestamp.as_str()),
+                        ],
+                    ),
                 );
-                let result = if ui.button(tr(Message::DesktopRestore)).clicked() {
+                if self.recovery_fallback {
+                    ui.colored_label(STATUS_WARN, tr(Message::RecoveryFallback));
+                }
+                if self.recovery_pending {
+                    ui.spinner();
+                    return;
+                }
+                if self.guard.in_flight
+                    || self.state.pending_preset_action.is_some()
+                    || self.state.open_modal == Some(ActiveModal::ConfirmInterrupt)
+                {
+                    return;
+                }
+                let result = if ui.button(tr(Message::RecoveryRestore)).clicked() {
                     self.guard_preset(&self.backend.snapshot(), PendingPresetAction::Restore);
                     None
-                } else if ui.button(tr(Message::DesktopDiscard)).clicked() {
+                } else if ui.button(tr(Message::RecoveryDiscard)).clicked() {
                     Some(self.backend.discard_recovery())
                 } else {
                     None
                 };
                 match result {
-                    Some(Ok(())) => self.state.recovery_banner_timestamp = None,
+                    Some(Ok(())) => self.recovery_pending = true,
                     Some(Err(notice)) => self.notice(notice),
                     None => {}
                 }
@@ -1121,7 +1169,7 @@ fn notice_text(notice: &UiNotice) -> String {
             }).into()
         }
         UiNotice::SessionFailed(reason) => reason.clone(),
-        UiNotice::SessionClosed | UiNotice::SessionOpened(_) | UiNotice::SessionRestored | UiNotice::SessionReset => String::new(),
+        UiNotice::SessionClosed | UiNotice::SessionOpened(_) | UiNotice::SessionReset => String::new(),
         UiNotice::PresetSaved { .. } => tr(Message::DesktopPresetSaved).into(),
         UiNotice::DispatchFailed(UiDispatchError::QueueFull) => {
             tr(Message::DesktopQueueFull).into()
@@ -1137,7 +1185,10 @@ fn notice_text(notice: &UiNotice) -> String {
         UiNotice::ReplayExportFailed { reason, .. } => {
             format(Message::DesktopExportFailed, &[("reason", reason)])
         }
-        UiNotice::RecoveryAvailable { timestamp } => {
+        UiNotice::RecoveryResolved { restored } => tr(if *restored { Message::RecoveryRestored } else { Message::RecoveryDiscarded }).into(),
+        UiNotice::RecoveryFailed => tr(Message::RecoveryFailed).into(),
+        UiNotice::RecoveryWarning => tr(Message::RecoveryWarning).into(),
+        UiNotice::RecoveryAvailable { timestamp, .. } => {
             format(Message::DesktopRecovery, &[("timestamp", timestamp)])
         }
     }

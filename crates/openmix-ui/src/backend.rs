@@ -34,10 +34,16 @@ pub enum UiNotice {
     SessionClosed,
     SessionOpened(std::path::PathBuf),
     SessionReset,
-    SessionRestored,
     RecoveryAvailable {
         timestamp: String,
+        source: String,
+        fallback: bool,
     },
+    RecoveryResolved {
+        restored: bool,
+    },
+    RecoveryFailed,
+    RecoveryWarning,
     PresetSaved {
         path: std::path::PathBuf,
     },
