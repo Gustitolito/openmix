@@ -130,6 +130,7 @@ pub struct StudioEngine {
     config: EngineConfig,
     state: crate::StudioState,
     timers: Timers,
+    preset_revision: u64,
 }
 
 impl StudioEngine {
@@ -175,6 +176,7 @@ impl StudioEngine {
             config,
             state: StudioSnapshot::new(settings),
             timers: Timers::default(),
+            preset_revision: 0,
         })
     }
 
@@ -219,6 +221,12 @@ impl StudioEngine {
     #[must_use]
     pub fn state(&self) -> &StudioSnapshot {
         &self.state
+    }
+
+    /// Revision of the latest persisted change, save, reset or load.
+    #[must_use]
+    pub fn preset_revision(&self) -> u64 {
+        self.preset_revision
     }
 
     /// Runtime engine options.
@@ -384,6 +392,9 @@ impl StudioEngine {
             }
         }
 
+        if tx.clean || tx.dirty {
+            self.preset_revision = self.state.revision;
+        }
         if tx.clean {
             self.state.preset_dirty = false;
             if before.dirty {

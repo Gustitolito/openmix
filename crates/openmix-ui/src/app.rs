@@ -27,6 +27,8 @@ use crate::i18n::{Language, format, shortcut_hint, tr, with_locale};
 use crate::palette::{BORDER_SUBTLE, STATUS_WARN, TALLY_PROGRAM, TEXT_PRIMARY, icon, install};
 use crate::{SurfaceCache, TextureRegistry};
 
+mod guard;
+
 /// Responsive layout measured in logical points.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Breakpoint {
@@ -82,7 +84,6 @@ pub struct StudioApp {
     pub(crate) output: Option<OutputSinkConfig>,
     pub(crate) shortcuts: ShortcutDraft,
     pub(crate) preflight_panel: crate::dialogs::preflight::PreflightPanel,
-    pub(crate) editing_preset_path: Option<PathBuf>,
     pub(crate) preset_name: Option<String>,
     pub(crate) language: Language,
     pub(crate) tbar_last_raw: Option<f32>,
@@ -94,6 +95,7 @@ pub struct StudioApp {
     configured: bool,
     compact_open: bool,
     close_allowed: bool,
+    guard: guard::SessionGuard,
     saving_path: Option<PathBuf>,
     next_dialog_id: u64,
     dialogs: HashMap<u64, FileDialogKind>,
@@ -128,7 +130,6 @@ impl StudioApp {
             output: None,
             shortcuts: ShortcutDraft::default(),
             preflight_panel: crate::dialogs::preflight::PreflightPanel::default(),
-            editing_preset_path: None,
             preset_name: None,
             language: Language::default(),
             tbar_last_raw: None,
@@ -140,6 +141,7 @@ impl StudioApp {
             configured: false,
             compact_open: false,
             close_allowed: false,
+            guard: guard::SessionGuard::default(),
             saving_path: None,
             next_dialog_id: 0,
             dialogs: HashMap::new(),
@@ -208,6 +210,18 @@ impl StudioApp {
         self.breakpoint = Breakpoint::for_width(ctx.content_rect().width());
 
         egui::CentralPanel::default().show(root, |ui| {
+            // Avoid a second action replacing the target underneath a confirmation.
+            if matches!(
+                self.state.open_modal,
+                Some(
+                    ActiveModal::ConfirmInterrupt
+                        | ActiveModal::ConfirmDirtyPreset
+                        | ActiveModal::ConfirmRemoveOnAir { .. }
+                        | ActiveModal::ProtectedInput
+                )
+            ) {
+                ui.disable();
+            }
             self.top_bar(ui, &frame.snapshot);
             self.recovery(ui);
             let space = ui.available_rect_before_wrap();
@@ -551,6 +565,37 @@ impl StudioApp {
 
     pub(crate) fn notice(&mut self, notice: UiNotice) {
         let severity = match &notice {
+            UiNotice::GuardFailed(failure) => {
+                if *failure != crate::GuardFailure::Remove {
+                    self.guard.in_flight = false;
+                }
+                ToastSeverity::Error
+            }
+            UiNotice::SessionClosed => {
+                self.close_allowed = true;
+                return;
+            }
+            UiNotice::SessionReset => {
+                self.guard.in_flight = false;
+                self.state.active_preset_path = None;
+                self.preset_name = None;
+                return;
+            }
+            UiNotice::SessionOpened(path) => {
+                self.guard.in_flight = false;
+                self.state.active_preset_path = Some(path.clone());
+                return;
+            }
+            UiNotice::SessionRestored => {
+                self.guard.in_flight = false;
+                self.state.active_preset_path = None;
+                self.state.recovery_banner_timestamp = None;
+                return;
+            }
+            UiNotice::SessionFailed(_) => {
+                self.guard.in_flight = false;
+                ToastSeverity::Error
+            }
             UiNotice::RecoveryAvailable { timestamp } => {
                 self.state.recovery_banner_timestamp = Some(timestamp.clone());
                 return;
@@ -590,16 +635,16 @@ impl StudioApp {
             }
             match event.kind {
                 StudioEventKind::StudioReset => {
+                    self.cancel_guard();
                     self.output = None;
                     self.state.active_preset_path = None;
                     self.preset_name = None;
                 }
                 StudioEventKind::PresetLoaded { name } => {
+                    self.cancel_guard();
                     self.output = None;
                     self.preset_name = Some(name);
-                    if let Some(path) = self.editing_preset_path.take() {
-                        self.state.active_preset_path = Some(path);
-                    }
+                    self.state.active_preset_path = None;
                 }
                 StudioEventKind::InputRemoved { id, .. } => {
                     self.state
@@ -621,11 +666,24 @@ impl StudioApp {
             }
         }
         for notice in self.backend.poll_notices() {
-            let saved =
-                matches!(&notice, UiNotice::PresetSaved { .. }) && self.saving_path.is_some();
+            let saved = matches!(&notice, UiNotice::PresetSaved { path }
+                if self.saving_path.as_ref().is_some_and(|requested|
+                    requested == path || (requested.extension().is_none() && requested.with_extension("json") == *path)));
+            if matches!(notice, UiNotice::PresetSaved { .. })
+                && self.saving_path.is_some()
+                && !saved
+            {
+                self.cancel_guard();
+                self.saving_path = None;
+                self.notice(UiNotice::GuardFailed(crate::GuardFailure::SaveChanged));
+                continue;
+            }
             if matches!(
                 notice,
-                UiNotice::FileIoError(_) | UiNotice::DispatchFailed(_)
+                UiNotice::FileIoError(_)
+                    | UiNotice::DispatchFailed(_)
+                    | UiNotice::GuardFailed(_)
+                    | UiNotice::SessionFailed(_)
             ) && self.saving_path.take().is_some()
             {
                 self.state.pending_preset_action = None;
@@ -634,6 +692,11 @@ impl StudioApp {
             if saved {
                 self.saving_path = None;
                 if let Some(action) = self.state.pending_preset_action.take() {
+                    if self.backend.snapshot().preset_dirty {
+                        self.notice(UiNotice::GuardFailed(crate::GuardFailure::SaveChanged));
+                        continue;
+                    }
+                    self.guard.preset = self.backend.session_guard().preset;
                     self.perform_preset(action);
                 }
             }
@@ -651,10 +714,7 @@ impl StudioApp {
                 self.core(CoreCommand::SetInputChromaKey { id, config });
             }
         }
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.close_allowed
-            && (snapshot.preset_dirty || self.state.pending_preset_action.is_some())
-        {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.close_allowed {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             if self.state.pending_preset_action.is_none() {
                 self.guard_preset(snapshot, PendingPresetAction::CloseApp);
@@ -705,10 +765,7 @@ impl StudioApp {
                     }
                 }
             }
-            FileDialogKind::OpenPreset => match self.backend.open_preset(&path) {
-                Ok(()) => self.editing_preset_path = Some(path),
-                Err(notice) => self.notice(notice),
-            },
+            FileDialogKind::OpenPreset => self.open_selected(path),
             FileDialogKind::SavePresetAs => self.save_at(path),
             FileDialogKind::SelectTitleImage => self.accept_title_image(result.request_id, &path),
             FileDialogKind::SelectDataSourceFile => {
@@ -766,9 +823,10 @@ impl StudioApp {
     }
 
     pub(crate) fn save(&mut self, save_as: bool) {
-        if self.saving_path.is_some() {
+        if self.saving_path.is_some() || self.guard.in_flight {
             return;
         }
+        self.guard.save_target = self.backend.session_guard().preset;
         if let Some(path) = self.state.active_preset_path.clone().filter(|_| !save_as) {
             self.save_at(path);
         } else {
@@ -777,6 +835,11 @@ impl StudioApp {
     }
 
     fn save_at(&mut self, path: PathBuf) {
+        if self.backend.session_guard().preset != self.guard.save_target {
+            self.cancel_guard();
+            self.notice(UiNotice::GuardFailed(crate::GuardFailure::SaveChanged));
+            return;
+        }
         let name = path
             .file_stem()
             .and_then(|stem| stem.to_str())
@@ -791,32 +854,6 @@ impl StudioApp {
         }
     }
 
-    pub(crate) fn guard_preset(&mut self, snapshot: &StudioSnapshot, action: PendingPresetAction) {
-        if self.state.pending_preset_action.is_some() {
-            return;
-        }
-        if snapshot.preset_dirty {
-            self.state.pending_preset_action = Some(action);
-            self.state.open_modal = Some(ActiveModal::ConfirmDirtyPreset);
-        } else {
-            self.perform_preset(action);
-        }
-    }
-
-    pub(crate) fn perform_preset(&mut self, action: PendingPresetAction) {
-        match action {
-            PendingPresetAction::NewPreset => {
-                if self.core(CoreCommand::ResetStudio) {
-                    self.editing_preset_path = None;
-                    self.state.active_preset_path = None;
-                    self.preset_name = None;
-                }
-            }
-            PendingPresetAction::OpenPreset => self.request_dialog(FileDialogKind::OpenPreset),
-            PendingPresetAction::CloseApp => self.close_allowed = true,
-        }
-    }
-
     fn recovery(&mut self, ui: &mut Ui) {
         if let Some(timestamp) = self.state.recovery_banner_timestamp.clone() {
             ui.horizontal_wrapped(|ui| {
@@ -825,7 +862,8 @@ impl StudioApp {
                     format(Message::DesktopRecovery, &[("timestamp", &timestamp)]),
                 );
                 let result = if ui.button(tr(Message::DesktopRestore)).clicked() {
-                    Some(self.backend.restore_recovery())
+                    self.guard_preset(&self.backend.snapshot(), PendingPresetAction::Restore);
+                    None
                 } else if ui.button(tr(Message::DesktopDiscard)).clicked() {
                     Some(self.backend.discard_recovery())
                 } else {
@@ -886,8 +924,11 @@ impl StudioApp {
             if self.state.modal_key_capture_active {
                 self.state.modal_key_capture_active = false;
             } else if let Some(modal) = self.state.open_modal.take() {
-                if modal == ActiveModal::ConfirmDirtyPreset {
-                    self.state.pending_preset_action = None;
+                if matches!(
+                    modal,
+                    ActiveModal::ConfirmDirtyPreset | ActiveModal::ConfirmInterrupt
+                ) {
+                    self.cancel_guard();
                 }
             } else {
                 self.state.search_query.clear();
@@ -932,9 +973,22 @@ impl StudioApp {
             if focus_guard
                 || matches!(
                     self.state.open_modal,
-                    Some(ActiveModal::ConfirmDirtyPreset | ActiveModal::ConfirmRemoveOnAir { .. })
+                    Some(
+                        ActiveModal::ConfirmDirtyPreset
+                            | ActiveModal::ConfirmInterrupt
+                            | ActiveModal::ProtectedInput
+                            | ActiveModal::ConfirmRemoveOnAir { .. }
+                    )
                 )
             {
+                return;
+            }
+            if key == Key::Q
+                && (modifiers.ctrl || modifiers.mac_cmd)
+                && !modifiers.alt
+                && !modifiers.shift
+            {
+                self.guard_preset(snapshot, PendingPresetAction::CloseApp);
                 return;
             }
             if self.backend.forward_key_event(event) == ShortcutHandled::Unhandled {
@@ -1056,6 +1110,18 @@ impl StudioApp {
 
 fn notice_text(notice: &UiNotice) -> String {
     match notice {
+        UiNotice::GuardFailed(failure) => {
+            use crate::GuardFailure as F;
+            tr(match failure {
+                F::Changed => Message::GuardChanged,
+                F::Busy => Message::GuardBusy,
+                F::Shutdown => Message::GuardShutdownFailed,
+                F::SaveChanged => Message::GuardSaveChanged,
+                F::Remove => Message::GuardRemove,
+            }).into()
+        }
+        UiNotice::SessionFailed(reason) => reason.clone(),
+        UiNotice::SessionClosed | UiNotice::SessionOpened(_) | UiNotice::SessionRestored | UiNotice::SessionReset => String::new(),
         UiNotice::PresetSaved { .. } => tr(Message::DesktopPresetSaved).into(),
         UiNotice::DispatchFailed(UiDispatchError::QueueFull) => {
             tr(Message::DesktopQueueFull).into()

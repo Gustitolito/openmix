@@ -424,6 +424,59 @@ async fn e2e_03_ui_backend_commands_shortcuts_and_preset_roundtrip() {
 
 type WebSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn confirmed_replacement_checks_candidates_and_waits_for_shutdown() {
+    use openmix_ui::{GuardFailure, SessionAction};
+    let studio = boot().await;
+    let backend = studio.backend();
+    let before = backend.session_guard();
+    backend
+        .dispatch_core(CoreCommand::SetFullscreen {
+            output_index: 2,
+            active: true,
+        })
+        .unwrap();
+    assert!(backend.session_guard().is_protected());
+    until(|| backend.snapshot().outputs.fullscreen.output_2_active).await;
+    backend.submit_session(SessionAction::New, before).unwrap();
+    until(|| {
+        backend
+            .poll_notices()
+            .contains(&UiNotice::GuardFailed(GuardFailure::Changed))
+    })
+    .await;
+    let live = backend.session_guard();
+    let dir = tempfile::tempdir().unwrap();
+    let invalid = dir.path().join("broken.json");
+    std::fs::write(&invalid, b"{").unwrap();
+    backend
+        .submit_session(SessionAction::Open(invalid), live)
+        .unwrap();
+    until(|| {
+        backend
+            .poll_notices()
+            .iter()
+            .any(|notice| matches!(notice, UiNotice::SessionFailed(_)))
+    })
+    .await;
+    assert!(backend.snapshot().outputs.fullscreen.output_2_active);
+    assert!(!backend.snapshot().inputs.is_empty());
+    backend
+        .submit_session(SessionAction::New, backend.session_guard())
+        .unwrap();
+    until(|| backend.poll_notices().contains(&UiNotice::SessionReset)).await;
+    assert!(backend.snapshot().inputs.is_empty());
+    assert!(!backend.session_guard().is_protected());
+    backend.submit_session(SessionAction::Close, live).unwrap();
+    until(|| {
+        backend
+            .poll_notices()
+            .contains(&UiNotice::GuardFailed(GuardFailure::Changed))
+    })
+    .await;
+    finish(studio).await;
+}
+
 async fn ws_until(ws: &mut WebSocket, predicate: impl Fn(&Value) -> bool) -> Value {
     timeout(WAIT, async {
         loop {

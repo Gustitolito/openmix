@@ -120,7 +120,7 @@ impl AppUiBackend {
         })
     }
 
-    fn recovery_path(&self) -> Result<PathBuf, UiNotice> {
+    pub(crate) fn recovery_path(&self) -> Result<PathBuf, UiNotice> {
         self.recovery
             .clone()
             .ok_or_else(|| UiNotice::FileIoError("No recovery path configured".into()))
@@ -258,17 +258,41 @@ impl UiBackend for AppUiBackend {
     }
 
     fn open_preset(&self, path: &Path) -> Result<(), UiNotice> {
-        self.send(Request::Open(path.to_owned()))
-            .map_err(UiNotice::DispatchFailed)
+        let mut guard = self.session_guard();
+        guard.outputs.clear();
+        self.submit_session(openmix_ui::SessionAction::Open(path.to_owned()), guard)
+    }
+
+    fn session_guard(&self) -> openmix_ui::GuardStamp {
+        self.gateway.session_guard()
+    }
+
+    fn submit_session(
+        &self,
+        action: openmix_ui::SessionAction,
+        guard: openmix_ui::GuardStamp,
+    ) -> Result<(), UiNotice> {
+        let request = if action == openmix_ui::SessionAction::Restore {
+            Request::RestoreRecovery(guard)
+        } else {
+            Request::Session(action, guard)
+        };
+        self.send(request).map_err(UiNotice::DispatchFailed)
     }
 
     fn save_preset(&self, path: &Path, name: &str) -> Result<(), UiNotice> {
-        self.send(Request::Save(path.to_owned(), name.to_owned()))
-            .map_err(UiNotice::DispatchFailed)
+        self.send(Request::Save(
+            path.to_owned(),
+            name.to_owned(),
+            self.session_guard().preset,
+        ))
+        .map_err(UiNotice::DispatchFailed)
     }
 
     fn restore_recovery(&self) -> Result<(), UiNotice> {
-        self.open_preset(&self.recovery_path()?)
+        let mut guard = self.session_guard();
+        guard.outputs.clear();
+        self.submit_session(openmix_ui::SessionAction::Restore, guard)
     }
 
     fn discard_recovery(&self) -> Result<(), UiNotice> {

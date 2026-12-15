@@ -15,7 +15,7 @@ use openmix_core::{
     StudioEvent, StudioPreset, StudioSnapshot, StudioStore, TestPatternKind, deserialize_preset,
     serialize_preset,
 };
-use openmix_ui::{CaptureDeviceOption, UiNotice};
+use openmix_ui::{CaptureDeviceOption, GuardStamp, SessionAction, UiNotice};
 use openmix_video::{
     CallServerConfig, CoreCommandSender, VideoCommand, VideoEngine, VideoError, VideoEvent,
     VideoTelemetrySnapshot,
@@ -31,14 +31,18 @@ use crate::{
 const MAX_PRESET_BYTES: u64 = 16 * 1024 * 1024;
 type JpegFrame = (u64, Arc<[u8]>);
 
+mod safety;
+use safety::{OutputGuard, Replacement, SessionWork};
+
 #[derive(Debug)]
 pub(crate) enum Request {
     VirtualCamera(VirtualCameraConfig, oneshot::Sender<Result<(), ApiError>>),
     Core(Box<CoreCommand>, Option<oneshot::Sender<DispatchResult>>),
     Audio(AudioCommand),
     Video(Box<VideoCommand>),
-    Open(PathBuf),
-    Save(PathBuf, String),
+    Session(SessionAction, GuardStamp),
+    RestoreRecovery(GuardStamp),
+    Save(PathBuf, String, u64),
     DiscardRecovery(PathBuf),
     RefreshPreflight,
     Relink {
@@ -61,6 +65,7 @@ pub(crate) struct Gateway {
     events: broadcast::Sender<StudioEvent>,
     preset_name: Mutex<Option<String>>,
     ticks: watch::Sender<u64>,
+    guard: Mutex<OutputGuard>,
 }
 
 impl Gateway {
@@ -83,6 +88,7 @@ impl Gateway {
                 plugins: watch::Sender::new(Arc::default()),
                 cameras: watch::Sender::new(Arc::default()),
                 jpeg: Arc::default(),
+                guard: Mutex::new(OutputGuard::new(&snapshot)),
                 store: StudioStore::new(snapshot),
                 commands,
                 events,
@@ -94,12 +100,16 @@ impl Gateway {
     }
 
     pub(crate) fn send(&self, request: Request) -> Result<(), ApiDispatchError> {
-        self.commands
-            .try_send(request)
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => ApiDispatchError::QueueFull,
-                mpsc::error::TrySendError::Closed(_) => ApiDispatchError::Closed,
-            })
+        let slot = self.commands.try_reserve().map_err(|error| match error {
+            mpsc::error::TrySendError::Full(_) => ApiDispatchError::QueueFull,
+            mpsc::error::TrySendError::Closed(_) => ApiDispatchError::Closed,
+        })?;
+        let flags = request.output_flags();
+        if !flags.is_empty() {
+            self.guard.lock().enqueue(flags)?;
+        }
+        slot.send(request);
+        Ok(())
     }
 }
 
@@ -298,6 +308,7 @@ impl CoreCommandSender for Gateway {
 }
 
 pub(crate) struct Actor {
+    session: SessionWork,
     engine: StudioEngine,
     audio: Arc<AudioBridge>,
     video: VideoEngine,
@@ -328,9 +339,11 @@ impl Actor {
             video = video.with_call_server_config(call_server.clone());
         }
         let video = video.build(gateway.snapshot(), config.outputs.clone())?;
+        gateway.guard.lock().stamp.preset = engine.preset_revision();
         gateway.plugins.send_replace(video.plugin_status());
         gateway.cameras.send_replace(video.ptz_discovery_snapshot());
         Ok(Self {
+            session: SessionWork::default(),
             engine,
             audio,
             video,
@@ -348,10 +361,13 @@ impl Actor {
         self.refresh_preflight();
         let mut ticks = self.gateway.ticks.subscribe();
         let mut previous_us = 0;
+        let mut session_poll = tokio::time::interval(Duration::from_millis(20));
+        session_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 biased;
                 () = stop.cancelled() => break,
+                _ = session_poll.tick() => self.poll_session().await,
                 result = ticks.changed() => {
                     if result.is_err() { break; }
                     let now_us = *ticks.borrow_and_update();
@@ -360,7 +376,9 @@ impl Actor {
                 }
                 request = commands.recv() => {
                     let Some(request) = request else { break; };
+                    let flags = request.output_flags();
                     self.request(request).await;
+                    self.gateway.finish_output_request(flags);
                 }
             }
         }
@@ -422,6 +440,7 @@ impl Actor {
     }
 
     fn apply(&mut self, command: CoreCommand) -> DispatchResult {
+        self.check_protected_command(&command)?;
         let name = match &command {
             CoreCommand::LoadPreset { preset } => Some(Some(preset.metadata.name.clone())),
             CoreCommand::ResetStudio => Some(None),
@@ -446,6 +465,11 @@ impl Actor {
             if crate::preflight::inputs_changed(&previous, &snapshot) {
                 self.gateway.preflight.invalidate();
             }
+            self.gateway.guard.lock().publish(
+                &snapshot,
+                self.engine.preset_revision(),
+                self.gateway.snapshot(),
+            );
             self.audio.sync_captures(&snapshot);
             self.gateway.store.publish_snapshot(snapshot.clone());
             let _ = self.video.notify_snapshot(snapshot);
@@ -481,6 +505,17 @@ impl Actor {
                 if let Some(reply) = reply {
                     let _ = reply.send(result);
                 } else if let Err(error) = result {
+                    if let ApiDispatchError::Core(reason) = &error {
+                        match reason {
+                            openmix_core::CoreError::ProtectedInput => self
+                                .ui
+                                .notice(UiNotice::GuardFailed(openmix_ui::GuardFailure::Remove)),
+                            openmix_core::CoreError::ProtectedOutput => self
+                                .ui
+                                .notice(UiNotice::GuardFailed(openmix_ui::GuardFailure::Changed)),
+                            _ => {}
+                        }
+                    }
                     tracing::debug!(%error, "Studio command rejected");
                 }
             }
@@ -499,33 +534,17 @@ impl Actor {
                     let _ = reply.send(self.configure_virtual_camera(config));
                 }
             }
-            Request::Open(path) => {
-                match tokio::task::spawn_blocking(move || load_preset(&path)).await {
-                    Ok(Ok(preset)) => {
-                        if let Err(error) = self.apply(CoreCommand::LoadPreset {
-                            preset: Box::new(preset),
-                        }) {
-                            self.ui.notice(UiNotice::FileIoError(error.to_string()));
-                        }
-                    }
-                    Ok(Err(error)) => self.ui.notice(UiNotice::FileIoError(error.to_string())),
-                    Err(error) => self.ui.notice(UiNotice::FileIoError(error.to_string())),
-                }
-            }
-            Request::Save(path, name) => {
-                let preset = StudioPreset::from_snapshot(self.engine.state(), &name, "");
-                let destination = path.clone();
-                match tokio::task::spawn_blocking(move || save_preset(&destination, &preset)).await
-                {
-                    Ok(Ok(())) => {
-                        *self.gateway.preset_name.lock() = Some(name);
-                        let _ = self.apply(CoreCommand::MarkPresetSaved);
-                        self.ui.notice(UiNotice::PresetSaved { path });
-                    }
-                    Ok(Err(error)) => self.ui.notice(UiNotice::FileIoError(error.to_string())),
-                    Err(error) => self.ui.notice(UiNotice::FileIoError(error.to_string())),
-                }
-            }
+            Request::Session(action, guard) => match action {
+                SessionAction::New => self.begin_replacement(Replacement::New, guard),
+                SessionAction::Close => self.begin_replacement(Replacement::Close, guard),
+                SessionAction::Open(path) => self.read_candidate(path, guard, false),
+                SessionAction::Restore => unreachable!("recovery uses its own request"),
+            },
+            Request::RestoreRecovery(guard) => match self.ui.recovery_path() {
+                Ok(path) => self.read_candidate(path, guard, true),
+                Err(error) => self.ui.notice(error),
+            },
+            Request::Save(path, name, preset) => self.save_session(path, name, preset),
             Request::DiscardRecovery(path) => {
                 if let Err(error) = tokio::fs::remove_file(path).await
                     && error.kind() != std::io::ErrorKind::NotFound

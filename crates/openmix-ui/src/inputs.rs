@@ -554,7 +554,9 @@ impl StudioApp {
                 });
         });
         if ui.button(tr(Message::DesktopRemoveInput)).clicked() {
-            if on_air || snapshot.is_visible_on_any_output(id) {
+            if self.backend.session_guard().is_protected() && snapshot.input_feeds_output(id) {
+                self.state.open_modal = Some(ActiveModal::ProtectedInput);
+            } else if on_air || snapshot.is_visible_on_any_output(id) {
                 self.state.open_modal = Some(ActiveModal::ConfirmRemoveOnAir { input_id: id });
             } else {
                 self.core(CoreCommand::RemoveInput { id });

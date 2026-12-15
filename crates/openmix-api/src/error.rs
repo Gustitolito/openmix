@@ -158,7 +158,9 @@ const fn core_classification(error: &openmix_core::CoreError) -> (StatusCode, &'
         CoreError::InputNotFound(_) => (StatusCode::NOT_FOUND, "InputNotFound"),
         CoreError::EmptyPreview { .. } => (StatusCode::CONFLICT, "EmptyPreview"),
         CoreError::TransitionInProgress { .. } => (StatusCode::CONFLICT, "TransitionInProgress"),
-        CoreError::OverlayChannelBusy { .. }
+        CoreError::ProtectedOutput
+        | CoreError::ProtectedInput
+        | CoreError::OverlayChannelBusy { .. }
         | CoreError::NoActiveTransition { .. }
         | CoreError::NoPreviousOverlayInput { .. } => (StatusCode::CONFLICT, "CoreConflict"),
         CoreError::UnsupportedOnAuxMix { .. } => (StatusCode::UNPROCESSABLE_ENTITY, "Unsupported"),

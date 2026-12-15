@@ -166,7 +166,7 @@ impl StudioSnapshot {
 
     /// Inputs directly visible on the Main Program output: Main Program, both sides of an
     /// active Main transition, and inputs on overlays in `TransitionIn | OnAir | TransitionOut`.
-    fn main_output_roots(&self) -> Vec<InputId> {
+    pub(crate) fn main_output_roots(&self) -> Vec<InputId> {
         let main = self.mix(MixId::Main);
         let mut roots: Vec<InputId> = main.program.into_iter().collect();
         if let Some(transition) = &main.active_transition {

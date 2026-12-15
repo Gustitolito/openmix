@@ -1910,6 +1910,120 @@ fn preview_pfl_toggles_headphone_solo() {
 }
 
 #[test]
+fn live_session_consent_defaults_to_cancel_and_expires_on_change() {
+    for action in [
+        PendingPresetAction::NewPreset,
+        PendingPresetAction::CloseApp,
+        PendingPresetAction::Restore,
+    ] {
+        let mut h = Harness::new(0);
+        h.backend.snapshot.lock().unwrap().outputs.recording.active = true;
+        h.app.guard_preset(&h.backend.snapshot(), action);
+        h.idle();
+        assert_eq!(h.app.state.open_modal, Some(ActiveModal::ConfirmInterrupt));
+        h.key(Key::Escape, Modifiers::NONE);
+        assert!(h.backend.sessions.lock().unwrap().is_empty());
+        h.app.guard_preset(&h.backend.snapshot(), action);
+        h.idle();
+        h.backend
+            .snapshot
+            .lock()
+            .unwrap()
+            .outputs
+            .iso_recorder
+            .active = true;
+        h.idle();
+        h.click_text("Stop outputs and continue");
+        assert!(h.backend.sessions.lock().unwrap().is_empty());
+        h.click_text("Cancel");
+        h.app.guard_preset(&h.backend.snapshot(), action);
+        h.idle();
+        h.click_text("Stop outputs and continue");
+        h.idle();
+        assert_eq!(h.backend.sessions.lock().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn picker_and_save_completion_recheck_output_activity() {
+    let mut h = Harness::new(0);
+    h.app
+        .guard_preset(&h.backend.snapshot(), PendingPresetAction::OpenPreset);
+    let picker = h.backend.file_requests.lock().unwrap().pop().unwrap();
+    h.backend
+        .snapshot
+        .lock()
+        .unwrap()
+        .outputs
+        .fullscreen
+        .output_2_active = true;
+    h.backend
+        .file_results
+        .lock()
+        .unwrap()
+        .push(FileDialogResult {
+            request_id: picker.request_id,
+            kind: picker.kind,
+            path: Some("replacement.json".into()),
+        });
+    h.idle();
+    assert_eq!(h.app.state.open_modal, Some(ActiveModal::ConfirmInterrupt));
+    h.click_text("Cancel");
+    assert!(h.backend.sessions.lock().unwrap().is_empty());
+    h.backend.snapshot.lock().unwrap().preset_dirty = true;
+    let path = PathBuf::from("current.json");
+    h.app.state.active_preset_path = Some(path.clone());
+    h.app
+        .guard_preset(&h.backend.snapshot(), PendingPresetAction::CloseApp);
+    h.idle();
+    h.click_text("Save");
+    h.backend.snapshot.lock().unwrap().preset_dirty = false;
+    h.backend
+        .notices
+        .lock()
+        .unwrap()
+        .push(UiNotice::PresetSaved { path });
+    h.idle();
+    assert_eq!(h.app.state.open_modal, Some(ActiveModal::ConfirmInterrupt));
+    assert!(h.backend.sessions.lock().unwrap().is_empty());
+}
+
+#[test]
+fn failed_or_cancelled_save_aborts_the_destructive_action() {
+    for cancel in [false, true] {
+        let mut h = Harness::new(0);
+        h.backend.snapshot.lock().unwrap().preset_dirty = true;
+        h.backend.snapshot.lock().unwrap().outputs.recording.active = true;
+        h.app
+            .guard_preset(&h.backend.snapshot(), PendingPresetAction::NewPreset);
+        h.idle();
+        h.click_text("Save");
+        let picker = h.backend.file_requests.lock().unwrap().pop().unwrap();
+        h.backend
+            .file_results
+            .lock()
+            .unwrap()
+            .push(FileDialogResult {
+                request_id: picker.request_id,
+                kind: picker.kind,
+                path: (!cancel).then(|| PathBuf::from("save.json")),
+            });
+        h.idle();
+        if !cancel {
+            h.backend
+                .notices
+                .lock()
+                .unwrap()
+                .push(UiNotice::SessionFailed("failed".into()));
+            h.idle();
+        }
+        assert!(h.app.state.pending_preset_action.is_none());
+        assert!(h.app.state.open_modal.is_none());
+        assert!(h.backend.sessions.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
 fn normalized_save_as_completes_pending_preset_actions() {
     for action in [
         PendingPresetAction::NewPreset,
@@ -1938,6 +2052,7 @@ fn normalized_save_as_completes_pending_preset_actions() {
         assert_eq!(h.app.state.pending_preset_action, Some(action));
 
         let normalized = PathBuf::from("my-preset.json");
+        h.backend.snapshot.lock().unwrap().preset_dirty = false;
         h.backend
             .notices
             .lock()
@@ -1947,12 +2062,14 @@ fn normalized_save_as_completes_pending_preset_actions() {
             });
         h.frame(Vec::new());
         assert_eq!(h.app.state.pending_preset_action, None, "{action:?}");
+        h.frame(Vec::new()); // Writer completion is acknowledged separately.
         let requests = std::mem::take(&mut *h.backend.file_requests.lock().unwrap());
         match action {
             PendingPresetAction::NewPreset => {
                 assert_eq!(h.take(), [CoreCommand::ResetStudio]);
                 assert_eq!(h.app.state.active_preset_path, None);
             }
+            PendingPresetAction::Restore => unreachable!(),
             PendingPresetAction::OpenPreset => {
                 assert!(
                     matches!(requests.as_slice(), [request] if request.kind == FileDialogKind::OpenPreset)

@@ -49,6 +49,7 @@ impl StudioApp {
             ActiveModal::ConfirmDirtyPreset => Message::DesktopUnsavedPreset,
             ActiveModal::ConfirmRemoveOnAir { .. } => Message::DesktopRemoveLive,
             ActiveModal::About => Message::DesktopAbout,
+            ActiveModal::ConfirmInterrupt | ActiveModal::ProtectedInput => Message::GuardTitle,
         };
         let mut open = true;
         egui::Window::new(tr(title))
@@ -90,8 +91,11 @@ impl StudioApp {
         if !open {
             self.state.open_modal = None;
             self.state.modal_key_capture_active = false;
-            if modal == ActiveModal::ConfirmDirtyPreset {
-                self.state.pending_preset_action = None;
+            if matches!(
+                modal,
+                ActiveModal::ConfirmDirtyPreset | ActiveModal::ConfirmInterrupt
+            ) {
+                self.cancel_guard();
             }
         }
     }
@@ -120,6 +124,9 @@ impl StudioApp {
     fn modal_body(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, modal: ActiveModal) {
         match modal {
             ActiveModal::Preflight => self.preflight_panel(ui, snapshot),
+            ActiveModal::ConfirmInterrupt | ActiveModal::ProtectedInput => {
+                self.interrupt_dialog(ui, modal)
+            }
             ActiveModal::AddInput => self.add_modal(ui, snapshot),
             ActiveModal::Ptz { input_id } => self.ptz_controller(ui, snapshot, input_id),
             ActiveModal::Browser { input_id } => self.browser_controls(ui, snapshot, input_id),
@@ -152,7 +159,7 @@ impl StudioApp {
                     }
                     if ui.button(tr(Message::Cancel)).clicked() {
                         self.state.open_modal = None;
-                        self.state.pending_preset_action = None;
+                        self.cancel_guard();
                     }
                 });
             }

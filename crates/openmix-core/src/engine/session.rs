@@ -30,12 +30,18 @@ impl StudioEngine {
             CoreCommand::LoadPreset { preset } => {
                 let name = preset.metadata.name.clone();
                 let mut candidate = build_state(*preset)?;
+                if self.state.has_protected_output() {
+                    return Err(CoreError::ProtectedOutput);
+                }
                 // Spec §5.2: loading a preset rewinds the ephemeral clock.
                 candidate.clock_us = 0;
                 self.replace_state(candidate, tx);
                 tx.event(StudioEventKind::PresetLoaded { name });
             }
             CoreCommand::ResetStudio => {
+                if self.state.has_protected_output() {
+                    return Err(CoreError::ProtectedOutput);
+                }
                 let mut candidate = StudioSnapshot::new(ProductionSettings::default());
                 // Reset keeps `clock_us` so timestamps stay monotonic.
                 candidate.clock_us = self.state.clock_us;
