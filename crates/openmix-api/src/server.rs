@@ -6,7 +6,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     net::TcpListener,
@@ -51,6 +51,7 @@ impl ApiServerHandle {
 
 #[derive(Debug)]
 pub(crate) struct ServerState {
+    pub started_at: Instant,
     pub config: ApiConfig,
     pub shortcuts: ShortcutEngine,
     pub shutdown: CancellationToken,
@@ -141,6 +142,7 @@ impl ApiServer {
             )
         });
         let state = Arc::new(ServerState {
+            started_at: Instant::now(),
             connections: Arc::new(Semaphore::new(
                 config.max_connections.min(Semaphore::MAX_PERMITS),
             )),

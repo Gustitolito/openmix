@@ -2,6 +2,11 @@
 #![warn(missing_debug_implementations)]
 //! External control protocols and shortcut configuration.
 
+/// Version of the frozen v1 wire contract.
+pub const API_CONTRACT_VERSION: &str = "1.0";
+/// Major version used in HTTP paths and response headers.
+pub const API_MAJOR_VERSION: u32 = 1;
+
 pub mod auth;
 pub mod config;
 pub mod error;

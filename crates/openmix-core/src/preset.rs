@@ -1,6 +1,8 @@
 //! Versioned, deterministic JSON & TOML preset persistence and transactional
 //! preset validation.
 
+mod migrate;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -31,6 +33,24 @@ use crate::visual::{
 pub const PRESET_FORMAT_ID: &str = "openmix-preset";
 /// Current (maximum supported) preset schema version.
 pub const PRESET_SCHEMA_VERSION: u32 = 1;
+/// Oldest preset schema accepted by the loader.
+pub const MIN_SUPPORTED_PRESET_SCHEMA_VERSION: u32 = 1;
+
+/// Schema changes performed while loading a preset, in application order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresetMigrationReport {
+    pub source_schema_version: u32,
+    pub target_schema_version: u32,
+    pub steps_applied: Vec<String>,
+    pub normalized_legacy_fields: Vec<String>,
+}
+
+/// A validated, canonical preset and its migration report.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoadedPreset {
+    pub preset: StudioPreset,
+    pub report: PresetMigrationReport,
+}
 
 /// On-disk preset encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -396,6 +416,15 @@ fn visit_dsp(d: &mut AudioDspConfig, f: &mut FloatVisitor<'_>) -> Result<(), Cor
 }
 
 fn visit_input(input: &mut InputPreset, f: &mut FloatVisitor<'_>) -> Result<(), CoreError> {
+    if let Some(ptz) = &mut input.ptz {
+        f("ptz.default_speed", &mut ptz.default_speed)?;
+        for preset in &mut ptz.presets {
+            f("ptz.preset.pan", &mut preset.pan)?;
+            f("ptz.preset.tilt", &mut preset.tilt)?;
+            f("ptz.preset.zoom", &mut preset.zoom)?;
+            f("ptz.preset.recall_speed", &mut preset.recall_speed)?;
+        }
+    }
     f("playback_rate", &mut input.playback.playback_rate)?;
     visit_transform(&mut input.transform, f)?;
     visit_crop(&mut input.crop, f)?;
@@ -488,14 +517,12 @@ pub fn serialize_preset(preset: &StudioPreset, format: PresetFormat) -> Result<S
     })
 }
 
-/// Parses a preset. Header, bounds, and referential checks run on `LoadPreset`
-/// (or [`StudioPreset::validate`]).
+/// Loads, canonicalizes and validates a preset through the migration pipeline.
 pub fn deserialize_preset(raw: &str, format: PresetFormat) -> Result<StudioPreset, CoreError> {
-    let result = match format {
-        PresetFormat::Json => serde_json::from_str(raw).map_err(|e| e.to_string()),
-        PresetFormat::Toml => toml::from_str(raw).map_err(|e| e.to_string()),
-    };
-    result.map_err(|message| CoreError::PresetParseError { format, message })
+    match format {
+        PresetFormat::Json => StudioPreset::from_json(raw),
+        PresetFormat::Toml => StudioPreset::from_toml(raw),
+    }
 }
 
 fn invalid(reason: impl Into<String>) -> CoreError {
@@ -504,31 +531,19 @@ fn invalid(reason: impl Into<String>) -> CoreError {
     }
 }
 
-fn check_header(metadata: &PresetMetadata) -> Result<(), CoreError> {
-    if metadata.format != PRESET_FORMAT_ID {
+fn check_header(format: &str, version: u32) -> Result<(), CoreError> {
+    if format != PRESET_FORMAT_ID {
         return Err(invalid(format!(
-            "metadata.format is '{}', expected '{PRESET_FORMAT_ID}'",
-            metadata.format
+            "metadata.format is '{format}', expected '{PRESET_FORMAT_ID}'"
         )));
     }
-    if metadata.schema_version > PRESET_SCHEMA_VERSION {
+    if !(MIN_SUPPORTED_PRESET_SCHEMA_VERSION..=PRESET_SCHEMA_VERSION).contains(&version) {
         return Err(CoreError::UnsupportedPresetVersion {
-            found: metadata.schema_version,
+            found: version,
             max_supported: PRESET_SCHEMA_VERSION,
         });
     }
-    if metadata.schema_version == 0 {
-        return Err(invalid(
-            "metadata.schema_version 0 is not a valid schema version",
-        ));
-    }
     Ok(())
-}
-
-/// Deterministic schema migrations from older versions up to `PRESET_SCHEMA_VERSION`.
-/// Version 1 is the first published schema, so there is nothing to migrate yet.
-fn migrate(preset: StudioPreset) -> StudioPreset {
-    preset
 }
 
 fn check_input(input: &InputPreset, index: usize) -> Result<(), CoreError> {
@@ -710,9 +725,8 @@ fn check_globals(preset: &StudioPreset) -> Result<(), CoreError> {
 
 /// Validates a preset and builds the corresponding clean studio state
 /// (revision/clock zeroed, every ephemeral field reset). Never touches an engine.
-pub(crate) fn build_state(preset: StudioPreset) -> Result<StudioSnapshot, CoreError> {
-    check_header(&preset.metadata)?;
-    let mut preset = migrate(preset);
+pub(crate) fn build_state(mut preset: StudioPreset) -> Result<StudioSnapshot, CoreError> {
+    check_header(&preset.metadata.format, preset.metadata.schema_version)?;
     preset.canonicalize_floats()?;
     preset.production.validate()?;
 

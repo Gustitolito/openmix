@@ -1,0 +1,1144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OpenMix Studio Preset v1",
+  "description": "JSON representation of OpenMix schema v1, including defaulted fields that older v1 presets may omit. Runtime validation also checks ranges, ordered slots, references, and feedback cycles.",
+  "type": "object",
+  "properties": {
+    "replay": {"$ref": "#/$defs/ReplayPreset"},
+    "metadata": {"$ref": "#/$defs/PresetMetadata"},
+    "production": {"$ref": "#/$defs/ProductionSettings"},
+    "inputs": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/InputPreset"}
+    },
+    "data_sources": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/DataSourcePreset"}
+    },
+    "data_bindings": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/DataFieldBinding"}
+    },
+    "switcher": {"$ref": "#/$defs/SwitcherPreset"},
+    "overlays": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/OverlayPreset"},
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "transitions": {"$ref": "#/$defs/TransitionBankState"},
+    "audio": {"$ref": "#/$defs/AudioControlState"},
+    "dynamic_slots": {"$ref": "#/$defs/DynamicSlotsState"},
+    "outputs_config": {"$ref": "#/$defs/OutputsConfigPreset"}
+  },
+  "required": ["metadata", "production", "inputs", "switcher", "overlays", "transitions", "audio", "dynamic_slots", "outputs_config"],
+  "$defs": {
+    "AppAudioTarget": {
+      "type": "object",
+      "properties": {
+        "process_name": {"type": "string"},
+        "pid": {
+          "anyOf": [
+            {"type": "integer", "minimum": 0, "maximum": 4294967295},
+            {"type": "null"}
+          ]
+        },
+        "window_title": {
+          "anyOf": [
+            {"type": "string"},
+            {"type": "null"}
+          ]
+        },
+        "exclude_target": {"type": "boolean"}
+      }
+    },
+    "AspectFitMode": {
+      "type": "string",
+      "enum": ["Letterbox", "Cover", "Stretch", "PixelExact"]
+    },
+    "AudioBusId": {
+      "type": "string",
+      "enum": ["Master", "BusA", "BusB", "BusC", "BusD", "BusE", "BusF", "BusG"]
+    },
+    "AudioBusRouting": {
+      "type": "string",
+      "description": "Bitflags string, for example MASTER | BUS_A. An empty string represents no buses."
+    },
+    "AudioBusState": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/AudioBusId"},
+        "name": {"type": "string"},
+        "enabled": {"type": "boolean"},
+        "volume": {"type": "number"},
+        "gain_db": {"type": "number"},
+        "muted": {"type": "boolean"},
+        "solo": {"type": "boolean"},
+        "send_to_master": {"type": "boolean"},
+        "dsp": {"$ref": "#/$defs/AudioDspConfig"}
+      },
+      "required": ["id", "name", "enabled", "volume", "gain_db", "muted", "solo", "send_to_master", "dsp"]
+    },
+    "AudioChannelMode": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": ["Stereo", "MonoSum", "LeftOnly", "RightOnly", "SwapLR"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "CustomMatrix": {
+              "type": "array",
+              "items": {"$ref": "#/$defs/ChannelMatrixEntry"}
+            }
+          },
+          "required": ["CustomMatrix"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AudioControlState": {
+      "type": "object",
+      "properties": {
+        "buses": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/AudioBusState"},
+          "minItems": 8,
+          "maxItems": 8
+        },
+        "headphones": {"$ref": "#/$defs/HeadphonesState"}
+      },
+      "required": ["buses", "headphones"]
+    },
+    "AudioDspConfig": {
+      "type": "object",
+      "properties": {
+        "hpf_enabled": {"type": "boolean"},
+        "hpf_freq_hz": {"type": "number"},
+        "eq_enabled": {"type": "boolean"},
+        "eq_low_gain_db": {"type": "number"},
+        "eq_mid_gain_db": {"type": "number"},
+        "eq_high_gain_db": {"type": "number"},
+        "gate_enabled": {"type": "boolean"},
+        "gate_threshold_db": {"type": "number"},
+        "comp_enabled": {"type": "boolean"},
+        "comp_threshold_db": {"type": "number"},
+        "comp_ratio": {"type": "number"},
+        "limiter_enabled": {"type": "boolean"},
+        "limiter_ceiling_db": {"type": "number"}
+      },
+      "required": ["hpf_enabled", "hpf_freq_hz", "eq_enabled", "eq_low_gain_db", "eq_mid_gain_db", "eq_high_gain_db", "gate_enabled", "gate_threshold_db", "comp_enabled", "comp_threshold_db", "comp_ratio", "limiter_enabled", "limiter_ceiling_db"]
+    },
+    "BorderConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "thickness_px": {"type": "number"},
+        "color_rgba": {
+          "type": "array",
+          "items": {"type": "integer", "minimum": 0, "maximum": 255},
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "corner_radius_px": {"type": "number"}
+      },
+      "required": ["enabled", "thickness_px", "color_rgba", "corner_radius_px"]
+    },
+    "CallReturnAudio": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "mode": {"const": "mix_minus"},
+            "bus": {"$ref": "#/$defs/AudioBusId"}
+          },
+          "required": ["mode", "bus"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mode": {"const": "bus"},
+            "bus": {"$ref": "#/$defs/AudioBusId"}
+          },
+          "required": ["mode", "bus"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mode": {"const": "muted"}
+          },
+          "required": ["mode"]
+        }
+      ]
+    },
+    "CallVideoPreset": {
+      "type": "string",
+      "enum": ["low360p30", "standard540p30", "high720p30"]
+    },
+    "ChannelMatrixEntry": {
+      "type": "object",
+      "properties": {
+        "source_channel": {"type": "integer", "minimum": 0, "maximum": 255},
+        "dest_channel": {"type": "integer", "minimum": 0, "maximum": 255},
+        "gain": {"type": "number"}
+      },
+      "required": ["source_channel", "dest_channel", "gain"]
+    },
+    "ChromaKeyConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "key_color_rgb": {
+          "type": "array",
+          "items": {"type": "integer", "minimum": 0, "maximum": 255},
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "similarity": {"type": "number"},
+        "smoothness": {"type": "number"},
+        "spill_suppression": {"type": "number"}
+      },
+      "required": ["enabled", "key_color_rgb", "similarity", "smoothness", "spill_suppression"]
+    },
+    "ColorCorrectionConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "lift": {
+          "type": "array",
+          "items": {"type": "number"},
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "gamma": {
+          "type": "array",
+          "items": {"type": "number"},
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "gain": {
+          "type": "array",
+          "items": {"type": "number"},
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "brightness": {"type": "number"},
+        "contrast": {"type": "number"},
+        "saturation": {"type": "number"},
+        "hue_deg": {"type": "number"}
+      },
+      "required": ["enabled", "lift", "gamma", "gain", "brightness", "contrast", "saturation", "hue_deg"]
+    },
+    "CropRect": {
+      "type": "object",
+      "properties": {
+        "left": {"type": "number"},
+        "top": {"type": "number"},
+        "right": {"type": "number"},
+        "bottom": {"type": "number"}
+      },
+      "required": ["left", "top", "right", "bottom"]
+    },
+    "DataBindingTargetKind": {
+      "type": "string",
+      "enum": ["Text", "Color", "Image"]
+    },
+    "DataFieldBinding": {
+      "type": "object",
+      "properties": {
+        "input_id": {"$ref": "#/$defs/InputId"},
+        "field_name": {"type": "string"},
+        "target_kind": {"$ref": "#/$defs/DataBindingTargetKind"},
+        "source_id": {"$ref": "#/$defs/DataSourceId"},
+        "selector": {"type": "string"},
+        "format_template": {"type": "string"},
+        "fallback": {"type": "string"}
+      },
+      "required": ["input_id", "field_name", "target_kind", "source_id", "selector"]
+    },
+    "DataSourceId": {"type": "string", "format": "uuid"},
+    "DataSourceKind": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "json_file"},
+            "path": {"type": "string"},
+            "poll_interval_ms": {"type": "integer", "minimum": 0, "maximum": 4294967295}
+          },
+          "required": ["kind", "path"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "csv_file"},
+            "path": {"type": "string"},
+            "delimiter": {"type": "string", "minLength": 1, "maxLength": 1},
+            "has_header": {"type": "boolean"},
+            "poll_interval_ms": {"type": "integer", "minimum": 0, "maximum": 4294967295}
+          },
+          "required": ["kind", "path", "has_header"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "http_json"},
+            "url": {"type": "string"},
+            "poll_interval_ms": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+            "headers": {
+              "type": "object",
+              "additionalProperties": {"type": "string"}
+            }
+          },
+          "required": ["kind", "url"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "web_socket_json"},
+            "url": {"type": "string"}
+          },
+          "required": ["kind", "url"]
+        }
+      ]
+    },
+    "DataSourcePreset": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/DataSourceId"},
+        "name": {"type": "string"},
+        "enabled": {"type": "boolean"},
+        "kind": {"$ref": "#/$defs/DataSourceKind"},
+        "selected_row": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615}
+      },
+      "required": ["id", "name", "enabled", "kind"]
+    },
+    "DynamicSlotsState": {
+      "type": "object",
+      "properties": {
+        "inputs": {
+          "type": "object",
+          "propertyNames": {"pattern": "^[1-4]$"},
+          "additionalProperties": {"$ref": "#/$defs/InputId"}
+        },
+        "values": {
+          "type": "array",
+          "items": {"type": "string"},
+          "minItems": 4,
+          "maxItems": 4
+        }
+      },
+      "required": ["inputs", "values"]
+    },
+    "FrameRate": {
+      "type": "object",
+      "properties": {
+        "num": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "den": {"type": "integer", "minimum": 0, "maximum": 4294967295}
+      },
+      "required": ["num", "den"]
+    },
+    "HeadphonesState": {
+      "type": "object",
+      "properties": {
+        "volume": {"type": "number"},
+        "muted": {"type": "boolean"},
+        "solo_mode": {"$ref": "#/$defs/SoloMode"},
+        "monitor_bus": {"$ref": "#/$defs/AudioBusId"}
+      },
+      "required": ["volume", "muted", "solo_mode", "monitor_bus"]
+    },
+    "InputAudioPreset": {
+      "type": "object",
+      "properties": {
+        "has_audio": {"type": "boolean"},
+        "volume": {"type": "number"},
+        "gain_db": {"type": "number"},
+        "balance": {"type": "number"},
+        "muted": {"type": "boolean"},
+        "solo": {"type": "boolean"},
+        "solo_pfl": {"type": "boolean"},
+        "auto_mix": {"type": "boolean"},
+        "buses": {"$ref": "#/$defs/AudioBusRouting"},
+        "delay_ms": {"type": "integer", "minimum": 0, "maximum": 65535},
+        "channel_mode": {"$ref": "#/$defs/AudioChannelMode"},
+        "dsp": {"$ref": "#/$defs/AudioDspConfig"}
+      },
+      "required": ["has_audio", "volume", "gain_db", "balance", "muted", "solo", "solo_pfl", "auto_mix", "buses", "delay_ms", "channel_mode", "dsp"]
+    },
+    "InputCategory": {
+      "type": "string",
+      "enum": ["None", "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink"]
+    },
+    "InputDynamicFields": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "object",
+          "additionalProperties": {"type": "string"}
+        },
+        "image": {
+          "type": "object",
+          "additionalProperties": {"type": "string"}
+        },
+        "color": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {"type": "integer", "minimum": 0, "maximum": 255},
+            "minItems": 4,
+            "maxItems": 4
+          }
+        },
+        "hidden_fields": {
+          "type": "array",
+          "items": {"type": "string"}
+        }
+      },
+      "required": ["text", "image", "color"]
+    },
+    "InputId": {"type": "string", "format": "uuid"},
+    "InputPreset": {
+      "type": "object",
+      "properties": {
+        "ptz": {
+          "anyOf": [
+            {"$ref": "#/$defs/PtzConfig"},
+            {"type": "null"}
+          ]
+        },
+        "id": {"$ref": "#/$defs/InputId"},
+        "slot": {"$ref": "#/$defs/SlotNumber"},
+        "title": {"type": "string"},
+        "short_title": {"type": "string"},
+        "category": {"$ref": "#/$defs/InputCategory"},
+        "source": {"$ref": "#/$defs/InputSourceConfig"},
+        "playback": {"$ref": "#/$defs/PlaybackPreset"},
+        "transform": {"$ref": "#/$defs/Transform2D3D"},
+        "crop": {"$ref": "#/$defs/CropRect"},
+        "fit_mode": {"$ref": "#/$defs/AspectFitMode"},
+        "chroma_key": {"$ref": "#/$defs/ChromaKeyConfig"},
+        "luma_key": {"$ref": "#/$defs/LumaKeyConfig"},
+        "color_correction": {"$ref": "#/$defs/ColorCorrectionConfig"},
+        "layers": {"$ref": "#/$defs/LayerStack"},
+        "dynamic_fields": {"$ref": "#/$defs/InputDynamicFields"},
+        "title_config": {"$ref": "#/$defs/TitleConfig"},
+        "audio": {"$ref": "#/$defs/InputAudioPreset"}
+      },
+      "required": ["id", "slot", "title", "short_title", "category", "source", "playback", "transform", "crop", "fit_mode", "chroma_key", "luma_key", "color_correction", "layers", "dynamic_fields", "audio"]
+    },
+    "InputSourceConfig": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "web_browser"},
+            "url": {"type": "string"},
+            "width": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+            "height": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+            "fps": {"type": "integer", "minimum": 0, "maximum": 255},
+            "transparent_background": {"type": "boolean"},
+            "custom_css": {"type": "string"},
+            "mute_audio": {"type": "boolean"},
+            "shutdown_when_not_visible": {"type": "boolean"},
+            "refresh_on_program": {"type": "boolean"}
+          },
+          "required": ["kind"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "blank"}
+          },
+          "required": ["kind"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "color"},
+            "rgba": {
+              "type": "array",
+              "items": {"type": "integer", "minimum": 0, "maximum": 255},
+              "minItems": 4,
+              "maxItems": 4
+            }
+          },
+          "required": ["kind", "rgba"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "test_pattern"},
+            "pattern": {"$ref": "#/$defs/TestPatternKind"},
+            "animated": {"type": "boolean"}
+          },
+          "required": ["kind", "pattern", "animated"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "video_file"},
+            "path": {"type": "string"}
+          },
+          "required": ["kind", "path"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "image"},
+            "path": {"type": "string"}
+          },
+          "required": ["kind", "path"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "image_sequence"},
+            "directory": {"type": "string"},
+            "fps": {"$ref": "#/$defs/FrameRate"}
+          },
+          "required": ["kind", "directory", "fps"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "audio_file"},
+            "path": {"type": "string"}
+          },
+          "required": ["kind", "path"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "audio_device"},
+            "device_id": {"type": "string"},
+            "channels": {"type": "integer", "minimum": 0, "maximum": 255},
+            "sample_rate_hz": {
+              "anyOf": [
+                {"type": "integer", "minimum": 0, "maximum": 4294967295},
+                {"type": "null"}
+              ]
+            },
+            "loopback": {"type": "boolean"},
+            "app_audio": {
+              "anyOf": [
+                {"$ref": "#/$defs/AppAudioTarget"},
+                {"type": "null"}
+              ]
+            }
+          },
+          "required": ["kind", "device_id", "channels", "loopback"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "capture_device"},
+            "device_id": {"type": "string"},
+            "width": {
+              "anyOf": [
+                {"type": "integer", "minimum": 0, "maximum": 4294967295},
+                {"type": "null"}
+              ]
+            },
+            "height": {
+              "anyOf": [
+                {"type": "integer", "minimum": 0, "maximum": 4294967295},
+                {"type": "null"}
+              ]
+            },
+            "fps": {
+              "anyOf": [
+                {"$ref": "#/$defs/FrameRate"},
+                {"type": "null"}
+              ]
+            },
+            "pixel_format": {
+              "anyOf": [
+                {"type": "string"},
+                {"type": "null"}
+              ]
+            }
+          },
+          "required": ["kind", "device_id"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "screen_capture"},
+            "target": {"$ref": "#/$defs/ScreenCaptureTarget"},
+            "capture_cursor": {"type": "boolean"}
+          },
+          "required": ["kind", "target", "capture_cursor"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "network_stream"},
+            "protocol": {"$ref": "#/$defs/StreamProtocol"},
+            "url": {"type": "string"},
+            "latency_ms": {"type": "integer", "minimum": 0, "maximum": 4294967295}
+          },
+          "required": ["kind", "protocol", "url", "latency_ms"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "title"},
+            "template_path": {"type": "string"}
+          },
+          "required": ["kind", "template_path"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "playlist"},
+            "items": {
+              "type": "array",
+              "items": {"$ref": "#/$defs/PlaylistEntry"}
+            },
+            "shuffle": {"type": "boolean"}
+          },
+          "required": ["kind", "items", "shuffle"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "virtual"},
+            "source_input": {"$ref": "#/$defs/InputId"}
+          },
+          "required": ["kind", "source_input"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "mix"},
+            "mix": {"$ref": "#/$defs/MixId"}
+          },
+          "required": ["kind", "mix"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "call"},
+            "server_url": {"type": "string"},
+            "room_id": {"type": "string"},
+            "slot_id": {"type": "string"},
+            "label": {"type": "string"},
+            "return_video": {"$ref": "#/$defs/OutputRoutingSource"},
+            "return_audio": {"$ref": "#/$defs/CallReturnAudio"},
+            "return_video_preset": {"$ref": "#/$defs/CallVideoPreset"},
+            "relay_only": {"type": "boolean"}
+          },
+          "required": ["kind", "server_url", "room_id", "slot_id", "label", "return_video", "return_audio", "return_video_preset", "relay_only"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "replay"},
+            "channel": {"$ref": "#/$defs/ReplayChannel"}
+          },
+          "required": ["kind"]
+        }
+      ]
+    },
+    "LayerConfig": {
+      "type": "object",
+      "properties": {
+        "source": {"$ref": "#/$defs/InputId"},
+        "visible": {"type": "boolean"},
+        "opacity": {"type": "number"},
+        "transform": {"$ref": "#/$defs/Transform2D3D"},
+        "crop": {"$ref": "#/$defs/CropRect"},
+        "border": {"$ref": "#/$defs/BorderConfig"}
+      },
+      "required": ["source", "visible", "opacity", "transform", "crop", "border"]
+    },
+    "LayerStack": {
+      "type": "object",
+      "properties": {
+        "slots": {
+          "type": "object",
+          "propertyNames": {"pattern": "^L([1-9]|10)$"},
+          "additionalProperties": {"$ref": "#/$defs/LayerConfig"}
+        }
+      },
+      "required": ["slots"]
+    },
+    "LumaKeyConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "threshold_min": {"type": "number"},
+        "threshold_max": {"type": "number"},
+        "smoothness": {"type": "number"},
+        "invert": {"type": "boolean"}
+      },
+      "required": ["enabled", "threshold_min", "threshold_max", "smoothness", "invert"]
+    },
+    "MixBusPreset": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/MixId"},
+        "program": {
+          "anyOf": [
+            {"$ref": "#/$defs/InputId"},
+            {"type": "null"}
+          ]
+        },
+        "preview": {
+          "anyOf": [
+            {"$ref": "#/$defs/InputId"},
+            {"type": "null"}
+          ]
+        }
+      },
+      "required": ["id"]
+    },
+    "MixId": {
+      "type": "string",
+      "enum": ["Main", "Mix2", "Mix3", "Mix4"]
+    },
+    "OutputRoutingSource": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": ["Program", "Preview", "Multiview"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Mix": {"$ref": "#/$defs/MixId"}
+          },
+          "required": ["Mix"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Input": {"$ref": "#/$defs/InputId"}
+          },
+          "required": ["Input"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "OutputsConfigPreset": {
+      "type": "object",
+      "properties": {
+        "external_source": {"$ref": "#/$defs/OutputRoutingSource"},
+        "virtual_camera_name": {"type": "string"},
+        "recording_profile": {"type": "string"},
+        "dual_record": {"type": "boolean"},
+        "stream_channels": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/StreamChannelPreset"},
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "iso_recorder_inputs": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/InputId"}
+        },
+        "fullscreen_source_1": {"$ref": "#/$defs/OutputRoutingSource"},
+        "fullscreen_source_2": {"$ref": "#/$defs/OutputRoutingSource"},
+        "fullscreen_monitor_1": {
+          "anyOf": [
+            {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+            {"type": "null"}
+          ]
+        },
+        "fullscreen_monitor_2": {
+          "anyOf": [
+            {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+            {"type": "null"}
+          ]
+        }
+      },
+      "required": ["recording_profile", "dual_record", "stream_channels", "iso_recorder_inputs", "fullscreen_source_1", "fullscreen_source_2"]
+    },
+    "OverlayChannel": {
+      "type": "string",
+      "enum": ["Channel1", "Channel2", "Channel3", "Channel4"]
+    },
+    "OverlayLayout": {
+      "type": "object",
+      "properties": {
+        "full_screen": {"type": "boolean"},
+        "transform": {"$ref": "#/$defs/Transform2D3D"},
+        "crop": {"$ref": "#/$defs/CropRect"}
+      },
+      "required": ["full_screen", "transform", "crop"]
+    },
+    "OverlayPreset": {
+      "type": "object",
+      "properties": {
+        "channel": {"$ref": "#/$defs/OverlayChannel"},
+        "effect": {"$ref": "#/$defs/TransitionKind"},
+        "duration_ms": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "is_stinger": {"type": "boolean"},
+        "stinger_slot": {
+          "anyOf": [
+            {"$ref": "#/$defs/StingerSlot"},
+            {"type": "null"}
+          ]
+        },
+        "layout": {"$ref": "#/$defs/OverlayLayout"},
+        "auto_off_ms": {
+          "anyOf": [
+            {"type": "integer", "minimum": 0, "maximum": 4294967295},
+            {"type": "null"}
+          ]
+        }
+      },
+      "required": ["channel", "effect", "duration_ms", "is_stinger", "layout"]
+    },
+    "PlaybackPreset": {
+      "type": "object",
+      "properties": {
+        "loop_enabled": {"type": "boolean"},
+        "playback_rate": {"type": "number"},
+        "mark_in_ms": {
+          "anyOf": [
+            {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+            {"type": "null"}
+          ]
+        },
+        "mark_out_ms": {
+          "anyOf": [
+            {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+            {"type": "null"}
+          ]
+        },
+        "auto_play_on_transition": {"type": "boolean"},
+        "auto_restart_on_transition": {"type": "boolean"},
+        "auto_pause_on_transition_out": {"type": "boolean"}
+      },
+      "required": ["loop_enabled", "playback_rate", "auto_play_on_transition", "auto_restart_on_transition", "auto_pause_on_transition_out"]
+    },
+    "PlaylistEntry": {
+      "type": "object",
+      "properties": {
+        "path": {"type": "string"},
+        "title": {"type": "string"},
+        "duration_ms": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615}
+      },
+      "required": ["path", "title", "duration_ms"]
+    },
+    "PresetMetadata": {
+      "type": "object",
+      "properties": {
+        "format": {"const": "openmix-preset"},
+        "schema_version": {"const": 1},
+        "name": {"type": "string"},
+        "description": {"type": "string"},
+        "created_with": {"type": "string"}
+      },
+      "required": ["format", "schema_version", "name", "description", "created_with"]
+    },
+    "ProductionSettings": {
+      "type": "object",
+      "properties": {
+        "width": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "height": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "frame_rate": {"$ref": "#/$defs/FrameRate"},
+        "sample_rate_hz": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "tally_includes_layers": {"type": "boolean"}
+      },
+      "required": ["width", "height", "frame_rate", "sample_rate_hz", "tally_includes_layers"]
+    },
+    "PtzConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "protocol": {"$ref": "#/$defs/PtzProtocol"},
+        "host": {"type": "string"},
+        "port": {"type": "integer", "minimum": 0, "maximum": 65535},
+        "camera_address": {"type": "integer", "minimum": 0, "maximum": 255},
+        "username": {"type": "string"},
+        "password": {"type": "string"},
+        "profile_token": {"type": "string"},
+        "default_speed": {"type": "number"},
+        "invert_pan": {"type": "boolean"},
+        "invert_tilt": {"type": "boolean"},
+        "presets": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/PtzPresetSlot"}
+        }
+      }
+    },
+    "PtzPresetSlot": {
+      "type": "object",
+      "properties": {
+        "slot": {"type": "integer", "minimum": 0, "maximum": 255},
+        "name": {"type": "string"},
+        "remote_token": {
+          "anyOf": [
+            {"type": "string"},
+            {"type": "null"}
+          ]
+        },
+        "pan": {"type": "number"},
+        "tilt": {"type": "number"},
+        "zoom": {"type": "number"},
+        "recall_speed": {"type": "number"}
+      }
+    },
+    "PtzProtocol": {
+      "type": "string",
+      "enum": ["visca_over_ip_udp", "visca_over_ip_tcp", "visca_raw_udp", "onvif", "virtual"]
+    },
+    "ReplayAudioMode": {
+      "type": "string",
+      "enum": ["mute_in_slow_mo", "time_scaled", "muted"]
+    },
+    "ReplayCaptureProfile": {
+      "type": "string",
+      "enum": ["native", "p720", "p540"]
+    },
+    "ReplayChannel": {
+      "type": "string",
+      "enum": ["a", "b"]
+    },
+    "ReplayConfig": {
+      "type": "object",
+      "properties": {
+        "camera_inputs": {
+          "anyOf": [
+            {
+              "type": "object",
+              "propertyNames": {"pattern": "^[1-4]$"},
+              "additionalProperties": {"$ref": "#/$defs/InputId"}
+            },
+            {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {"$ref": "#/$defs/InputId"},
+                  {"type": "null"}
+                ]
+              },
+              "minItems": 4,
+              "maxItems": 4
+            }
+          ],
+          "description": "Serialized as a sparse map. The four-entry array is also accepted on input."
+        },
+        "storage_mode": {"$ref": "#/$defs/ReplayStorageMode"},
+        "storage_directory": {"type": "string"},
+        "buffer_seconds": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "max_memory_mb": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "min_free_disk_mb": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "capture_profile": {"$ref": "#/$defs/ReplayCaptureProfile"},
+        "jpeg_quality": {"type": "integer", "minimum": 0, "maximum": 255},
+        "slow_mo_mode": {"$ref": "#/$defs/ReplaySlowMoMode"},
+        "audio_mode": {"$ref": "#/$defs/ReplayAudioMode"},
+        "default_speed": {"type": "number"},
+        "default_clip_seconds": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "transition_in": {"$ref": "#/$defs/TransitionKind"},
+        "transition_in_ms": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "transition_out": {"$ref": "#/$defs/TransitionKind"},
+        "transition_out_ms": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "auto_return_to_live": {"type": "boolean"},
+        "playlist_crossfade_ms": {"type": "integer", "minimum": 0, "maximum": 4294967295}
+      }
+    },
+    "ReplayPreset": {
+      "type": "object",
+      "properties": {
+        "config": {"$ref": "#/$defs/ReplayConfig"},
+        "selected_channel": {"$ref": "#/$defs/ReplayChannel"},
+        "selected_bank": {"type": "integer", "minimum": 0, "maximum": 255}
+      }
+    },
+    "ReplaySlowMoMode": {
+      "type": "string",
+      "enum": ["nearest", "blend"]
+    },
+    "ReplayStorageMode": {
+      "type": "string",
+      "enum": ["ram", "disk"]
+    },
+    "ScreenCaptureTarget": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "Display": {"type": "integer", "minimum": 0, "maximum": 4294967295}
+          },
+          "required": ["Display"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Window": {
+              "type": "object",
+              "properties": {
+                "title_hint": {"type": "string"},
+                "handle_hint": {
+                  "anyOf": [
+                    {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+                    {"type": "null"}
+                  ]
+                }
+              },
+              "required": ["title_hint"]
+            }
+          },
+          "required": ["Window"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "SlotNumber": {"type": "integer", "minimum": 1, "maximum": 4294967295},
+    "SoloMode": {
+      "type": "string",
+      "enum": ["Pfl", "Afl"]
+    },
+    "StingerConfig": {
+      "type": "object",
+      "properties": {
+        "slot": {"$ref": "#/$defs/StingerSlot"},
+        "input_id": {
+          "anyOf": [
+            {"$ref": "#/$defs/InputId"},
+            {"type": "null"}
+          ]
+        },
+        "duration_ms": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "cut_point": {"type": "number"}
+      },
+      "required": ["slot", "duration_ms", "cut_point"]
+    },
+    "StingerSlot": {
+      "type": "string",
+      "enum": ["Stinger1", "Stinger2", "Stinger3", "Stinger4"]
+    },
+    "StreamChannelPreset": {
+      "type": "object",
+      "properties": {
+        "channel": {"type": "integer", "minimum": 0, "maximum": 255},
+        "profile_name": {"type": "string"},
+        "destination_label": {"type": "string"}
+      },
+      "required": ["channel", "profile_name", "destination_label"]
+    },
+    "StreamProtocol": {
+      "type": "string",
+      "enum": ["Srt", "Rtmp", "Rtsp", "HttpHls", "Ndi", "WebRtc", "Sdi", "Custom"]
+    },
+    "SwitcherPreset": {
+      "type": "object",
+      "properties": {
+        "mixes": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/MixBusPreset"},
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "ftb_duration_ms": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "ftb_mute_master_audio": {"type": "boolean"}
+      },
+      "required": ["mixes", "ftb_duration_ms", "ftb_mute_master_audio"]
+    },
+    "TestPatternKind": {
+      "type": "string",
+      "enum": ["SmpteBars", "ColorBars75", "Checkerboard", "MovingSweep", "Grid"]
+    },
+    "TitleAnimationConfig": {
+      "type": "object",
+      "properties": {
+        "intro_kind": {"$ref": "#/$defs/TitleAnimationKind"},
+        "outro_kind": {"$ref": "#/$defs/TitleAnimationKind"},
+        "easing": {"$ref": "#/$defs/TitleEasing"},
+        "intro_ms": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "outro_ms": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "auto_animate_on_air": {"type": "boolean"},
+        "ticker_speed_px_per_sec": {"type": "number"},
+        "render_paused": {"type": "boolean"}
+      }
+    },
+    "TitleAnimationKind": {
+      "type": "string",
+      "enum": ["None", "Fade", "SlideLeft", "SlideRight", "SlideUp", "SlideDown", "ScalePop", "WipeLeft", "WipeRight"]
+    },
+    "TitleConfig": {
+      "type": "object",
+      "properties": {
+        "animation": {"$ref": "#/$defs/TitleAnimationConfig"},
+        "typography": {"$ref": "#/$defs/TitleTypographyConfig"},
+        "trigger_seq": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+        "desired_phase": {"$ref": "#/$defs/TitlePlaybackPhase"}
+      }
+    },
+    "TitleEasing": {
+      "type": "string",
+      "enum": ["Linear", "EaseOutCubic", "EaseInOutCubic", "BackOut"]
+    },
+    "TitlePlaybackPhase": {
+      "type": "string",
+      "enum": ["Hidden", "Intro", "Hold", "Outro"]
+    },
+    "TitleTypographyConfig": {
+      "type": "object",
+      "properties": {
+        "font_family": {"type": "string"},
+        "font_scale": {"type": "number"},
+        "offset_x": {"type": "number"},
+        "offset_y": {"type": "number"}
+      }
+    },
+    "Transform2D3D": {
+      "type": "object",
+      "properties": {
+        "pan_x": {"type": "number"},
+        "pan_y": {"type": "number"},
+        "zoom_x": {"type": "number"},
+        "zoom_y": {"type": "number"},
+        "rotation_x_deg": {"type": "number"},
+        "rotation_y_deg": {"type": "number"},
+        "rotation_z_deg": {"type": "number"}
+      },
+      "required": ["pan_x", "pan_y", "zoom_x", "zoom_y", "rotation_x_deg", "rotation_y_deg", "rotation_z_deg"]
+    },
+    "TransitionBankState": {
+      "type": "object",
+      "properties": {
+        "slots": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/TransitionSlotConfig"},
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "stingers": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/StingerConfig"},
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "quick_play_effect": {"$ref": "#/$defs/TransitionKind"},
+        "quick_play_duration_ms": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "tbar_effect": {"$ref": "#/$defs/TransitionKind"}
+      },
+      "required": ["slots", "stingers", "quick_play_effect", "quick_play_duration_ms", "tbar_effect"]
+    },
+    "TransitionKind": {
+      "type": "string",
+      "enum": ["Cut", "Fade", "Zoom", "Wipe", "Slide", "Fly", "CrossZoom", "FlyRotate", "Cube", "CubeZoom", "VerticalWipe", "VerticalSlide", "Merge", "WipeReverse", "SlideReverse", "Stinger1", "Stinger2", "Stinger3", "Stinger4"]
+    },
+    "TransitionSlotConfig": {
+      "type": "object",
+      "properties": {
+        "slot": {"$ref": "#/$defs/TransitionSlotIndex"},
+        "effect": {"$ref": "#/$defs/TransitionKind"},
+        "duration_ms": {"type": "integer", "minimum": 0, "maximum": 4294967295}
+      },
+      "required": ["slot", "effect", "duration_ms"]
+    },
+    "TransitionSlotIndex": {
+      "type": "string",
+      "enum": ["Slot1", "Slot2", "Slot3", "Slot4"]
+    }
+  }
+}

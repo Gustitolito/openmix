@@ -68,7 +68,8 @@ async fn malformed_source_ids_return_json_errors() {
         assert_eq!(
             response.json(),
             json!({
-                "ok":false, "code":"InvalidParameter", "message":"invalid parameter 'id': expected a UUID"
+                "ok":false, "code":"InvalidParameter", "message":"invalid parameter 'id': expected a UUID",
+                "error":{"code":"InvalidParameter","message":"invalid parameter 'id': expected a UUID","field":"id"}
             })
         );
     }

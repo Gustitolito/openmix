@@ -1,0 +1,360 @@
+#[path = "support/http.rs"]
+mod http_support;
+
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
+
+use futures_util::StreamExt;
+use http_support::{get, http, http_with_host};
+use openmix_api::{
+    ApiAuthConfig, ApiConfig, ApiServer, ApiServerHandle, AuthMode, TestEngineActor,
+};
+use openmix_core::{
+    CoreCommand, InputCategory, InputSourceConfig, ProductionSettings, StudioEngine,
+};
+use quick_xml::{Reader, events::Event};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::TcpStream,
+    task::JoinHandle,
+    time::timeout,
+};
+use tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest};
+use tokio_util::sync::CancellationToken;
+
+const DEADLINE: Duration = Duration::from_secs(3);
+const TOKEN: &str = "contract-test-token";
+const AUTH: &str = "Authorization: Bearer contract-test-token\r\n";
+const PREFIX: &str = "/api/v1";
+const VERSION_HEADER: &str = "x-openmix-api-version";
+
+struct Fixture {
+    server: ApiServerHandle,
+    shutdown: CancellationToken,
+    actor: JoinHandle<()>,
+    program: openmix_core::InputId,
+}
+
+impl Fixture {
+    async fn start() -> Self {
+        let config = ApiConfig {
+            http_bind: "127.0.0.1:0".parse().unwrap(),
+            tcp_bind: "127.0.0.1:0".parse().unwrap(),
+            auth: ApiAuthConfig {
+                mode: AuthMode::BearerToken {
+                    token: TOKEN.to_owned(),
+                },
+                allow_unauthenticated_health: true,
+            },
+            ..ApiConfig::default()
+        };
+        let mut engine = StudioEngine::new(ProductionSettings::default());
+        let program = openmix_core::InputId::new();
+        engine
+            .apply(CoreCommand::AddInput {
+                id: Some(program),
+                title: "Program".into(),
+                short_title: None,
+                category: InputCategory::None,
+                source: InputSourceConfig::Blank,
+                insert_at: None,
+                auto_assign_bus: true,
+            })
+            .unwrap();
+        let shutdown = CancellationToken::new();
+        let (sink, actor) = TestEngineActor::spawn(engine, shutdown.clone());
+        let server = ApiServer::serve(config, Arc::new(sink), None, shutdown.child_token())
+            .await
+            .unwrap();
+        Self {
+            server,
+            shutdown,
+            actor,
+            program,
+        }
+    }
+
+    async fn get(&self, resource: &str) -> http_support::Http {
+        http(
+            self.server.http_addr,
+            "GET",
+            &format!("{PREFIX}/{resource}"),
+            AUTH,
+            "",
+        )
+        .await
+    }
+
+    async fn stop(self) {
+        self.shutdown.cancel();
+        timeout(DEADLINE, self.server.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        timeout(DEADLINE, self.actor).await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn version_and_health_preserve_auth_and_advertise_the_contract() {
+    let fixture = Fixture::start().await;
+    let health = get(&fixture.server, "/api/v1/health").await;
+    assert_eq!(health.status(), 200);
+    assert_eq!(health.header(VERSION_HEADER), Some("1"));
+    let health = health.json();
+    assert_eq!(health["status"], "ok");
+    assert_eq!(health["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(health["api_version"], "1.0");
+    assert_eq!(health["preset_schema_version"], 1);
+    for key in ["revision", "clock_us", "ws_clients", "tcp_clients"] {
+        assert!(health[key].is_u64(), "{key}");
+    }
+    for path in ["/api/v1/version", "/api/v1/diagnostics"] {
+        let unauthenticated = get(&fixture.server, path).await;
+        assert_eq!(unauthenticated.status(), 401);
+        assert_eq!(unauthenticated.header(VERSION_HEADER), Some("1"));
+        assert_eq!(unauthenticated.json()["error"]["code"], "Unauthorized");
+    }
+    let version = fixture.get("version").await;
+    assert_eq!(version.status(), 200);
+    assert_eq!(version.header(VERSION_HEADER), Some("1"));
+    assert_eq!(
+        version.json(),
+        json!({
+            "app_version":env!("CARGO_PKG_VERSION"), "api_version":"1.0", "api_major":1,
+            "preset_format":"openmix-preset", "preset_schema_version":1, "plugin_abi_version":1,
+            "protocols":{"http_json":"1.0","legacy_xml":"1.0","websocket":"1.0","tcp_tally":"1.0"},
+            "capabilities":[
+                "switcher", "overlays", "audio_mixer", "recording", "iso_recording", "streaming",
+                "openmix_call", "fullscreen_outputs", "web_controller", "animated_titles",
+                "live_data_sources", "instant_replay", "virtual_camera", "web_browser", "ptz",
+                "media_plugins", "app_audio",
+            ],
+        })
+    );
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn state_cache_errors_and_catalog_keep_their_wire_shape() {
+    let fixture = Fixture::start().await;
+    let addr = fixture.server.http_addr;
+    let state = http(
+        addr,
+        "GET",
+        "/api/v1/state",
+        &format!("{AUTH}Origin: http://localhost\r\n"),
+        "",
+    )
+    .await;
+    assert_eq!(state.status(), 200);
+    assert_eq!(state.header(VERSION_HEADER), Some("1"));
+    let exposed: BTreeSet<_> = state
+        .header("access-control-expose-headers")
+        .unwrap()
+        .split(',')
+        .map(|name| name.trim().to_ascii_lowercase())
+        .collect();
+    assert_eq!(
+        exposed,
+        ["etag".to_owned(), VERSION_HEADER.to_owned()].into()
+    );
+    let revision = state.json()["revision"].as_u64().unwrap();
+    let etag = format!("\"{revision}\"");
+    assert_eq!(state.header("etag"), Some(etag.as_str()));
+    let cached = http(
+        addr,
+        "GET",
+        "/api/v1/state",
+        &format!("{AUTH}If-None-Match: W/{etag}\r\n"),
+        "",
+    )
+    .await;
+    assert_eq!(cached.status(), 304);
+    assert_eq!(cached.header(VERSION_HEADER), Some("1"));
+    assert_eq!(cached.header("etag"), Some(etag.as_str()));
+    assert_eq!(cached.body, "");
+
+    let error = http(
+        addr,
+        "POST",
+        "/api/v1/command",
+        &format!("{AUTH}Content-Type: application/json\r\n"),
+        r#"{"kind":"invalid"}"#,
+    )
+    .await;
+    assert_eq!(error.status(), 400);
+    assert_eq!(error.header(VERSION_HEADER), Some("1"));
+    let error = error.json();
+    assert_eq!(error["ok"], false);
+    assert_eq!(error["error"]["code"], "InvalidParameter");
+    assert_eq!(error["error"]["field"], "kind");
+    assert_eq!(error["error"]["code"], error["code"]);
+    assert_eq!(error["error"]["message"], error["message"]);
+    assert_ne!(error["message"].as_str().unwrap(), "");
+    let unknown = fixture.get("unknown").await;
+    assert_eq!(unknown.status(), 404);
+    assert_eq!(unknown.header(VERSION_HEADER), Some("1"));
+    let blocked = http_with_host(addr, "blocked.example", "GET", "/api/v1/health", "", "").await;
+    assert_eq!(blocked.status(), 403);
+    assert_eq!(blocked.header(VERSION_HEADER), Some("1"));
+
+    let catalog = fixture.get("functions").await;
+    assert_eq!(catalog.status(), 200);
+    let catalog = catalog.json();
+    let mut names = BTreeSet::new();
+    for function in catalog.as_array().unwrap() {
+        let name = function["name"].as_str().unwrap();
+        assert_ne!(name, "");
+        assert!(names.insert(name));
+        assert_ne!(function["category"].as_str().unwrap(), "");
+        assert!(function["parameters"].is_array());
+    }
+    for required in include_str!("support/function_names_v1.txt").lines() {
+        assert!(names.contains(required), "missing {required}");
+    }
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn legacy_xml_has_the_frozen_root_and_sections() {
+    let fixture = Fixture::start().await;
+    let xml = http(fixture.server.http_addr, "GET", "/api", AUTH, "").await;
+    assert_eq!(xml.status(), 200);
+    assert_eq!(xml.header(VERSION_HEADER), None);
+    let mut reader = Reader::from_str(&xml.body);
+    let mut tags = BTreeSet::new();
+    let mut depth = 0;
+    loop {
+        match reader.read_event().unwrap() {
+            Event::Start(tag) => {
+                if depth == 0 {
+                    assert_eq!(tag.name().as_ref(), b"openmix");
+                } else if depth == 1 {
+                    tags.insert(String::from_utf8(tag.name().as_ref().to_vec()).unwrap());
+                }
+                depth += 1;
+            }
+            Event::Empty(tag) if depth == 1 => {
+                tags.insert(String::from_utf8(tag.name().as_ref().to_vec()).unwrap());
+            }
+            Event::End(_) => depth -= 1,
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    for name in [
+        "inputs",
+        "overlays",
+        "mix",
+        "audio",
+        "replay",
+        "recording",
+        "streaming",
+        "external",
+        "fullscreen",
+        "fadeToBlack",
+    ] {
+        assert!(tags.contains(name), "missing XML element {name}");
+    }
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn live_transports_and_diagnostics_share_the_studio() {
+    let fixture = Fixture::start().await;
+    let initial = fixture.get("diagnostics").await.json();
+    let mut request = format!("ws://{}/api/v1/ws", fixture.server.http_addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
+    request
+        .headers_mut()
+        .insert("sec-websocket-protocol", "openmix-v1".parse().unwrap());
+    let (mut ws, upgrade) = timeout(DEADLINE, connect_async(request))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(upgrade.headers()[VERSION_HEADER], "1");
+    assert_eq!(upgrade.headers()["sec-websocket-protocol"], "openmix-v1");
+    let frame = timeout(DEADLINE, ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let frame: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+    assert_eq!(frame["type"], "snapshot");
+    assert_eq!(
+        frame["hello"],
+        json!({"type":"hello","api_version":"1.0","api_major":1})
+    );
+    assert_eq!(frame["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(frame["revision"], frame["snapshot"]["revision"]);
+    assert_eq!(frame["snapshot"]["inputs"][0]["id"], json!(fixture.program));
+    assert!(frame["meters"].is_object());
+
+    let mut tcp = BufReader::new(TcpStream::connect(fixture.server.tcp_addr).await.unwrap());
+    assert_eq!(line(&mut tcp).await, "VERSION OK OpenMix 0.1.0\r\n");
+    assert_eq!(
+        exchange(&mut tcp, &format!("AUTH {TOKEN}")).await,
+        "AUTH OK\r\n"
+    );
+    assert_eq!(
+        exchange(&mut tcp, "VERSION").await,
+        "VERSION OK OpenMix 0.1.0\r\n"
+    );
+    assert_eq!(exchange(&mut tcp, "TALLY").await, "TALLY OK 1\r\n");
+    assert_eq!(
+        exchange(&mut tcp, "SUBSCRIBE TALLY").await,
+        "SUBSCRIBE OK TALLY\r\n"
+    );
+    assert_eq!(line(&mut tcp).await, "TALLY OK 1\r\n");
+
+    let diagnostic = fixture.get("diagnostics").await;
+    assert_eq!(diagnostic.status(), 200);
+    assert_eq!(diagnostic.header(VERSION_HEADER), Some("1"));
+    let diagnostic = diagnostic.json();
+    assert_eq!(diagnostic["app_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(diagnostic["api_version"], "1.0");
+    assert!(diagnostic["uptime_ms"].as_u64().unwrap() >= initial["uptime_ms"].as_u64().unwrap());
+    assert!(diagnostic["revision"].is_u64());
+    assert!(diagnostic["clock_us"].is_u64());
+    assert_eq!(diagnostic["input_count"], 1);
+    assert_eq!(diagnostic["active_program_input"], json!(fixture.program));
+    assert_eq!(diagnostic["ws_clients"], 1);
+    assert_eq!(diagnostic["tcp_clients"], 1);
+    assert_eq!(diagnostic["streaming_active_channels"], 0);
+    for key in [
+        "recording_active",
+        "iso_active",
+        "virtual_camera_active",
+        "replay_recording",
+        "replay_playing",
+    ] {
+        assert_eq!(diagnostic[key], false, "{key}");
+    }
+    drop((ws, tcp));
+    fixture.stop().await;
+}
+
+async fn line(tcp: &mut BufReader<TcpStream>) -> String {
+    let mut line = String::new();
+    assert_ne!(
+        timeout(DEADLINE, tcp.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+    line
+}
+
+async fn exchange(tcp: &mut BufReader<TcpStream>, command: &str) -> String {
+    tcp.get_mut()
+        .write_all(format!("{command}\r\n").as_bytes())
+        .await
+        .unwrap();
+    line(tcp).await
+}
