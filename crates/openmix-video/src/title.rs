@@ -25,10 +25,10 @@ use std::{
     sync::{Arc, OnceLock},
     time::Duration,
 };
-pub use template::inspect_local_title_images;
 pub use template::{
     BUILTIN_TITLE_TEMPLATES, BuiltinTitleTemplate, TitleTemplateSchema, inspect_title_template,
 };
+pub use template::{inspect_bound_title_images, inspect_local_title_images};
 use usvg::fontdb::{Family, Query, Source, Weight};
 
 fn title_error(reason: &str) -> VideoError {

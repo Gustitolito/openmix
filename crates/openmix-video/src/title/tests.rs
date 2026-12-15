@@ -733,3 +733,23 @@ fn macros_offsets_and_disabled_auto_animation() {
     );
     assert!(Arc::ptr_eq(&shifted, &step(&mut source, 10)));
 }
+
+#[test]
+fn inspection_resolves_text_tokens_and_uses_only_bound_images() {
+    let temp = Fixture::new();
+    let path = temp.path().join("title.svg");
+    fs::write(&path, r#"<svg><image href="icons/{{team}}.png"/><image href="{{icon}}"/><image data-openmix-image="logo" href="{{icon}}"/></svg>"#).unwrap();
+    let mut fields = InputDynamicFields::default();
+    fields.text.insert("team".into(), "away".into());
+    fields.image.insert("icon".into(), "small.png".into());
+    fields.image.insert("logo".into(), "large.png".into());
+    fields.image.insert("unused".into(), "missing.png".into());
+    assert_eq!(
+        inspect_bound_title_images(&path, &fields).unwrap(),
+        vec![
+            (None, "icons/away.png".into()),
+            (Some("icon".into()), "small.png".into()),
+            (Some("logo".into()), "large.png".into()),
+        ]
+    );
+}

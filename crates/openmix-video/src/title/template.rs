@@ -93,6 +93,14 @@ pub(super) fn is_live_macro(key: &str) -> bool {
 pub fn inspect_local_title_images(
     path: &Path,
 ) -> Result<Vec<(Option<String>, String)>, VideoError> {
+    inspect_bound_title_images(path, &openmix_core::InputDynamicFields::default())
+}
+
+/// Resolve local image references using the same bindings as the renderer.
+pub fn inspect_bound_title_images(
+    path: &Path,
+    fields: &openmix_core::InputDynamicFields,
+) -> Result<Vec<(Option<String>, String)>, VideoError> {
     const MAX_BYTES: u64 = 4 * 1024 * 1024;
     check_local_path(path)?;
     if !fs::metadata(path).is_ok_and(|info| info.is_file() && info.len() <= MAX_BYTES) {
@@ -105,23 +113,7 @@ pub fn inspect_local_title_images(
     if svg.len() as u64 > MAX_BYTES {
         return Err(title_error("template exceeds 4 MiB"));
     }
-    let document = parse(&svg)?;
-    Ok(document
-        .descendants()
-        .filter_map(|node| {
-            if node.tag_name().name() != "image" {
-                return None;
-            }
-            let value = href(node)?;
-            if value.is_empty() || value.starts_with('#') || value.contains("{{") {
-                return None;
-            }
-            Some((
-                node.attribute("data-openmix-image").map(str::to_owned),
-                value.to_owned(),
-            ))
-        })
-        .collect())
+    super::binding::inspect_images(&svg, fields)
 }
 
 fn tokens(value: &str) -> impl Iterator<Item = &str> {

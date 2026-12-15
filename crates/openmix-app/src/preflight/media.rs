@@ -33,6 +33,7 @@ pub(super) struct Asset {
     pub item: openmix_core::InputId,
     pub channel: Option<u32>,
     template_root: Option<PathBuf>,
+    binding_error: bool,
 }
 
 impl Asset {
@@ -54,6 +55,7 @@ impl Asset {
             item: input.id,
             channel: None,
             template_root: None,
+            binding_error: false,
         }
     }
 }
@@ -124,39 +126,27 @@ fn title_assets(input: &InputRecord, template: &str, assets: &mut Vec<Asset>) {
     let builtin = openmix_video::BUILTIN_TITLE_TEMPLATES
         .iter()
         .any(|item| item.id == template);
+    if builtin {
+        // The embedded templates do not have local image references.
+        return;
+    }
     let path = Path::new(template);
-    let root = (!builtin).then(|| parent(path));
-    if !builtin {
-        assets.push(Asset::new(
-            input,
-            MediaField::Source,
-            template,
-            Kind::Template,
-            CheckTarget::TitleTemplate,
-        ));
-    }
-    let defaults = root
-        .and_then(|_| {
-            local_path(path)
-                .then(|| openmix_video::inspect_local_title_images(path).ok())
-                .flatten()
-        })
-        .unwrap_or_default();
+    let mut asset = Asset::new(
+        input,
+        MediaField::Source,
+        template,
+        Kind::Template,
+        CheckTarget::TitleTemplate,
+    );
+    let images = local_path(path)
+        .then(|| openmix_video::inspect_bound_title_images(path, &input.dynamic_fields).ok())
+        .flatten();
+    asset.binding_error = images.is_none();
+    assets.push(asset);
     let mut seen = std::collections::BTreeSet::new();
-    for (field, value) in defaults {
-        if let Some(name) = &field {
-            if !seen.insert(name.clone())
-                || input.dynamic_fields.hidden_fields.contains(name)
-                || input.dynamic_fields.image.contains_key(name)
-            {
-                continue;
-            }
-        }
-        append_title_image(input, field, &value, root, assets);
-    }
-    for (field, value) in &input.dynamic_fields.image {
-        if !input.dynamic_fields.hidden_fields.contains(field) {
-            append_title_image(input, Some(field.clone()), value, root, assets);
+    for (field, value) in images.unwrap_or_default() {
+        if seen.insert((field.clone(), value.clone())) {
+            append_title_image(input, field, &value, parent(path), assets);
         }
     }
 }
@@ -165,16 +155,9 @@ fn append_title_image(
     input: &InputRecord,
     field: Option<String>,
     value: &str,
-    root: Option<&Path>,
+    root: &Path,
     assets: &mut Vec<Asset>,
 ) {
-    if value.is_empty()
-        || value
-            .get(..5)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
-    {
-        return;
-    }
     let mut asset = Asset::new(
         input,
         MediaField::Source,
@@ -184,13 +167,8 @@ fn append_title_image(
     );
     let path = Path::new(value);
     if path.is_relative() && local_path(path) {
-        if let Some(root) = root {
-            asset.path = root.join(path);
-            asset.template_root = Some(root.to_owned());
-        } else {
-            // Built-in templates cannot resolve a relative image.
-            asset.template_root = Some(PathBuf::new());
-        }
+        asset.path = root.join(path);
+        asset.template_root = Some(root.to_owned());
     } else if field
         .as_ref()
         .is_none_or(|name| !input.dynamic_fields.image.contains_key(name))
@@ -241,7 +219,11 @@ pub(super) fn probe(
             return C::MediaUnsupported;
         }
     }
-    probe_path(&asset.path, asset.kind, backend, ffprobe, stop)
+    let result = probe_path(&asset.path, asset.kind, backend, ffprobe, stop);
+    if result == C::MediaReadable && asset.binding_error {
+        return C::MediaUnsupported;
+    }
+    result
 }
 
 fn probe_path(
@@ -390,6 +372,48 @@ pub(super) fn validate_replacement(
     })
 }
 
+// Check the resulting template and its effective image references as a unit,
+// including any image overrides supplied in the same folder selection.
+pub(super) fn validate_templates(
+    edits: &[RelinkEdit],
+    backend: &FfmpegCliBackend,
+    stop: &AtomicBool,
+) -> bool {
+    let mut titles = std::collections::BTreeMap::new();
+    for edit in edits {
+        if edit.target.field == MediaField::Source
+            && matches!(edit.expected_input.source, InputSourceConfig::Title { .. })
+        {
+            let mut record = edit.expected_input.as_ref().clone();
+            record.source = InputSourceConfig::Title {
+                template_path: edit.replacement.clone(),
+            };
+            titles.insert(edit.target.input, record);
+        }
+    }
+    for edit in edits {
+        if let MediaField::TitleImage(field) = &edit.target.field
+            && let Some(record) = titles.get_mut(&edit.target.input)
+        {
+            record
+                .dynamic_fields
+                .image
+                .insert(field.clone(), edit.replacement.clone());
+        }
+    }
+    titles.values().all(|record| {
+        let InputSourceConfig::Title { template_path } = &record.source else {
+            return false;
+        };
+        let mut dependencies = Vec::new();
+        title_assets(record, template_path, &mut dependencies);
+        !dependencies.is_empty()
+            && dependencies
+                .iter()
+                .all(|asset| probe(asset, backend, false, stop) == C::MediaReadable)
+    })
+}
+
 fn windows_path(path: PathBuf) -> PathBuf {
     // Keep the canonical drive path, but FFmpeg interprets Win32's verbatim
     // prefix differently from std's filesystem APIs.
@@ -438,5 +462,58 @@ mod tests {
             probe_path(&malformed, Kind::Image, &backend, false, &stop),
             C::MediaUnsupported
         );
+    }
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+    use openmix_core::{CoreCommand, InputCategory, InputId, ProductionSettings, StudioEngine};
+    use std::sync::Arc;
+
+    #[test]
+    fn title_text_edits_invalidate_checks_and_missing_replacement_images_abort() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("candidate.svg");
+        fs::write(&path, r#"<svg><image href="{{team}}.png"/></svg>"#).unwrap();
+        let id = InputId::new();
+        let mut engine = StudioEngine::new(ProductionSettings::default());
+        engine
+            .apply(CoreCommand::AddInput {
+                id: Some(id),
+                title: "Score".into(),
+                short_title: None,
+                category: InputCategory::Blue,
+                source: InputSourceConfig::Title {
+                    template_path: "lost.svg".into(),
+                },
+                insert_at: None,
+                auto_assign_bus: false,
+            })
+            .unwrap();
+        let mut snapshot = engine.snapshot();
+        Arc::make_mut(&mut snapshot.inputs[0])
+            .dynamic_fields
+            .text
+            .insert("team".into(), "away".into());
+        assert!(super::super::inputs_changed(engine.state(), &snapshot));
+        let edit = RelinkEdit {
+            target: MediaTarget {
+                input: id,
+                field: MediaField::Source,
+            },
+            expected_input: snapshot.inputs[0].clone(),
+            expected_override: None,
+            replacement: path.to_str().unwrap().to_owned(),
+        };
+        let backend = FfmpegCliBackend::new(Default::default());
+        let stop = AtomicBool::new(false);
+        assert!(!validate_templates(
+            std::slice::from_ref(&edit),
+            &backend,
+            &stop
+        ));
+        fs::write(&path, "<svg/>").unwrap();
+        assert!(validate_templates(&[edit], &backend, &stop));
     }
 }

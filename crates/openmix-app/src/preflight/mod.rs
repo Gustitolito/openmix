@@ -371,6 +371,13 @@ fn prepare_edits(
         }
         edits.push(edit.ok_or(RelinkError::InvalidReplacement)?);
     }
+    let valid = media::validate_templates(&edits, &backend, stop);
+    if probes::timed_out(deadline, stop) {
+        return Err(RelinkError::TimedOut);
+    }
+    if !valid {
+        return Err(RelinkError::InvalidReplacement);
+    }
     Ok(edits)
 }
 
@@ -464,8 +471,8 @@ pub(crate) fn inputs_changed(previous: &StudioSnapshot, next: &StudioSnapshot) -
             !Arc::ptr_eq(old, new)
                 && (old.id != new.id
                     || old.source != new.source
-                    || old.dynamic_fields.image != new.dynamic_fields.image
-                    || old.dynamic_fields.hidden_fields != new.dynamic_fields.hidden_fields)
+                    || (matches!(old.source, openmix_core::InputSourceConfig::Title { .. })
+                        && old.dynamic_fields != new.dynamic_fields))
         })
 }
 

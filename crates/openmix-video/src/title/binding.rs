@@ -116,9 +116,20 @@ struct Binding<'a> {
     directory: Option<&'a Path>,
 }
 
+struct ImageBinding {
+    field: Option<String>,
+    value: String,
+    operator: bool,
+}
+
 impl Binding<'_> {
     // Expand placeholders before escaping. Values cannot introduce XML markup.
-    fn expand(&self, mut input: &str) -> String {
+    fn expand(&self, input: &str) -> String {
+        self.expand_limited(input, usize::MAX)
+            .expect("unlimited expansion")
+    }
+
+    fn expand_limited(&self, mut input: &str, limit: usize) -> Option<String> {
         let mut out = String::new();
         while let Some((before, token)) = input.split_once("{{") {
             let Some((key, rest)) = token.split_once("}}") else {
@@ -135,10 +146,49 @@ impl Binding<'_> {
             } else if let Some(path) = self.fields.image.get(key) {
                 out.push_str(path);
             }
+            if out.len() > limit {
+                return None;
+            }
             input = rest;
         }
         out.push_str(input);
-        out
+        (out.len() <= limit).then_some(out)
+    }
+
+    // The renderer and preflight must agree on both precedence and authority.
+    // Only direct image fields and whole image tokens may supply absolute paths.
+    fn image_binding(
+        &self,
+        node: Node<'_, '_>,
+        limit: usize,
+    ) -> Result<Option<ImageBinding>, VideoError> {
+        let href = template::href(node);
+        let direct = node.attribute("data-openmix-image");
+        let token = href
+            .and_then(|raw| raw.strip_prefix("{{")?.strip_suffix("}}"))
+            .map(str::trim);
+        for key in [direct, token].into_iter().flatten() {
+            if let Some(path) = self.fields.image.get(key) {
+                return Ok(Some(ImageBinding {
+                    field: Some(key.to_owned()),
+                    value: path.clone(),
+                    operator: true,
+                }));
+            }
+        }
+        let Some(raw) = href else {
+            return Ok(None);
+        };
+        let value = self
+            .expand_limited(raw, limit)
+            .ok_or_else(|| title_error("image reference exceeds inspection limit"))?;
+        Ok(Some(ImageBinding {
+            field: direct
+                .or(token.filter(|name| !name.contains("}}")))
+                .map(str::to_owned),
+            value,
+            operator: false,
+        }))
     }
 
     fn overrides(&self, node: Node<'_, '_>) -> Result<BTreeMap<&'static str, String>, VideoError> {
@@ -167,25 +217,13 @@ impl Binding<'_> {
             attrs.insert("fill", color(*rgba));
             attrs.insert("fill-opacity", (f32::from(rgba[3]) / 255.0).to_string());
         }
-        if node.tag_name().name() == "image" {
-            let href = template::href(node);
-            // Only a direct image binding or whole image token carries the
-            // operator's authority. A template cannot construct an absolute path.
-            let image = node
-                .attribute("data-openmix-image")
-                .and_then(|key| self.fields.image.get(key))
-                .or_else(|| {
-                    let key = href?.strip_prefix("{{")?.strip_suffix("}}")?;
-                    self.fields.image.get(key.trim())
-                });
-            if let Some(path) = image {
-                attrs.insert("href", image_href(path, self.directory, true)?);
-            } else if let Some(raw) = href {
-                attrs.insert(
-                    "href",
-                    image_href(&self.expand(raw), self.directory, false)?,
-                );
-            }
+        if node.tag_name().name() == "image"
+            && let Some(image) = self.image_binding(node, usize::MAX)?
+        {
+            attrs.insert(
+                "href",
+                image_href(&image.value, self.directory, image.operator)?,
+            );
         }
         if node.tag_name().name() == "text" && !self.style.font_family.is_empty() {
             attrs.insert("font-family", self.style.font_family.clone());
@@ -251,6 +289,58 @@ impl Binding<'_> {
         write!(out, "</{tag}>").unwrap();
         Ok(())
     }
+}
+
+pub(super) fn inspect_images(
+    svg: &str,
+    fields: &InputDynamicFields,
+) -> Result<Vec<(Option<String>, String)>, VideoError> {
+    let doc = template::parse(svg)?;
+    let binding = Binding {
+        svg,
+        fields,
+        style: &TitleTypographyConfig::default(),
+        directory: None,
+    };
+    let mut budget: usize = 8 * 1024 * 1024;
+    let mut images = Vec::new();
+    for node in doc
+        .descendants()
+        .filter(|node| node.tag_name().name() == "image")
+    {
+        // Bound text replaces all descendants. Display-hidden elements, on the
+        // other hand, still undergo image resolution in the renderer.
+        if node.ancestors().skip(1).any(|parent| {
+            parent
+                .attribute("data-openmix-text")
+                .or_else(|| parent.attribute("data-openmix-ticker"))
+                .is_some_and(|key| fields.text.contains_key(key))
+        }) {
+            continue;
+        }
+        let Some(image) = binding.image_binding(node, budget)? else {
+            continue;
+        };
+        budget = budget
+            .checked_sub(image.value.len() + image.field.as_ref().map_or(0, String::len))
+            .ok_or_else(|| title_error("image references exceed inspection limit"))?;
+        if image.value.is_empty() {
+            continue;
+        }
+        if image
+            .value
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+        {
+            image_href(&image.value, None, image.operator)?;
+            continue;
+        }
+        if images.len() >= 4096 {
+            return Err(title_error("too many image dependencies"));
+        }
+        images.push((image.field, image.value));
+    }
+    Ok(images)
 }
 
 pub(super) fn bind_svg(
