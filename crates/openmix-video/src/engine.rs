@@ -11,6 +11,7 @@ use std::{
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use crossbeam_channel::{Receiver, Sender, bounded};
+use openmix_core::preflight::ProtectedRoute;
 use openmix_core::{
     AudioBusId, CoreCommand, FrameRate, InputId, InputRecord, InputSourceConfig, InputState, MixId,
     OutputRoutingSource, OverlayState, PlaybackState, ProductionSettings, SourceHealth,
@@ -33,6 +34,9 @@ use crate::{
     recording::{GRACEFUL_DRAIN_TIMEOUT, SHUTDOWN_DRAIN_TIMEOUT},
     streaming::channel_index,
 };
+
+/// Actual or opening video route with the audio buses attached to that sink.
+pub type SinkRoute = (ProtectedRoute, OutputRoutingSource, Vec<AudioBusId>);
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct VideoTelemetrySnapshot {
@@ -183,6 +187,7 @@ impl VideoEngineBuilder {
             snapshot: ArcSwap::from(initial_snapshot.clone()),
             applied_outputs: AtomicU64::new(0),
             failed_stop: AtomicU64::new(0),
+            routes: ArcSwap::from_pointee(Vec::new()),
             telemetry: ArcSwap::from_pointee(VideoTelemetrySnapshot::default()),
             wake: wake_tx,
             stop: Arc::new(AtomicBool::new(false)),
@@ -218,6 +223,7 @@ struct EngineShared {
     cameras: crate::ptz::Cameras,
     snapshot: ArcSwap<StudioSnapshot>,
     telemetry: ArcSwap<VideoTelemetrySnapshot>,
+    routes: ArcSwap<Vec<SinkRoute>>,
     wake: Sender<()>,
     stop: Arc<AtomicBool>,
 }
@@ -318,6 +324,11 @@ impl VideoEngine {
         self.send(EngineMessage::Step(done))?;
         wait.recv_timeout(Duration::from_secs(1))
             .map_err(|_| VideoError::EngineDisconnected)
+    }
+
+    #[must_use]
+    pub fn output_routes(&self) -> Arc<Vec<SinkRoute>> {
+        self.shared.routes.load_full()
     }
 
     #[must_use]
@@ -751,6 +762,7 @@ struct SourceEntry {
 
 #[derive(Debug)]
 pub(crate) struct BusReader {
+    bus: AudioBusId,
     tap: Option<Box<dyn AudioBusTap>>,
     scratch: Vec<f32>,
     phase: u128,
@@ -760,11 +772,15 @@ pub(crate) struct BusReader {
 
 impl BusReader {
     fn new(bus: AudioBusId, audio: Option<&Arc<dyn AudioBridgeFactory>>) -> Self {
-        Self::from_tap(audio.and_then(|b| b.attach_bus_tap(bus)))
+        Self {
+            bus,
+            ..Self::from_tap(audio.and_then(|b| b.attach_bus_tap(bus)))
+        }
     }
 
     pub(crate) fn from_tap(tap: Option<Box<dyn AudioBusTap>>) -> Self {
         Self {
+            bus: AudioBusId::Master,
             tap,
             scratch: Vec::new(),
             phase: 0,
@@ -1054,7 +1070,7 @@ impl Coordinator {
                     EngineMessage::Video(command) => self.command(*command, shared),
                     EngineMessage::Step(done) => {
                         if self.mode == ClockMode::ManualStep {
-                            self.sync_outputs(&snapshot);
+                            self.sync_and_publish_routes(&snapshot, &shared.routes);
                             self.tick(clock.advance_tick(), &snapshot);
                             self.publish(shared);
                         }
@@ -1067,7 +1083,7 @@ impl Coordinator {
                     }
                 }
             }
-            self.sync_outputs(&snapshot);
+            self.sync_and_publish_routes(&snapshot, &shared.routes);
             self.flush_commands();
             let mut replay_synced = false;
             let wait = if self.mode == ClockMode::RealTime {
@@ -1440,6 +1456,129 @@ impl Coordinator {
                     }
                 }
             }
+        }
+    }
+
+    fn active_routes(&self) -> Vec<SinkRoute> {
+        use ProtectedRoute as P;
+        let mut routes = Vec::new();
+        for sink in self.recording.iter().flatten() {
+            routes.push((
+                P::Recording,
+                sink.route,
+                sink.audio.iter().map(|reader| reader.bus).collect(),
+            ));
+        }
+        for key in self.streams.group_keys() {
+            routes.push((P::Streaming, key.video_source, vec![key.audio_bus]));
+        }
+        if let Some(sink) = &self.external {
+            routes.push((self.external_kind(), sink.route, vec![sink.audio.bus]));
+        }
+        for (&id, audio) in &self.iso_audio {
+            routes.push((
+                P::Iso,
+                OutputRoutingSource::Input(id),
+                audio
+                    .iter()
+                    .filter(|reader| reader.input.is_none())
+                    .map(|reader| reader.bus)
+                    .collect(),
+            ));
+        }
+        routes
+    }
+
+    fn external_kind(&self) -> ProtectedRoute {
+        if self.config.external.backend == ExternalOutputBackendKind::VirtualCamera {
+            ProtectedRoute::VirtualCamera
+        } else {
+            ProtectedRoute::External
+        }
+    }
+
+    fn sync_and_publish_routes(
+        &mut self,
+        snapshot: &StudioSnapshot,
+        published: &ArcSwap<Vec<SinkRoute>>,
+    ) {
+        use ProtectedRoute as P;
+        let outputs = &snapshot.outputs;
+        let mut opening = Vec::new();
+        let active_count = self.recording.iter().flatten().count()
+            + self.streams.group_count()
+            + self.iso_audio.len()
+            + usize::from(self.external.is_some());
+        let mut changing = published.load().len() != active_count
+            || self.record_requested != outputs.recording.active
+            || self.external_requested != outputs.external.active;
+        if outputs.recording.active && !self.record_requested {
+            for config in std::iter::once(&self.config.recording).chain(
+                self.config
+                    .dual_recording
+                    .as_ref()
+                    .filter(|_| outputs.recording.dual_record),
+            ) {
+                let audio = std::iter::once(config.primary_audio_bus)
+                    .chain(config.additional_audio_buses.iter().copied())
+                    .collect();
+                opening.push((P::Recording, config.video_source, audio));
+            }
+        }
+        for state in &outputs.streaming.channels {
+            if state.status.is_active() != self.streams.is_active(state.channel) {
+                changing = true;
+                if state.status.is_active()
+                    && let Ok(index) = channel_index(state.channel)
+                {
+                    let config = &self.config.streams[index];
+                    opening.push((P::Streaming, config.video_source, vec![config.audio_bus]));
+                }
+            }
+        }
+        let external = &self.config.external;
+        if outputs.external.active
+            && (!self.external_requested
+                || self
+                    .external
+                    .as_ref()
+                    .is_some_and(|sink| sink.route != external.video_source))
+        {
+            opening.push((
+                self.external_kind(),
+                external.video_source,
+                vec![external.audio_bus],
+            ));
+        }
+        let iso = &outputs.iso_recorder;
+        changing |= self.iso_requested != iso.active
+            || (iso.active && self.iso_audio.len() != iso.selected_inputs.len());
+        if iso.active {
+            let config = self
+                .iso_config
+                .as_ref()
+                .unwrap_or(&self.config.iso_recorder);
+            for &id in &iso.selected_inputs {
+                if !self.iso_audio.contains_key(&id) {
+                    let audio = config
+                        .include_master_audio_track
+                        .then_some(AudioBusId::Master)
+                        .into_iter()
+                        .collect();
+                    opening.push((P::Iso, OutputRoutingSource::Input(id), audio));
+                }
+            }
+        }
+        // Retain prior routes throughout a blocking start/stop. Only replace the
+        // publication with the routes actually attached once all sinks settle.
+        if !opening.is_empty() {
+            changing = true;
+            opening.extend(published.load().iter().cloned());
+            published.store(Arc::new(opening));
+        }
+        self.sync_outputs(snapshot);
+        if changing {
+            published.store(Arc::new(self.active_routes()));
         }
     }
 
@@ -2388,6 +2527,41 @@ mod tests {
     }
 
     #[test]
+    fn external_route_keeps_the_open_audio_bus_when_profile_is_edited() {
+        let mut snapshot = StudioSnapshot::new(ProductionSettings::default());
+        snapshot.outputs.external.active = true;
+        let mut config = OutputSinkConfig::default();
+        let source = OutputRoutingSource::Input(InputId::new());
+        config.external.backend = ExternalOutputBackendKind::NullMemorySink;
+        config.external.video_source = source;
+        config.external.audio_bus = AudioBusId::BusA;
+        let mut coordinator = Coordinator::new(
+            VideoEngineBuilder::new(),
+            &snapshot,
+            config,
+            bounded(32).0,
+            Arc::default(),
+        );
+        let routes = ArcSwap::from_pointee(Vec::new());
+        coordinator.sync_and_publish_routes(&snapshot, &routes);
+        assert_eq!(routes.load()[0].1, source);
+        coordinator.config.external.video_source = OutputRoutingSource::Preview;
+        coordinator.config.external.audio_bus = AudioBusId::BusB;
+        coordinator.sync_and_publish_routes(&snapshot, &routes);
+        assert_eq!(
+            routes.load()[0],
+            (
+                ProtectedRoute::External,
+                OutputRoutingSource::Preview,
+                vec![AudioBusId::BusA]
+            )
+        );
+        snapshot.outputs.external.active = false;
+        coordinator.sync_and_publish_routes(&snapshot, &routes);
+        assert!(routes.load().is_empty());
+    }
+
+    #[test]
     fn recording_preserves_exact_cfr_and_pcm_through_readback_gaps_and_missed_ticks() {
         let Some(backend) = crate::tests::ffmpeg() else {
             return;
@@ -2416,7 +2590,15 @@ mod tests {
             Arc::default(),
         );
         coordinator.context.backend = backend.clone();
-        coordinator.sync_outputs(&snapshot);
+        let routes = ArcSwap::from_pointee(Vec::new());
+        let original = coordinator.config.recording.video_source;
+        let bus = coordinator.config.recording.primary_audio_bus;
+        coordinator.sync_and_publish_routes(&snapshot, &routes);
+        coordinator.config.recording.video_source = OutputRoutingSource::Input(InputId::new());
+        coordinator.config.recording.primary_audio_bus = AudioBusId::BusB;
+        coordinator.sync_and_publish_routes(&snapshot, &routes);
+        assert_eq!(routes.load()[0].1, original);
+        assert_eq!(coordinator.active_routes()[0].2[0], bus);
         let path = coordinator.recording[0]
             .as_ref()
             .unwrap()
