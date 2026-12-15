@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>OpenMix</string>
+  <key>CFBundleDisplayName</key>
+  <string>OpenMix Studio</string>
+  <key>CFBundleIdentifier</key>
+  <string>io.github.gustitolito.OpenMix</string>
+  <key>CFBundleVersion</key>
+  <string>@VERSION@</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleExecutable</key>
+  <string>openmix</string>
+  <key>CFBundleIconFile</key>
+  <string>openmix</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.video</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+  <key>NSCameraUsageDescription</key>
+  <string>OpenMix Studio accesses connected cameras to capture live video inputs for your broadcast production.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>OpenMix Studio accesses audio input devices to mix live microphones and studio audio sources.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>OpenMix Studio captures displays and application windows as live video sources.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>OpenMix Studio uses the local network for the Web Controller, HTTP/WebSocket API, TCP tally, PTZ control, and local broadcast links.</string>
+  <key>NSHumanReadableCopyright</key>
+  <string>Copyright OpenMix Contributors. Licensed under the Apache License, Version 2.0.</string>
+</dict>
+</plist>

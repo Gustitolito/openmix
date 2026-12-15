@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.gustitolito.OpenMix</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>OpenMix Studio</name>
+  <summary>Open-source live video production switcher, audio mixer, and broadcast studio</summary>
+  <summary xml:lang="pt-BR">Estúdio de produção de vídeo ao vivo, switcher e mixer de áudio de código aberto</summary>
+  <developer id="io.github.gustitolito">
+    <name>OpenMix Contributors</name>
+  </developer>
+  <description>
+    <p>
+      OpenMix Studio is a cross-platform live video production studio built in Rust.
+      It combines a GPU-accelerated Preview/Program compositor with a multi-bus real-time
+      audio mixer, recording, streaming, animated titles, instant replay, and remote guest
+      integration.
+    </p>
+    <ul>
+      <li>GPU-accelerated Preview/Program switching, transitions, and overlay channels</li>
+      <li>Multi-bus real-time audio mixer with metering, routing, and per-application capture</li>
+      <li>Hardware-accelerated recording, multi-input ISO recording, and SRT/RTMP streaming</li>
+      <li>Animated titles with live data bindings and multi-camera instant replay</li>
+      <li>Built-in HTTP JSON v1 API, WebSocket events, TCP tally, Web Controller, and OpenMix Call</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.gustitolito.OpenMix.desktop</launchable>
+  <url type="homepage">https://github.com/Gustitolito/openmix</url>
+  <url type="bugtracker">https://github.com/Gustitolito/openmix/issues</url>
+  <url type="vcs-browser">https://github.com/Gustitolito/openmix</url>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Video</category>
+    <category>Recorder</category>
+  </categories>
+  <provides>
+    <binary>openmix</binary>
+    <binary>openmix-call-server</binary>
+  </provides>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.0.0" date="2026-01-01">
+      <description>
+        <p>Production broadcast studio release with native multi-OS installers.</p>
+      </description>
+    </release>
+  </releases>
+</component>

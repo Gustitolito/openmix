@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=OpenMix Studio
+GenericName=Live Video Production Studio
+GenericName[pt_BR]=Estúdio de Produção de Vídeo ao Vivo
+Comment=Open-source live video production switcher, audio mixer, and broadcast studio
+Comment[pt_BR]=Estúdio de produção de vídeo ao vivo, switcher e mixer de áudio de código aberto
+Exec=openmix
+Icon=io.github.gustitolito.OpenMix
+Terminal=false
+Categories=AudioVideo;Video;Recorder;
+Keywords=broadcast;streaming;switcher;video;audio;mixer;srt;rtmp;replay;
+StartupNotify=true
+StartupWMClass=openmix
