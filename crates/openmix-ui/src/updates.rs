@@ -16,7 +16,7 @@ use crate::i18n::{format, tr};
 const PREFERENCE: &str = "openmix.updateChecks";
 const LATEST_RELEASE_API: &str = "https://api.github.com/repos/Gustitolito/openmix/releases/latest";
 const RELEASE_PAGE: &str = "https://github.com/Gustitolito/openmix/releases/tag/";
-const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const CHECK_INTERVAL: Duration = Duration::from_hours(24);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 const ACTIVITY_POLL: Duration = Duration::from_millis(50);

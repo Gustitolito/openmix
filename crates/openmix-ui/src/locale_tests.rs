@@ -80,7 +80,10 @@ fn language_follows_the_app_across_reset_load_and_live_notices() {
     h.app.state.show_unused_buses = false;
     h.app.state.active_mix = MixId::Mix2;
     h.idle();
-    let focus = h.ctx.memory(|m| m.focused()).expect("focused search field");
+    let focus = h
+        .ctx
+        .memory(egui::Memory::focused)
+        .expect("focused search field");
     let revision = h.backend.snapshot.lock().unwrap().revision;
     let detail = "E_IO <file>{reason} & {path}";
     h.app.notice(UiNotice::FileIoError(detail.into()));
@@ -91,7 +94,7 @@ fn language_follows_the_app_across_reset_load_and_live_notices() {
         h.text_pos(lang.text(Message::DesktopSettings));
         second.text_pos(Locale::En.text(Message::DesktopSettings));
         assert_eq!(locale(), Locale::En);
-        assert_eq!(h.ctx.memory(|m| m.focused()), Some(focus));
+        assert_eq!(h.ctx.memory(egui::Memory::focused), Some(focus));
         assert_eq!(h.app.state.search_query, "Camera");
         assert_eq!(h.app.state.mixer_filter, MixerFilter::BusesOnly);
         assert!(!h.app.state.show_unused_buses);
@@ -103,7 +106,7 @@ fn language_follows_the_app_across_reset_load_and_live_notices() {
         );
     }
     assert_eq!(h.backend.snapshot.lock().unwrap().revision, revision);
-    assert!(h.take().is_empty());
+    assert_eq!(h.take(), []);
     assert!(h.backend.audio.lock().unwrap().is_empty());
     assert!(h.backend.video_commands.lock().unwrap().is_empty());
 
@@ -151,7 +154,7 @@ fn settings_switches_in_place_and_can_restore_os_selection() {
         h.app.output.as_ref().unwrap().recording.directory,
         directory
     );
-    assert!(h.take().is_empty());
+    assert_eq!(h.take(), []);
 }
 
 fn scaled_frame(h: &mut Harness, scale: f32, events: Vec<Event>) {
@@ -298,6 +301,6 @@ fn expanded_confirmation_preserves_untrusted_titles_and_cancel_is_actionable() {
         "1024x640, DPI=2, pseudo, remove",
     );
     assert!(h.app.state.open_modal.is_none());
-    assert!(h.take().is_empty());
+    assert_eq!(h.take(), []);
     assert_eq!(h.backend.snapshot.lock().unwrap().inputs[0].title, title);
 }

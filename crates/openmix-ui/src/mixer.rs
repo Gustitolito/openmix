@@ -31,6 +31,10 @@ struct Strip<'a> {
 }
 
 impl StudioApp {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "Keep the immediate-mode controls in the same order as the visible form"
+    )]
     pub(crate) fn mixer(&mut self, ui: &mut Ui, frame: &FrameData) -> bool {
         ui.painter().rect_filled(ui.max_rect(), 4.0, BG_PANEL);
         let mut collapse = false;

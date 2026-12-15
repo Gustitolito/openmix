@@ -1413,6 +1413,10 @@ async fn raw_save_acknowledgements_cannot_clear_unsaved_work_over_http_or_websoc
 }
 
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep this end-to-end scenario and its ordered assertions together"
+)]
 async fn api_06_native_json_and_presets() {
     let sandbox = tempfile::tempdir().unwrap();
     // Keep the snapshot revision stable between conditional HTTP requests.

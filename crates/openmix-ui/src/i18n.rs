@@ -16,7 +16,7 @@ impl Language {
     #[cfg(any(feature = "desktop", test))]
     pub fn load(system: Option<&str>, stored: Option<&str>) -> Self {
         Self {
-            system: system.map(Locale::detect).unwrap_or_default(),
+            system: system.map_or_default(Locale::detect),
             // Only persist canonical choices. Unknown values must still follow the OS.
             preference: Locale::ALL
                 .into_iter()

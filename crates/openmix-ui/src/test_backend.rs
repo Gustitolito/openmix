@@ -103,7 +103,7 @@ impl UiBackend for MockUiBackend {
                 self.notices.lock().unwrap().push(UiNotice::SessionReset);
             }
             crate::SessionAction::Close => {
-                self.notices.lock().unwrap().push(UiNotice::SessionClosed)
+                self.notices.lock().unwrap().push(UiNotice::SessionClosed);
             }
             crate::SessionAction::Open(path) => self
                 .notices

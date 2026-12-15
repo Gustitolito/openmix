@@ -69,6 +69,10 @@ impl StudioApp {
         }
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "Keep the immediate-mode controls in the same order as the visible form"
+    )]
     fn shortcut_table(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, rules: &[ShortcutRule]) {
         panel_text(ui, Message::PanelShortcutsFilter, &mut self.shortcuts.query);
         let query = self.shortcuts.query.trim().to_lowercase();

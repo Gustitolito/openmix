@@ -58,7 +58,9 @@ impl StudioApp {
                 ActiveModal::TitleEditor { .. } | ActiveModal::Browser { .. } => 620.0,
                 ActiveModal::DataSources => 680.0,
                 ActiveModal::ReplayController => 760.0,
-                ActiveModal::Preflight => 720.0,
+                ActiveModal::Preflight | ActiveModal::AddInput | ActiveModal::OutputSettings(_) => {
+                    720.0
+                }
                 _ => 540.0,
             })
             .default_height(
@@ -68,9 +70,7 @@ impl StudioApp {
                     ActiveModal::ReplayController => 840.0,
                     ActiveModal::AddInput
                     | ActiveModal::Browser { .. }
-                    | ActiveModal::OutputSettings(
-                        crate::backend::OutputSettingsTab::ExternalFullscreen,
-                    ) => 640.0,
+                    | ActiveModal::OutputSettings(_) => 640.0,
                     _ => 420.0,
                 }
                 .min((ctx.content_rect().height() - 24.0).max(120.0)),
@@ -125,7 +125,7 @@ impl StudioApp {
         match modal {
             ActiveModal::Preflight => self.preflight_panel(ui, snapshot),
             ActiveModal::ConfirmInterrupt | ActiveModal::ProtectedInput => {
-                self.interrupt_dialog(ui, modal)
+                self.interrupt_dialog(ui, modal);
             }
             ActiveModal::AddInput => self.add_modal(ui, snapshot),
             ActiveModal::Ptz { input_id } => self.ptz_controller(ui, snapshot, input_id),

@@ -110,6 +110,10 @@ impl StudioApp {
         })
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "Keep the immediate-mode controls in the same order as the visible form"
+    )]
     fn streaming(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, config: &mut OutputSinkConfig) {
         for channel in &snapshot.outputs.streaming.channels {
             let Some(index) = channel.channel.checked_sub(1).map(usize::from) else {

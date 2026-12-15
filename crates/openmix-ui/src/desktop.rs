@@ -246,7 +246,7 @@ pub fn spawn_file_dialog_in(
                 path,
             });
             ctx.request_repaint();
-        })
+        });
     });
     receiver
 }

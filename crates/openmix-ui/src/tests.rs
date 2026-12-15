@@ -2086,6 +2086,11 @@ fn normalized_save_as_completes_pending_preset_actions() {
             }
         }
         h.app.save(true);
+        if action == PendingPresetAction::CloseApp {
+            // Acknowledged exit closes admission, including new file pickers.
+            assert!(h.backend.file_requests.lock().unwrap().is_empty());
+            continue;
+        }
         let next_request = h.backend.file_requests.lock().unwrap().pop().unwrap();
         assert_eq!(next_request.kind, FileDialogKind::SavePresetAs);
     }

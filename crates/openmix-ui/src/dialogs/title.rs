@@ -322,6 +322,10 @@ fn field_names<'a, T>(
 }
 
 impl TitleDraft {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "Keep the immediate-mode controls in the same order as the visible form"
+    )]
     fn fields(
         &mut self,
         ui: &mut Ui,

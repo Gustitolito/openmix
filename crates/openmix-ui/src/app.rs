@@ -283,6 +283,21 @@ impl StudioApp {
         });
         self.modals(&ctx, &frame.snapshot);
         self.keyboard(&ctx, &frame.snapshot, keyboard_was_focused);
+        self.clear_closed_dialogs();
+        self.sync_ecosystem_dialogs(&ctx);
+        #[cfg(feature = "desktop")]
+        if let Some(updates) = &mut self.updates {
+            let closing =
+                self.close_allowed || ctx.input(|input| input.viewport().close_requested());
+            updates.tick(&ctx, &self.backend, closing);
+        }
+        self.toast_area(&ctx);
+        if is_animating(&frame) {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+    }
+
+    fn clear_closed_dialogs(&mut self) {
         if !matches!(self.state.open_modal, Some(ActiveModal::OutputSettings(_))) {
             self.output = None;
         }
@@ -297,17 +312,6 @@ impl StudioApp {
             Some(ActiveModal::TitleEditor { .. } | ActiveModal::DataSources)
         ) {
             self.title_editor = None;
-        }
-        self.sync_ecosystem_dialogs(&ctx);
-        #[cfg(feature = "desktop")]
-        if let Some(updates) = &mut self.updates {
-            let closing =
-                self.close_allowed || ctx.input(|input| input.viewport().close_requested());
-            updates.tick(&ctx, &self.backend, closing);
-        }
-        self.toast_area(&ctx);
-        if is_animating(&frame) {
-            ctx.request_repaint_after(Duration::from_millis(16));
         }
     }
 
@@ -628,12 +632,11 @@ impl StudioApp {
                 self.recovery_pending = false;
                 ToastSeverity::Warning
             }
-            UiNotice::RecoveryWarning => ToastSeverity::Warning,
             UiNotice::PresetSaved { path } => {
                 self.set_preset_path(path.clone());
                 ToastSeverity::Info
             }
-            UiNotice::DispatchFailed(_) => ToastSeverity::Warning,
+            UiNotice::RecoveryWarning | UiNotice::DispatchFailed(_) => ToastSeverity::Warning,
             UiNotice::FileIoError(_) | UiNotice::ReplayExportFailed { .. } => ToastSeverity::Error,
             UiNotice::ReplayExportFinished { .. } => ToastSeverity::Info,
         };

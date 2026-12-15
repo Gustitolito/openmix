@@ -2643,6 +2643,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "Keep this end-to-end scenario and its ordered assertions together"
+    )]
     fn recording_preserves_exact_cfr_and_pcm_through_readback_gaps_and_missed_ticks() {
         let Some(backend) = crate::tests::ffmpeg() else {
             return;
