@@ -606,15 +606,8 @@ impl Actor {
         if !self.gateway.preflight.is_current(generation, deadline) {
             return Err(RelinkError::Stale);
         }
-        let outputs = self.gateway.outputs.load();
-        let camera_active = self.gateway.camera.snapshot().active;
         for edit in edits {
-            if let Some(route) = crate::preflight::protected_route(
-                self.engine.state(),
-                &outputs,
-                edit.target.input,
-                camera_active,
-            ) {
+            if let Some(route) = self.protected_input_route(edit.target.input) {
                 return Err(RelinkError::Protected(route));
             }
         }

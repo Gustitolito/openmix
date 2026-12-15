@@ -451,73 +451,61 @@ pub(crate) fn protected_route(
     snapshot: &StudioSnapshot,
     outputs: &OutputSinkConfig,
     id: InputId,
-    camera_active: bool,
+    flags: openmix_core::ProtectedOutputs,
+    attached: &[openmix_video::SinkRoute],
 ) -> Option<ProtectedRoute> {
+    use openmix_core::{AudioBusId, ProtectedOutputs as F};
     use ProtectedRoute as P;
     let depends = |route| snapshot.input_feeds_route(id, route);
-    if snapshot.outputs.recording.active
-        && (depends(outputs.recording.video_source)
-            || (snapshot.outputs.recording.dual_record
-                && outputs
-                    .dual_recording
-                    .as_ref()
-                    .is_some_and(|profile| depends(profile.video_source))))
+    let audio = |bus| snapshot.input_feeds_audio_bus(id, bus);
+    // Live sinks retain the routes from when they opened even if the operator
+    // has edited the next recording/stream profile in the meantime.
+    for (kind, route, buses) in attached {
+        if depends(*route) || buses.iter().copied().any(audio) {
+            return Some(*kind);
+        }
+    }
+    if flags.contains(F::RECORDING)
+        && std::iter::once(&outputs.recording)
+            .chain(outputs.dual_recording.iter().filter(|_| snapshot.outputs.recording.dual_record))
+            .any(|profile| depends(profile.video_source) || audio(profile.primary_audio_bus) ||
+                profile.additional_audio_buses.iter().copied().any(audio))
     {
         return Some(P::Recording);
     }
-    if snapshot
-        .outputs
-        .streaming
-        .channels
-        .iter()
-        .zip(&outputs.streams)
-        .any(|(channel, profile)| channel.status.is_active() && depends(profile.video_source))
+    if F::STREAMS.into_iter().zip(&outputs.streams)
+        .any(|(flag, profile)| flags.contains(flag) && (depends(profile.video_source) || audio(profile.audio_bus)))
     {
         return Some(P::Streaming);
     }
-    if snapshot.outputs.iso_recorder.active
-        && snapshot
-            .outputs
-            .iso_recorder
-            .selected_inputs
-            .iter()
-            .any(|&input| depends(OutputRoutingSource::Input(input)))
+    if flags.contains(F::ISO)
+        && ((outputs.iso_recorder.include_master_audio_track && audio(AudioBusId::Master))
+        || snapshot.outputs.iso_recorder.selected_inputs.iter()
+            .any(|&input| depends(OutputRoutingSource::Input(input))))
     {
         return Some(P::Iso);
     }
-    if snapshot.replay.recording
-        && snapshot
-            .replay
-            .config
-            .camera_inputs
-            .iter()
-            .flatten()
+    if flags.contains(F::REPLAY)
+        && snapshot.replay.config.camera_inputs.iter().flatten()
             .any(|&input| depends(OutputRoutingSource::Input(input)))
     {
         return Some(P::Replay);
     }
-    let external = &snapshot.outputs.external;
-    if (external.active && depends(external.source))
-        || (camera_active && depends(outputs.external.video_source))
+    if flags.intersects(F::EXTERNAL | F::VIRTUAL_CAMERA)
+        && (depends(snapshot.outputs.external.source) || depends(outputs.external.video_source)
+            || audio(outputs.external.audio_bus))
     {
-        return Some(
-            if camera_active || outputs.external.backend == ExternalOutputBackendKind::VirtualCamera
-            {
-                P::VirtualCamera
-            } else {
-                P::External
-            },
-        );
+        return Some(if flags.contains(F::VIRTUAL_CAMERA) || outputs.external.backend == ExternalOutputBackendKind::VirtualCamera {
+            P::VirtualCamera
+        } else { P::External });
     }
     let fullscreen = &snapshot.outputs.fullscreen;
-    if (fullscreen.active && depends(fullscreen.source_1))
-        || (fullscreen.output_2_active && depends(fullscreen.source_2))
+    if (flags.contains(F::FULLSCREEN_1) && depends(fullscreen.source_1))
+        || (flags.contains(F::FULLSCREEN_2) && depends(fullscreen.source_2))
     {
         return Some(P::Fullscreen);
     }
-    snapshot
-        .input_feeds_output(id)
-        .then_some(P::ProgramTransitionOrOverlay)
+    snapshot.input_feeds_output(id).then_some(P::ProgramTransitionOrOverlay)
 }
 
 #[cfg(test)]

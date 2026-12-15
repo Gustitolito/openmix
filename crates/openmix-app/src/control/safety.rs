@@ -6,7 +6,7 @@ use openmix_core::{
     CoreCommand as C, CoreError, InputId, ProtectedOutputs as P, StudioPreset, StudioSnapshot,
 };
 use openmix_ui::{GuardFailure as Failure, GuardStamp, UiNotice};
-use openmix_video::{ExternalOutputBackendKind, OutputSinkConfig};
+use openmix_video::ExternalOutputBackendKind;
 use std::{
     path::PathBuf,
     sync::Arc,
@@ -156,41 +156,6 @@ impl Gateway {
     }
 }
 
-fn routed(state: &StudioSnapshot, config: &OutputSinkConfig, outputs: P, id: InputId) -> bool {
-    let feeds = |route| state.input_feeds_route(id, route);
-    let feeds_input = |input: &InputId| feeds(openmix_core::OutputRoutingSource::Input(*input));
-    state.input_feeds_output(id)
-        || (outputs.contains(P::ISO)
-            && state
-                .outputs
-                .iso_recorder
-                .selected_inputs
-                .iter()
-                .any(feeds_input))
-        || (outputs.contains(P::REPLAY)
-            && state
-                .replay
-                .config
-                .camera_inputs
-                .iter()
-                .flatten()
-                .any(feeds_input))
-        || (outputs.contains(P::FULLSCREEN_1) && feeds(state.outputs.fullscreen.source_1))
-        || (outputs.contains(P::FULLSCREEN_2) && feeds(state.outputs.fullscreen.source_2))
-        || (outputs.intersects(P::EXTERNAL | P::VIRTUAL_CAMERA)
-            && (feeds(config.external.video_source) || feeds(state.outputs.external.source)))
-        || (outputs.contains(P::RECORDING)
-            && (feeds(config.recording.video_source)
-                || config
-                    .dual_recording
-                    .as_ref()
-                    .is_some_and(|record| feeds(record.video_source))))
-        || P::STREAMS
-            .into_iter()
-            .zip(&config.streams)
-            .any(|(flag, profile)| outputs.contains(flag) && feeds(profile.video_source))
-}
-
 #[derive(Debug)]
 pub(super) enum Replacement {
     New,
@@ -239,15 +204,7 @@ impl Actor {
                 if !self.engine.state().contains_input(*id) {
                     return Err(CoreError::InputNotFound(*id));
                 }
-                let config = self.gateway.outputs.load();
-                let guard = self.gateway.guard.lock();
-                if routed(self.engine.state(), &config, outputs, *id)
-                    || guard
-                        .last_routes
-                        .iter()
-                        .flatten()
-                        .any(|state| routed(state, &config, outputs, *id))
-                {
+                if self.protected_input_route(*id).is_some() {
                     return Err(CoreError::ProtectedInput);
                 }
                 Ok(())
