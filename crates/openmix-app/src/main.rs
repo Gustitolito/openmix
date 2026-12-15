@@ -155,7 +155,7 @@ fn main() -> Result<(), AppError> {
         });
         let studio = studio.lock().take();
         if let Some(studio) = studio {
-            executor.block_on(studio.shutdown())?;
+            executor.block_on(studio.finish(result.is_ok()))?;
         }
         result.map_err(|error| std::io::Error::other(error.to_string()).into())
     }

@@ -11,6 +11,52 @@ use super::tx::Tx;
 use super::{Dispatch, StudioEngine, Timers};
 
 impl StudioEngine {
+    /// Install a validated recovery as an unsaved production in one commit.
+    /// This local operation deliberately has no serialized command variant.
+    pub fn restore_recovery(
+        &mut self,
+        preset: crate::StudioPreset,
+    ) -> Result<crate::CommandOutcome, CoreError> {
+        let candidate = build_state(preset)?;
+        if self.state.has_protected_output() {
+            return Err(CoreError::ProtectedOutput);
+        }
+        let before = super::Before::capture(&self.state);
+        let mut tx = Tx::default();
+        self.replace_state(candidate, &mut tx);
+        self.recovered = true;
+        tx.clean = false;
+        tx.dirty();
+        tx.event(StudioEventKind::PresetLoaded {
+            name: "Recovered".into(),
+        });
+        Ok(self.commit(tx, &before))
+    }
+
+    pub(super) fn stale_recovery_report(&self, cmd: &CoreCommand) -> bool {
+        match cmd {
+            CoreCommand::ReportStreamStatus { channel, .. } => self
+                .state
+                .outputs
+                .streaming
+                .channels
+                .iter()
+                .any(|stream| stream.channel == *channel && !stream.status.is_active()),
+            CoreCommand::ReportExternalOutputStatus { .. } => !self.state.outputs.external.active,
+            CoreCommand::ReportReplayRuntime { .. } => {
+                !self.state.replay.recording
+                    && self.state.replay.events.is_empty()
+                    && !self
+                        .state
+                        .replay
+                        .channels
+                        .iter()
+                        .any(|channel| channel.playing)
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn dispatch_session(
         &mut self,
         cmd: CoreCommand,
@@ -48,7 +94,11 @@ impl StudioEngine {
                 self.replace_state(candidate, tx);
                 tx.event(StudioEventKind::StudioReset);
             }
-            CoreCommand::MarkPresetSaved => {
+            // Snapshot revisions are monotonic across session replacements. A
+            // delayed write can span ticks, but never another persistent edit.
+            CoreCommand::MarkPresetSavedAt { revision }
+                if revision < self.preset_revision || revision > self.state.revision => {}
+            CoreCommand::MarkPresetSaved | CoreCommand::MarkPresetSavedAt { .. } => {
                 if self.state.preset_dirty {
                     tx.clean = true;
                     tx.touch();
@@ -66,6 +116,7 @@ impl StudioEngine {
         candidate.revision = self.state.revision;
         candidate.preset_dirty = false;
         self.state = candidate;
+        self.recovered = false;
         self.timers = Timers::default();
         tx.clean = true;
         tx.full_sync = true;

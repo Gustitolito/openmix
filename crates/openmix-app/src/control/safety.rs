@@ -21,7 +21,8 @@ pub(super) struct OutputGuard {
     through: u64,
     first_stop: u64,
     last_routes: [Option<Arc<StudioSnapshot>>; 10],
-    closing: bool,
+    pub(super) closing: bool,
+    replacing: bool,
 }
 
 impl Request {
@@ -71,8 +72,11 @@ impl OutputGuard {
     }
 
     pub(super) fn enqueue(&mut self, flags: P) -> Result<(), ApiDispatchError> {
-        if self.closing {
+        if self.closing || self.replacing {
             return Err(ApiDispatchError::Closed);
+        }
+        if flags.is_empty() {
+            return Ok(());
         }
         self.stamp.activity = self.stamp.activity.wrapping_add(1);
         for (flag, count) in P::all().iter().zip(&mut self.queued) {
@@ -247,13 +251,13 @@ impl Actor {
         }
     }
 
-    fn session_busy(&self) -> bool {
+    pub(super) fn session_busy(&self) -> bool {
         self.session.file.is_some()
             || self.session.drain.is_some()
             || self.gateway.guard.lock().closing
     }
 
-    pub(super) fn read_candidate(&mut self, path: PathBuf, guard: GuardStamp, restore: bool) {
+    pub(super) fn read_candidate(&mut self, path: PathBuf, guard: GuardStamp) {
         if self.session_busy() {
             return self.ui.notice(UiNotice::GuardFailed(Failure::Busy));
         }
@@ -263,11 +267,7 @@ impl Actor {
         self.session.file_deadline = Some(Instant::now() + Duration::from_secs(30));
         self.session.file = Some(tokio::task::spawn_blocking(move || {
             let preset = load_preset(&path).map_err(|e| e.to_string())?;
-            let action = if restore {
-                Replacement::Restore(Box::new(preset))
-            } else {
-                Replacement::Open(path, Box::new(preset))
-            };
+            let action = Replacement::Open(path, Box::new(preset));
             Ok(FileResult::Open(Box::new(action), guard))
         }));
     }
@@ -297,8 +297,13 @@ impl Actor {
         if guard != self.gateway.session_guard() {
             return self.ui.notice(UiNotice::GuardFailed(Failure::Changed));
         }
-        // Consume consent even on a failed attempt, including a clean quit.
+        if let Replacement::Restore(candidate) = &action
+            && candidate.validate().is_err()
         {
+            return self.recovery_failed();
+        }
+        // Consume consent even on a failed attempt, including a clean quit.
+        let consumed = {
             let mut state = self.gateway.guard.lock();
             if !state.pending().is_empty()
                 || guard.activity != state.stamp.activity
@@ -307,9 +312,10 @@ impl Actor {
                 return self.ui.notice(UiNotice::GuardFailed(Failure::Changed));
             }
             state.stamp.activity = state.stamp.activity.wrapping_add(1);
-        }
+            state.stamp
+        };
         if !guard.is_protected() {
-            return self.finish_replacement(action);
+            return self.finish_replacement(action, consumed);
         }
         for stop in self.engine.state().output_stop_commands() {
             if self.apply(stop).is_err() {
@@ -342,7 +348,7 @@ impl Actor {
             } else if current.is_protected() {
                 self.session.drain = Some(drain);
             } else {
-                self.finish_replacement(drain.action);
+                self.finish_replacement(drain.action, drain.stamp);
             }
         }
         if self
@@ -386,27 +392,42 @@ impl Actor {
         }
     }
 
-    fn finish_replacement(&mut self, action: Replacement) {
-        if self.gateway.session_guard().is_protected() {
-            return self.ui.notice(UiNotice::GuardFailed(Failure::Changed));
+    fn finish_replacement(&mut self, action: Replacement, consent: GuardStamp) {
+        // Close admission under the same lock used for queued output starts. Do not
+        // hold it across engine, audio, video or repaint callbacks.
+        {
+            let mut state = self.gateway.guard.lock();
+            if state.stamp.activity != consent.activity
+                || state.stamp.preset != consent.preset
+                || !state.pending().is_empty()
+                || !state.draining.is_empty()
+                || state.stamp.is_protected()
+                || self.gateway.camera.snapshot().active
+            {
+                return self.ui.notice(UiNotice::GuardFailed(Failure::Changed));
+            }
+            state.replacing = true;
         }
         let result = match action {
-            Replacement::Close => {
-                let mut state = self.gateway.guard.lock();
-                if !state.pending().is_empty() {
-                    return self.ui.notice(UiNotice::GuardFailed(Failure::Changed));
-                }
-                state.closing = true;
-                Ok(UiNotice::SessionClosed)
-            }
+            Replacement::Close => Ok(UiNotice::SessionClosed),
             Replacement::New => self.apply(C::ResetStudio).map(|_| UiNotice::SessionReset),
             Replacement::Open(path, preset) => self
                 .apply(C::LoadPreset { preset })
                 .map(|_| UiNotice::SessionOpened(path)),
             Replacement::Restore(preset) => self
-                .apply(C::LoadPreset { preset })
-                .map(|_| UiNotice::SessionRestored),
+                .apply_restored(*preset)
+                .map(|_| UiNotice::RecoveryResolved { restored: true }),
         };
+        {
+            let mut state = self.gateway.guard.lock();
+            if result.is_ok() {
+                state.closing = matches!(result, Ok(UiNotice::SessionClosed));
+                self.gateway
+                    .recovery_epoch
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            }
+            state.replacing = false;
+        }
         self.ui
             .notice(result.unwrap_or_else(|error| UiNotice::SessionFailed(error.to_string())));
     }
@@ -415,6 +436,19 @@ impl Actor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admission_is_closed_for_outputs_and_edits_during_replacement_or_exit() {
+        let mut guard = OutputGuard::default();
+        for closing in [false, true] {
+            guard.closing = closing;
+            guard.replacing = !closing;
+            for flags in [P::empty(), P::VIRTUAL_CAMERA, P::STREAM_1] {
+                assert_eq!(guard.enqueue(flags), Err(ApiDispatchError::Closed));
+            }
+            assert!(guard.pending().is_empty());
+        }
+    }
 
     #[test]
     fn queued_activities_and_concurrent_stops_hold_until_the_last_ack() {

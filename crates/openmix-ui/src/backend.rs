@@ -34,10 +34,16 @@ pub enum UiNotice {
     SessionClosed,
     SessionOpened(std::path::PathBuf),
     SessionReset,
-    SessionRestored,
     RecoveryAvailable {
         timestamp: String,
+        source: String,
+        fallback: bool,
     },
+    RecoveryResolved {
+        restored: bool,
+    },
+    RecoveryFailed,
+    RecoveryWarning,
     PresetSaved {
         path: std::path::PathBuf,
     },
@@ -129,6 +135,13 @@ pub trait UiBackend: Send + Sync + std::fmt::Debug {
     }
     fn unregister_virtual_camera(&self) -> Result<(), String> {
         Err("Driver registration is unavailable".into())
+    }
+    /// Runtime activity outside the core snapshot, including the live virtual camera
+    /// and output starts or stops that are still awaiting backend confirmation.
+    /// The desktop update worker also calls this method, so use cached state only.
+    #[cfg(feature = "desktop")]
+    fn update_output_busy(&self) -> bool {
+        false
     }
     fn snapshot(&self) -> std::sync::Arc<StudioSnapshot>;
     /// Read an activity stamp for a single local confirmation. Never serialize it.

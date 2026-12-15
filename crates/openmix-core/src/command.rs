@@ -676,5 +676,11 @@ pub enum CoreCommand {
         preset: Box<StudioPreset>,
     },
     MarkPresetSaved,
+    /// Local writer acknowledgement for an asynchronous save of this snapshot.
+    /// This is not part of the serialized command protocol.
+    #[serde(skip)]
+    MarkPresetSavedAt {
+        revision: u64,
+    },
     ResetStudio,
 }

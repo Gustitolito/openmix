@@ -101,9 +101,11 @@ impl UiBackend for MockUiBackend {
                 .lock()
                 .unwrap()
                 .push(UiNotice::SessionOpened(path.clone())),
-            crate::SessionAction::Restore => {
-                self.notices.lock().unwrap().push(UiNotice::SessionRestored)
-            }
+            crate::SessionAction::Restore => self
+                .notices
+                .lock()
+                .unwrap()
+                .push(UiNotice::RecoveryResolved { restored: true }),
         }
         self.sessions.lock().unwrap().push(action);
         Ok(())

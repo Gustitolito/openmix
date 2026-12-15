@@ -2618,3 +2618,81 @@ fn wave3_data_source_network_forms_keep_credentials_private() {
         DataSourceKind::JsonFile { .. }
     ));
 }
+
+#[test]
+fn recovery_cancel_and_retry_preserve_the_offer_until_the_actor_commits() {
+    let mut h = Harness::new(0);
+    h.app.notice(UiNotice::RecoveryAvailable {
+        source: "abc123".into(),
+        timestamp: "2026-01-01 00:00:00 UTC".into(),
+        fallback: false,
+    });
+    h.backend.snapshot.lock().unwrap().preset_dirty = true;
+    h.backend.snapshot.lock().unwrap().outputs.recording.active = true;
+    h.app
+        .guard_preset(&h.backend.snapshot(), PendingPresetAction::Restore);
+    h.idle();
+    assert_eq!(
+        h.app.state.open_modal,
+        Some(ActiveModal::ConfirmDirtyPreset)
+    );
+    h.click_text("Don't Save");
+    h.idle();
+    assert_eq!(h.app.state.open_modal, Some(ActiveModal::ConfirmInterrupt));
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(!h.app.recovery_pending);
+    assert!(h.backend.sessions.lock().unwrap().is_empty());
+    assert!(h.app.state.recovery_banner_timestamp.is_some());
+    assert!(h.backend.snapshot().preset_dirty);
+    assert!(h.backend.snapshot().outputs.recording.active);
+    h.backend.snapshot.lock().unwrap().preset_dirty = false;
+    h.backend.snapshot.lock().unwrap().outputs.recording.active = false;
+    for failure in [
+        UiNotice::RecoveryFailed,
+        UiNotice::GuardFailed(crate::GuardFailure::Changed),
+        UiNotice::SessionFailed("failed".into()),
+    ] {
+        h.app
+            .guard_preset(&h.backend.snapshot(), PendingPresetAction::Restore);
+        assert!(h.app.recovery_pending);
+        h.backend.notices.lock().unwrap().clear();
+        h.app.notice(failure);
+        assert!(!h.app.recovery_pending);
+        assert!(h.app.state.recovery_banner_timestamp.is_some());
+    }
+    h.app
+        .guard_preset(&h.backend.snapshot(), PendingPresetAction::Restore);
+    h.idle();
+    assert!(!h.app.recovery_pending);
+    assert!(h.app.state.recovery_banner_timestamp.is_none());
+}
+
+#[test]
+fn recovery_waits_for_confirmation_and_forgets_the_previous_save_target_only_on_success() {
+    let mut h = Harness::new(0);
+    let path = PathBuf::from("original.json");
+    h.app.state.active_preset_path = Some(path.clone());
+    h.app.notice(UiNotice::RecoveryAvailable {
+        source: "abcdef01".into(),
+        timestamp: "2026-01-01 00:00:00 UTC".into(),
+        fallback: true,
+    });
+    h.idle();
+    h.click_text("Discard");
+    assert!(h.app.state.recovery_banner_timestamp.is_some());
+    assert!(h.app.recovery_pending);
+    h.app.notice(UiNotice::RecoveryFailed);
+    assert!(!h.app.recovery_pending);
+    assert!(h.app.state.recovery_banner_timestamp.is_some());
+    assert_eq!(h.app.state.active_preset_path, Some(path.clone()));
+    h.app.editing_preset_path = Some(path);
+    h.app.notice(UiNotice::RecoveryResolved { restored: true });
+    assert!(h.app.state.recovery_banner_timestamp.is_none());
+    assert!(h.app.state.active_preset_path.is_none());
+    assert!(h.app.editing_preset_path.is_none());
+    h.app.save(false);
+    assert_eq!(
+        h.backend.file_requests.lock().unwrap()[0].kind,
+        FileDialogKind::SavePresetAs
+    );
+}

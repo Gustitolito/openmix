@@ -225,6 +225,10 @@ impl StudioEngine {
         let Some(transition) = bus.active_transition.take() else {
             return;
         };
+        // A timed transition can finish during tick(), outside apply().
+        if bus.program != transition.to || bus.preview != transition.from {
+            tx.dirty();
+        }
         bus.program = transition.to;
         bus.preview = transition.from;
         bus.tbar.position = 0.0;

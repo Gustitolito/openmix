@@ -120,8 +120,12 @@ impl StudioApp {
             self.notice(UiNotice::SessionFailed(tr(M::GuardChanged).into()));
             return;
         }
+        let restore = action == SessionAction::Restore;
         match self.backend.submit_session(action, guard) {
-            Ok(()) => self.guard.in_flight = true,
+            Ok(()) => {
+                self.guard.in_flight = true;
+                self.recovery_pending = restore;
+            }
             Err(notice) => self.notice(notice),
         }
     }

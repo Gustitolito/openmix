@@ -130,6 +130,7 @@ pub struct StudioEngine {
     state: crate::StudioState,
     timers: Timers,
     preset_revision: u64,
+    recovered: bool,
 }
 
 impl StudioEngine {
@@ -176,6 +177,7 @@ impl StudioEngine {
             state: StudioSnapshot::new(settings),
             timers: Timers::default(),
             preset_revision: 0,
+            recovered: false,
         })
     }
 
@@ -184,6 +186,11 @@ impl StudioEngine {
     pub fn apply(&mut self, cmd: CoreCommand) -> Result<CommandOutcome, CoreError> {
         if let CoreCommand::Tick { dt_us } = cmd {
             return Ok(self.tick_us(dt_us));
+        }
+        // A backend status cannot authorize a new output in a recovered show.
+        // Streaming must first enter Connecting through an explicit start.
+        if self.recovered && self.stale_recovery_report(&cmd) {
+            return Ok(self.noop_outcome());
         }
         let before = Before::capture(&self.state);
         let mut tx = Tx::default();
@@ -222,12 +229,6 @@ impl StudioEngine {
         &self.state
     }
 
-    /// Revision of the latest persisted change, save, reset or load.
-    #[must_use]
-    pub fn preset_revision(&self) -> u64 {
-        self.preset_revision
-    }
-
     /// Runtime engine options.
     #[must_use]
     pub fn config(&self) -> EngineConfig {
@@ -242,6 +243,13 @@ impl StudioEngine {
         description: impl Into<String>,
     ) -> StudioPreset {
         StudioPreset::from_snapshot(&self.state, name, description)
+    }
+
+    /// Revision of the last persistent edit or clean-session boundary.
+    /// Unlike the snapshot revision, this stays stable across telemetry and clocks.
+    #[must_use]
+    pub fn preset_revision(&self) -> u64 {
+        self.preset_revision
     }
 
     /// Current state revision.

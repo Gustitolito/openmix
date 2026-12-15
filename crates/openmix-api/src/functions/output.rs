@@ -154,7 +154,9 @@ impl ApiDispatcher {
                     temp.write_all(contents.as_bytes())?;
                     temp.as_file().sync_all()?;
                     temp.persist(&path).map_err(|e| e.error)?;
-                    Ok(C::MarkPresetSaved)
+                    Ok(C::MarkPresetSavedAt {
+                        revision: snapshot.revision,
+                    })
                 })
                 .await
                 .map_err(|e| ApiError::Io(e.to_string()))??;

@@ -701,6 +701,33 @@ fn invalid_presets_are_rejected_without_mutation() {
 }
 
 #[test]
+fn late_preset_save_acknowledgement_cannot_clear_edits_or_recovery() {
+    let mut engine = engine();
+    add(&mut engine, "A", InputSourceConfig::Blank);
+    let saved = engine.snapshot().revision;
+    add(&mut engine, "B", InputSourceConfig::Blank);
+    let acknowledge = |revision| CoreCommand::MarkPresetSavedAt { revision };
+    assert!(engine.apply(acknowledge(saved)).unwrap().is_noop());
+    assert!(engine.state().preset_dirty);
+    let snapshot = engine.snapshot();
+    engine
+        .restore_recovery(engine.export_preset("demo", ""))
+        .unwrap();
+    assert!(
+        engine
+            .apply(acknowledge(snapshot.revision))
+            .unwrap()
+            .is_noop()
+    );
+    assert!(engine.state().preset_dirty);
+    let revision = engine.snapshot().revision;
+    engine.tick(Duration::from_millis(10));
+    engine.apply(acknowledge(revision)).unwrap();
+    assert!(!engine.state().preset_dirty);
+    assert!(serde_json::to_string(&acknowledge(revision)).is_err());
+}
+
+#[test]
 fn preset_dirty_tracking_emits_changes() {
     let mut engine = engine();
     let outcome = engine

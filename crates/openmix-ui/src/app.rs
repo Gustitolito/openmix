@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::i18n::{format as localize, tr};
 use egui::{Context, Key, Rect, Ui, ViewportCommand, pos2, vec2};
 use openmix_audio::{AudioCommand, AudioTarget};
 use openmix_core::{
@@ -10,6 +11,7 @@ use openmix_core::{
     InputState, MixId, OverlayChannel, OverlayState, SlotNumber, StudioEventKind, StudioSnapshot,
     TransitionSlotIndex,
 };
+use openmix_i18n::Message;
 use openmix_video::{CallServerConfig, OutputSinkConfig, VideoCommand};
 
 use crate::backend::{
@@ -90,6 +92,9 @@ pub struct StudioApp {
     compact_open: bool,
     close_allowed: bool,
     guard: guard::SessionGuard,
+    pub(crate) recovery_pending: bool,
+    recovery_source: String,
+    recovery_fallback: bool,
     saving_path: Option<PathBuf>,
     next_dialog_id: u64,
     dialogs: HashMap<u64, FileDialogKind>,
@@ -132,6 +137,9 @@ impl StudioApp {
             compact_open: false,
             close_allowed: false,
             guard: guard::SessionGuard::default(),
+            recovery_pending: false,
+            recovery_source: String::new(),
+            recovery_fallback: false,
             saving_path: None,
             next_dialog_id: 0,
             dialogs: HashMap::new(),
@@ -485,6 +493,7 @@ impl StudioApp {
                 use openmix_i18n::Message as M;
                 if failure != F::Remove {
                     self.guard.in_flight = false;
+                    self.recovery_pending = false;
                 }
                 let key = match failure {
                     F::Changed => M::GuardChanged,
@@ -510,20 +519,57 @@ impl StudioApp {
                 self.state.active_preset_path = Some(path);
                 return;
             }
-            UiNotice::SessionRestored => {
-                self.guard.in_flight = false;
-                self.state.active_preset_path = None;
-                self.state.recovery_banner_timestamp = None;
-                return;
-            }
             UiNotice::SessionFailed(error) => {
                 self.guard.in_flight = false;
+                self.recovery_pending = false;
                 (ToastSeverity::Error, error)
             }
-            UiNotice::RecoveryAvailable { timestamp } => {
+            UiNotice::RecoveryAvailable {
+                timestamp,
+                source,
+                fallback,
+            } => {
+                self.recovery_pending = false;
+                self.recovery_source = source;
+                self.recovery_fallback = fallback;
                 self.state.recovery_banner_timestamp = Some(timestamp);
                 return;
             }
+            UiNotice::RecoveryResolved { restored } => {
+                self.guard.in_flight = false;
+                self.recovery_pending = false;
+                self.state.recovery_banner_timestamp = None;
+                if restored {
+                    self.editing_preset_path = None;
+                    self.state.active_preset_path = None;
+                    self.state.pending_preset_action = None;
+                    self.saving_path = None;
+                    self.dialogs.clear();
+                    self.output = None;
+                    self.preset_name = tr(Message::RecoveryName).to_owned();
+                    (
+                        ToastSeverity::Info,
+                        tr(Message::RecoveryRestored).to_owned(),
+                    )
+                } else {
+                    (
+                        ToastSeverity::Info,
+                        tr(Message::RecoveryDiscarded).to_owned(),
+                    )
+                }
+            }
+            UiNotice::RecoveryFailed => {
+                self.guard.in_flight = false;
+                self.recovery_pending = false;
+                (
+                    ToastSeverity::Warning,
+                    tr(Message::RecoveryFailed).to_owned(),
+                )
+            }
+            UiNotice::RecoveryWarning => (
+                ToastSeverity::Warning,
+                tr(Message::RecoveryWarning).to_owned(),
+            ),
             UiNotice::PresetSaved { path } => {
                 self.set_preset_path(path);
                 (ToastSeverity::Info, "Preset saved".to_owned())
@@ -773,18 +819,40 @@ impl StudioApp {
 
     fn recovery(&mut self, ui: &mut Ui) {
         if let Some(timestamp) = self.state.recovery_banner_timestamp.clone() {
-            ui.horizontal(|ui| {
-                ui.colored_label(STATUS_WARN, format!("Recovery available | {timestamp}"));
-                let result = if ui.button("Restore Session").clicked() {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    STATUS_WARN,
+                    localize(
+                        Message::RecoveryAvailable,
+                        &[
+                            ("source", self.recovery_source.as_str()),
+                            ("time", timestamp.as_str()),
+                        ],
+                    ),
+                );
+                if self.recovery_fallback {
+                    ui.colored_label(STATUS_WARN, tr(Message::RecoveryFallback));
+                }
+                if self.recovery_pending {
+                    ui.spinner();
+                    return;
+                }
+                if self.guard.in_flight
+                    || self.state.pending_preset_action.is_some()
+                    || self.state.open_modal == Some(ActiveModal::ConfirmInterrupt)
+                {
+                    return;
+                }
+                let result = if ui.button(tr(Message::RecoveryRestore)).clicked() {
                     self.guard_preset(&self.backend.snapshot(), PendingPresetAction::Restore);
                     None
-                } else if ui.button("Discard").clicked() {
+                } else if ui.button(tr(Message::RecoveryDiscard)).clicked() {
                     Some(self.backend.discard_recovery())
                 } else {
                     None
                 };
                 match result {
-                    Some(Ok(())) => self.state.recovery_banner_timestamp = None,
+                    Some(Ok(())) => self.recovery_pending = true,
                     Some(Err(notice)) => self.notice(notice),
                     None => {}
                 }
