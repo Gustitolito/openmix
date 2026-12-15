@@ -1,46 +1,82 @@
-# OpenMix — Architecture Blueprint (v0.1 Draft)
+# OpenMix — Architecture Overview (`v1.0.0+`)
+
+OpenMix is a 100% open-source (**Apache-2.0**), clean-room Rust live video production, switching, audio mixing, Instant Replay, and broadcast streaming studio running natively on **Windows (`x86_64`)**, **Linux (`x86_64`)**, and **macOS Apple Silicon (`aarch64-apple-darwin`)**.
 
 ## Design Principles
 
-1. **Deterministic Broadcast Pipeline**: Decouple UI state, control plane (`openmix-core`), real-time audio (`openmix-audio`), and GPU compositing (`openmix-compositor`) via lock-free channels and immutable snapshots.
-2. **Zero-Allocation Hot Paths**: Audio callback threads and per-frame GPU submission loops must not allocate or block on I/O.
-3. **Cross-Platform First, Windows Broadcast Excellence**: Target Windows first (DirectX 12/Vulkan via `wgpu`, WASAPI/ASIO, Media Foundation/FFmpeg hwaccel) while keeping core crates portable to Linux/macOS.
-4. **Protocol Interoperability**: Provide clean, well-documented HTTP/XML, TCP tally/shortcut, and WebSocket APIs so existing broadcast controllers (Stream Deck, Companion, MIDI/OSC tools) can control OpenMix smoothly.
+1. **Deterministic Broadcast Pipeline:** Decouple UI presentation (`openmix-ui`), control/automation APIs (`openmix-api`), deterministic state engine (`openmix-core`), real-time audio (`openmix-audio`), media/codec I/O (`openmix-video`), and GPU compositing (`openmix-compositor`) via lock-free channels and immutable state snapshots (`StudioSnapshot`).
+2. **Zero-Allocation Real-Time Hot Paths:** Audio callback threads (`openmix-audio`) and per-frame GPU submission/compositing loops (`openmix-compositor`) avoid heap allocations and blocking I/O.
+3. **Safety & Clean-Room Engineering:** Workspace crates default to `#![forbid(unsafe_code)]`, isolating strictly necessary FFI/OS boundaries (`WASAPI`, `WGC`/`DXGI`, DirectShow COM filter, dynamic plugin loading) with documented safety invariants. See [docs/CLEAN_ROOM_POLICY.md](CLEAN_ROOM_POLICY.md).
+4. **3-OS Native Media & LGPL Compliance:** Use native GPU (`DirectX 12` / `Vulkan` / `Metal` via `wgpu`), native audio (`WASAPI` / `PipeWire` / `CoreAudio` / `CPAL`), and native hardware encoders (`NVENC` / `QSV` / `AMF` / `VAAPI` / `VideoToolbox` with software fallback) with 100% LGPL-compatible FFmpeg/FFprobe binaries bundled under `ffmpeg/`.
+5. **Frozen `v1` Contracts & Protocol Interoperability:** Stable JSON/TOML Preset Schema v1 (`docs/contracts/preset-v1.schema.json`) with deterministic migration pipeline and stable HTTP/XML, JSON v1 (`X-OpenMix-Api-Version: 1`), WebSocket, and TCP Tally/Activators (`:8099`) contracts (`docs/contracts/api-v1.md`).
 
-## Crate Dependency Graph
+---
+
+## Workspace Crate Architecture (9 Crates)
 
 ```text
-                  +---------------+
-                  |  openmix-app  |
-                  +-------+-------+
-                          |
-       +------------------+------------------+
-       |                                     |
-+------v------+                       +------v------+
-| openmix-ui  |                       | openmix-api |
-+------+------+                       +------+------+
-       |                                     |
-       +---------+---------------+-----------+
-                 |               |
-         +-------v-------+ +-----v--------------+
-         | openmix-video | | openmix-compositor |
-         +-------+-------+ +-----+--------------+
-                 |               |
-                 |  +------------v--+
-                 |  | openmix-audio |
-                 |  +-------+-------+
-                 |          |
-                 +----+-----+
-                      |
-               +------v-------+
-               | openmix-core |
-               +--------------+
++---------------------------------------------------------------------------+
+|                           openmix-app (Binary)                            |
+|  Desktop Studio Runtime + Headless Server (--headless) + CLI/Signals      |
++---------------------+----------------------------------+------------------+
+                      |                                  |
+          +-----------v-----------+          +-----------v-----------+
+          |      openmix-ui       |          |      openmix-api      |
+          |  egui Desktop Studio  |          | HTTP/XML, JSON v1, WS |
+          |  Modals, Title Editor |          | TCP :8099, Web Ctrl   |
+          |  Replay, PTZ, Output  |          | MIDI/OSC, Shortcuts   |
+          +-----------+-----------+          +-----------+-----------+
+                      |                                  |
+                      +----------------+-----------------+
+                                       |
+          +----------------------------+----------------------------+
+          |                            |                            |
++---------v---------+        +---------v----------+       +---------v---------+
+|   openmix-video   |        | openmix-compositor |       |   openmix-audio   |
+| MasterClock, CFR  |        | wgpu GPU Pipeline  |       | Lock-Free RT Graph|
+| FFmpeg LGPL I/O   |        | 7 Pixel Formats    |       | Master + Bus A-G  |
+| RTMP/SRT, MKV/ISO |        | Keying, Grading    |       | DSP: EQ/Comp/Lim  |
+| 4-Cam .omxr Replay|        | Transitions, HUD   |       | LUFS, Mix-Minus   |
+| Browser CDP, PTZ  |        | Zero-Copy UI Share |       | WASAPI/CPAL/App   |
+| Plugins C ABI v1  |        | Fullscreen Output  |       | CoreAudio/Null    |
+| VCam SHM/v4l2/MJPG|        +---------+----------+       +---------+---------+
++---------+---------+                  |                            |
+          |                            |                            |
+          +----------------------------+----------------------------+
+                                       |
+                             +---------v---------+
+                             |   openmix-core    |
+                             | Pure State Engine |
+                             | Presets & Migrate |
+                             | Titles & LiveData |
+                             +-------------------+
+
+Companion / Platform Crates:
+- openmix-call-server : Standalone self-hosted WebRTC signaling & guest web app (OpenMix Call)
+- openmix-vcam-win    : Clean-room Windows DirectShow Virtual Camera DLL (HKCU, no Admin)
 ```
 
-## Milestone Roadmap
+---
 
-- **M0 — Foundation**: Workspace setup, CI, clean-room specs for core state machine, HTTP/XML API, audio bus routing, and GPU compositor graph.
-- **M1 — Headless Switcher Core**: `openmix-core` state engine + `openmix-api` HTTP/XML + TCP control server + automated integration tests.
-- **M2 — GPU Compositor & Video Engine**: `openmix-compositor` (`wgpu`) with Preview/Program, Cut/Fade/Merge/Wipe transitions, 4 overlay channels, test-pattern & FFmpeg file/camera inputs.
-- **M3 — Real-Time Audio Mixer**: `openmix-audio` with Master + A–G buses, per-input gain/pan/mute/solo/AFV, peak/RMS metering, and WASAPI output.
-- **M4 — Broadcast UI & Streaming/Recording**: `openmix-ui` desktop studio interface + RTMP/SRT output + local recording.
+## Key Subsystems & Platform Backends
+
+| Subsystem | Windows (`x86_64`) | Linux (`x86_64`) | macOS (`aarch64`) |
+| :--- | :--- | :--- | :--- |
+| **GPU Compositor (`wgpu`)** | DX12 / Vulkan | Vulkan (incl. Lavapipe CI) | Metal |
+| **Audio Output & Capture** | WASAPI + Process Loopback | PipeWire / CPAL | CoreAudio (CPAL) + Null fallback |
+| **Hardware Encode / Decode** | NVENC, QSV, AMF | VAAPI, NVENC | VideoToolbox |
+| **Screen & Camera Capture** | WGC / DXGI, DirectShow | XDG Portal / PipeWire, V4L2 | AVFoundation |
+| **Virtual Camera Output** | `openmix_vcam.dll` (HKCU SHM) | `v4l2loopback` + MJPEG bridge | MJPEG bridge (`macos-mjpeg-bridge`) |
+| **Web Browser Input (CDP)** | Local Edge / Chrome | Local Chrome / Chromium | Local `.app` Chrome / Edge / Chromium |
+| **Media Plugins (C ABI v1)** | `.dll` (`openmix_plugin_v1.h`) | `.so` (`openmix_plugin_v1.h`) | `.dylib` (`openmix_plugin_v1.h`) |
+| **Distribution Packages** | `.msi` (WiX v5), `.zip`, `winget` | `.deb`, `.AppImage`, `.tar.gz`, Flatpak | `.dmg` (`OpenMix.app`), `.tar.gz` |
+
+---
+
+## Specifications, Contracts & Certification
+
+- **Clean-Room Specifications:** [docs/specs/](specs/) (`01` through `14` cover Era 1 `v0.1.0`–`v1.0.0`; Cycle 2 specs continue sequentially starting at `15-`).
+- **Frozen Contracts (`v1`):** [docs/contracts/preset-v1.schema.json](contracts/preset-v1.schema.json) and [docs/contracts/api-v1.md](contracts/api-v1.md).
+- **Plugin SDK:** [docs/PLUGIN_DEVELOPMENT.md](PLUGIN_DEVELOPMENT.md) and [docs/plugin-sdk/openmix_plugin_v1.h](plugin-sdk/openmix_plugin_v1.h).
+- **4+ Hour Broadcast Soak Certification:** [docs/SOAK_CERTIFICATION_v1.0.0.md](SOAK_CERTIFICATION_v1.0.0.md).
+- **Roadmap:** [ROADMAP.md](../ROADMAP.md) (active Cycle 2) and [docs/history/ROADMAP_v0.1_v1.0.md](history/ROADMAP_v0.1_v1.0.md) (Era 1 archive).
