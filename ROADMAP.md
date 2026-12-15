@@ -77,13 +77,13 @@ OpenMix follows [Semantic Versioning](https://semver.org/):
 
 ---
 
-## `v0.6.0` — Ecosystem, Virtual Camera & Hardware Control
+## Shipped — `v0.6.0` — Ecosystem, Virtual Camera & Hardware Control
 
-- [ ] **Virtual Camera Output:** Native virtual webcam sink for Zoom, Teams, Meet, and conferencing apps.
-- [ ] **Web Browser Input:** Render live web pages (overlays, alerts, dashboards) as studio inputs with transparent alpha.
-- [ ] **PTZ Camera Control:** VISCA-over-IP and ONVIF pan/tilt/zoom presets and smooth recalls.
-- [ ] **Optional Network Media Plugins:** Clean plugin integration for NDI and external SDI/capture hardware SDKs.
-- [ ] **Per-Application Audio Capture:** Capture isolated desktop application audio on Windows (WASAPI process loopback) and Linux (PipeWire).
+- [x] **Virtual Camera Output:** Native virtual webcam sink (`openmix_vcam.dll` DirectShow filter with per-user HKCU registration on Windows, `v4l2loopback` on Linux, lock-free Shared Memory ring, and HTTP MJPEG preview bridge) for Zoom, Teams, Meet, and conferencing apps.
+- [x] **Web Browser Input:** Live HTML5/CSS3/JS pages (overlays, alerts, dashboards) rendered via local Chromium/Edge CDP with true 32-bit transparent alpha, custom CSS, lifecycle suspension, and interactive mouse/keyboard forwarding.
+- [x] **PTZ Camera Control:** VISCA-over-IP (UDP/TCP/Raw), ONVIF SOAP 1.2 + WS-Discovery, and Virtual PTZ with up to 16 named presets, Desktop PTZ Controller, shortcuts, and mobile Web Controller PTZ tab.
+- [x] **Optional Network Media Plugins:** Versioned clean-room C ABI v1 (`openmix_plugin_v1.h`), safe dynamic `.dll`/`.so` loader, source discovery, external sinks, and Tally forwarding for optional NDI and external SDI/capture hardware plugins.
+- [x] **Per-Application Audio Capture:** Isolated desktop application audio capture on Windows (WASAPI process loopback) and Linux (PipeWire) with active app discovery and automatic PID rediscovery.
 
 ---
 

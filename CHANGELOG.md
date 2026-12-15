@@ -4,6 +4,31 @@ All notable changes to OpenMix are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-14
+
+**Ecosystem, Virtual Camera & Hardware Control** (Issues `#10`, `#11`, `#12`, `#13`, `#14`).
+
+### Added
+
+- **Virtual Camera Output (`openmix-core`, `openmix-video`, `openmix-vcam-win`, `openmix-api`, `openmix-ui` — `#10`):**
+  - Route Program, Preview, Multiview, Mix 2–4, or any Input to conferencing and streaming apps using fast zero-per-frame-allocation pixel converters (`NV12`, `YUY2`, `BGRA8`, `RGB24`).
+  - **Windows:** Lock-free double-buffered Shared Memory video ring (`Local\OpenMixVirtualCam_Video_v1`) paired with a clean-room Apache-2.0 DirectShow Virtual Camera source filter (`openmix_vcam.dll`, bundled in the Windows release ZIP) supporting one-click per-user `HKCU` registration without Administrator elevation, plus a crisp standby slate when inactive.
+  - **Linux:** Native `v4l2loopback` output device enumeration and format-negotiated frame output (`/dev/video*` with `V4L2_CAP_VIDEO_OUTPUT`).
+  - **HTTP MJPEG Preview Bridge & Control:** Authenticated live MJPEG preview stream (`GET /api/v1/outputs/virtual-camera/stream.mjpeg`), JSON v1 configuration/status endpoints, `Start`/`Stop`/`ToggleVirtualCamera` shortcuts, top-bar Web Controller Virtual Cam pill, and upgraded Desktop Output Settings panel.
+- **Web Browser Input with Transparent Alpha (`openmix-core`, `openmix-video`, `openmix-compositor`, `openmix-api`, `openmix-ui` — `#11`):**
+  - First-class `InputKind::WebBrowser` driving local Chromium/Edge/Chrome over the Chrome DevTools Protocol (CDP) in isolated per-session temporary profiles with zero bundled proprietary browser binaries and zero-orphan teardown.
+  - True 32-bit transparent alpha rendering (`Rgba8`, `AlphaMode::Straight`) composited cleanly over live video, configurable resolution/FPS, custom CSS injection, live URL navigation/reload, strict URL scheme policy (blocking `file://`, `javascript:`, `chrome://`, `edge://`), `refresh_on_program` and `shutdown_when_not_visible` lifecycle controls, interactive mouse/scroll/keyboard forwarding, and zero-copy Desktop Browser preview modal.
+- **PTZ Camera Control (`openmix-core`, `openmix-video`, `openmix-api`, `openmix-ui` — `#12`):**
+  - Per-input Pan/Tilt/Zoom/Focus control supporting **Sony VISCA-over-IP** (UDP & TCP 8-byte framed), **Raw VISCA-over-UDP**, **ONVIF Profile S/T SOAP 1.2** (with WS-UsernameToken SHA-1 digest auth and **WS-Discovery** LAN camera scanner), and **Virtual PTZ** smooth interpolation.
+  - Up to 16 named presets per camera, redacted credential handling across `Debug`/API/snapshots, 18 `PTZ*` shortcut functions, `/api/v1/ptz/*` REST endpoints, bilingual (`EN`/`PT-BR`) mobile Web Controller **PTZ** tab with touch press-and-hold D-pad under strict SHA-256 CSP, and a dedicated Desktop **PTZ Controller** modal.
+- **Optional Network & Hardware Media Plugins (`openmix-video`, `openmix-api`, `openmix-ui`, `docs/plugin-sdk/` — `#13`):**
+  - Clean-room Apache-2.0 **OpenMix Media Plugin C ABI v1** (`docs/plugin-sdk/openmix_plugin_v1.h`, compilable `example.c`, and `docs/PLUGIN_DEVELOPMENT.md`) for optional third-party NDI, SDI, and capture-hardware plugins without bundling proprietary SDKs.
+  - Safe dynamic `.dll`/`.so` plugin loader with canonical path validation, ABI version/size verification, source discovery, video/audio ingest, external output sink support, Preview/Program Tally forwarding, built-in `LoopbackMediaPlugin`, `/api/v1/plugins` endpoints, and Desktop `Settings -> Plugins` manager.
+- **Per-Application Audio Capture (`openmix-core`, `openmix-audio`, `openmix-api`, `openmix-ui`, `openmix-app` — `#14`):**
+  - **Windows 10 20H1+ / Windows 11:** Native **WASAPI Process Loopback** (`ActivateAudioInterfaceAsync` with `VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK`) supporting include-tree or exclude-tree capture, active audio-session app enumeration, automatic PID rediscovery on app restart, and lock-free zero-allocation RT mixer ingest.
+  - **Linux:** Native **PipeWire** per-application node discovery (`pw-dump`) and isolated stereo `f32` capture (`pw-record --target <serial>`) with clocked-silence standby fallback.
+  - Integrated into `+ Add Input -> Audio Input` and `GET /api/v1/audio/applications`.
+
 ## [0.5.1] - 2026-12-14
 
 ### Fixed & Improved

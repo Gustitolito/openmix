@@ -89,6 +89,10 @@ jobs:
       - name: Build Studio and Call Server
         run: cargo build --release --locked -p openmix-app -p openmix-call-server
 
+      - name: Build Windows Virtual Camera DirectShow Driver
+        if: matrix.os == 'windows-latest'
+        run: cargo build --release --locked -p openmix-vcam-win
+
       - name: Package Windows release archive
         if: matrix.os == 'windows-latest'
         shell: pwsh
@@ -98,7 +102,7 @@ jobs:
           $archive = "$stage.zip"
           New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
           Copy-Item "target/release/$env:BIN_NAME" "$stage/"
-          Copy-Item target/release/openmix-call-server.exe, README.md, INSTALAR.md, LICENSE, CHANGELOG.md "$stage/"
+          Copy-Item target/release/openmix-call-server.exe, target/release/openmix_vcam.dll, README.md, INSTALAR.md, LICENSE, CHANGELOG.md "$stage/"
           New-Item -ItemType Directory -Force -Path "$stage/deploy/openmix-call" | Out-Null
           Copy-Item deploy/openmix-call/README.md "$stage/deploy/openmix-call/"
           Compress-Archive -Path $stage -DestinationPath "dist/$archive" -Force

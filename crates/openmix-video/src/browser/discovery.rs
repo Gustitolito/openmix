@@ -44,12 +44,12 @@ fn platform() -> Option<BrowserBinaryInfo> {
     let path = env::var_os("PATH")?;
     first_binary(
         [
-            "chromium",
-            "chromium-browser",
-            "google-chrome",
             "google-chrome-stable",
+            "google-chrome",
             "microsoft-edge",
             "brave-browser",
+            "chromium",
+            "chromium-browser",
         ]
         .into_iter()
         .flat_map(|name| env::split_paths(&path).map(move |dir| dir.join(name))),

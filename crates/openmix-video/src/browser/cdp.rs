@@ -127,6 +127,8 @@ impl CdpBrowserBackend {
         if config.mute_audio {
             cmd.arg("--mute-audio");
         }
+        #[cfg(target_os = "linux")]
+        cmd.arg("--disable-dev-shm-usage");
         if cancel.is_cancelled() {
             return Ok(());
         }
@@ -136,21 +138,7 @@ impl CdpBrowserBackend {
             *self.process.lock() = Some((profile.path().to_owned(), false));
         }
         let stderr = child.stderr.take().expect("piped stderr");
-        let connect = async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Some(line) = lines.next_line().await? {
-                if let Some(url) = line.trim().strip_prefix("DevTools listening on ")
-                    && url.starts_with("ws://127.0.0.1:")
-                {
-                    // Keep draining the pipe for the entire child lifetime.
-                    tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-                    return Ok::<_, Box<dyn std::error::Error + Send + Sync>>(
-                        connect_async(url).await?.0,
-                    );
-                }
-            }
-            Err("Browser exited before announcing its DevTools endpoint".into())
-        };
+        let connect = connect_devtools(stderr);
         let result = Box::pin(async {
             // Even when dropped mid-launch, give the endpoint a chance to
             // appear so Browser.close can shut down the whole process tree.
@@ -193,6 +181,36 @@ impl CdpBrowserBackend {
         }
         profile.close()?;
         result
+    }
+}
+
+async fn connect_devtools(stderr: tokio::process::ChildStderr) -> Result<Socket> {
+    let mut lines = BufReader::new(stderr).lines();
+    let mut tail = Vec::new();
+    while let Some(line) = lines.next_line().await? {
+        let trimmed = line.trim();
+        if let Some(url) = trimmed.strip_prefix("DevTools listening on ")
+            && url.starts_with("ws://127.0.0.1:")
+        {
+            // Keep draining the pipe for the entire child lifetime.
+            tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+            return Ok(connect_async(url).await?.0);
+        }
+        if !trimmed.is_empty() {
+            if tail.len() == 8 {
+                tail.remove(0);
+            }
+            tail.push(trimmed.to_owned());
+        }
+    }
+    if tail.is_empty() {
+        Err("Browser exited before announcing its DevTools endpoint".into())
+    } else {
+        Err(format!(
+            "Browser exited before announcing its DevTools endpoint: {}",
+            tail.join(" | ")
+        )
+        .into())
     }
 }
 
