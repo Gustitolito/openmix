@@ -23,6 +23,8 @@ pub enum SeekMode {
 /// Transport and dynamic mutation commands sent to an active `VideoSource`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SourceControl {
+    Browser(crate::browser::BrowserCommand),
+    UpdateBrowser(openmix_core::WebBrowserConfig),
     Play,
     Pause,
     Restart,

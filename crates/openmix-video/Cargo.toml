@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+tempfile = "3"
 libloading = "0.8"
 sha1 = "0.10"
 uuid = { version = "1", features = ["v4"] }

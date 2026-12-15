@@ -49,6 +49,7 @@ pub struct VideoTelemetrySnapshot {
 
 #[derive(Debug, Default)]
 pub struct VideoEngineBuilder {
+    browser: Option<Arc<dyn crate::BrowserBackend>>,
     capture: Option<Arc<dyn CaptureDeviceBackend>>,
     screen: Option<Arc<dyn ScreenCaptureBackend>>,
     external_backend: Option<Arc<dyn ExternalOutputBackend>>,
@@ -70,6 +71,12 @@ impl VideoEngineBuilder {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[must_use]
+    pub fn with_browser_backend(mut self, backend: Arc<dyn crate::BrowserBackend>) -> Self {
+        self.browser = Some(backend);
+        self
     }
 
     #[must_use]
@@ -321,6 +328,7 @@ impl Drop for VideoEngine {
 
 #[derive(Clone)]
 struct SourceContext {
+    browser: Arc<dyn crate::BrowserBackend>,
     replay: Arc<crate::replay::ReplayHub>,
     capture: Option<Arc<dyn CaptureDeviceBackend>>,
     screen: Option<Arc<dyn ScreenCaptureBackend>>,
@@ -369,6 +377,12 @@ impl SourceContext {
                 .with_decoder(self.decoder, Some(self.events.clone()))
         };
         Ok(match &record.source {
+            InputSourceConfig::WebBrowser(config) => Box::new(crate::BrowserSource::new(
+                id,
+                config.clone(),
+                pool.clone(),
+                self.browser.clone(),
+            )),
             InputSourceConfig::Replay(cfg) => Box::new(crate::replay::ReplaySource::new(
                 id,
                 cfg.channel,
@@ -923,6 +937,9 @@ impl Coordinator {
         );
         let context = SourceContext {
             replay: replay.hub.clone(),
+            browser: builder
+                .browser
+                .unwrap_or_else(|| Arc::new(crate::CdpBrowserBackend::default())),
             capture: builder.capture,
             screen: builder.screen,
             plugins: registry.plugins().to_vec(),
@@ -1085,8 +1102,30 @@ impl Coordinator {
         }
     }
 
+    fn browser_command(&mut self, id: InputId, command: crate::browser::BrowserCommand) {
+        if let Some(entry) = self.sources.get_mut(&id)
+            && matches!(entry.desired.source, InputSourceConfig::WebBrowser(_))
+        {
+            enqueue(entry, SourceControl::Browser(command));
+        }
+    }
+
     fn command(&mut self, command: VideoCommand, shared: &EngineShared) {
+        use crate::browser::BrowserCommand;
         match command {
+            VideoCommand::BrowserReload { id } => self.browser_command(id, BrowserCommand::Reload),
+            VideoCommand::BrowserNavigate { id, url } => {
+                self.browser_command(id, BrowserCommand::Navigate(url));
+            }
+            VideoCommand::BrowserSetCustomCss { id, css } => {
+                self.browser_command(id, BrowserCommand::SetCustomCss(css));
+            }
+            VideoCommand::BrowserMouse { id, event } => {
+                self.browser_command(id, BrowserCommand::Mouse(event));
+            }
+            VideoCommand::BrowserKey { id, event } => {
+                self.browser_command(id, BrowserCommand::Key(event));
+            }
             VideoCommand::ExportReplayClip { .. } => self.replay.export_clip(
                 command,
                 // A newly marked event can be exported before the next capture tick.
@@ -1247,8 +1286,7 @@ impl Coordinator {
         for record in &snapshot.inputs {
             if matches!(
                 record.source,
-                InputSourceConfig::WebBrowser(_)
-                    | InputSourceConfig::AudioDevice { .. }
+                InputSourceConfig::AudioDevice { .. }
                     | InputSourceConfig::Virtual { .. }
                     | InputSourceConfig::Mix { .. }
             ) {
@@ -1260,6 +1298,10 @@ impl Coordinator {
                     || matches!(
                         (&record.source, &entry.desired.source),
                         (InputSourceConfig::Call(_), InputSourceConfig::Call(_))
+                            | (
+                                InputSourceConfig::WebBrowser(_),
+                                InputSourceConfig::WebBrowser(_)
+                            )
                     )
                 {
                     sync_title(&mut entry, record, snapshot, false);
@@ -1273,7 +1315,10 @@ impl Coordinator {
             } else {
                 self.new_source(record, snapshot)
             };
-            if matches!(record.source, InputSourceConfig::NetworkStream { .. }) {
+            if matches!(
+                record.source,
+                InputSourceConfig::WebBrowser(_) | InputSourceConfig::NetworkStream { .. }
+            ) {
                 entry.worker.tally.store(
                     u8::from(program.contains(&record.id))
                         | u8::from(preview.contains(&record.id)) << 1,
@@ -1882,6 +1927,11 @@ fn sync_source(entry: &mut SourceEntry, record: &Arc<InputRecord>) {
                 SourceControl::Seek { .. } | SourceControl::Play | SourceControl::Pause
             )
         });
+    }
+    if previous.source != record.source
+        && let InputSourceConfig::WebBrowser(config) = &record.source
+    {
+        controls.push(SourceControl::UpdateBrowser(config.clone()));
     }
     if previous.dynamic_fields != record.dynamic_fields {
         controls.push(SourceControl::UpdateDynamicFields(

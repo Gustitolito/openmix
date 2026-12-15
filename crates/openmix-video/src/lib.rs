@@ -10,6 +10,8 @@ pub use ptz::{DiscoveredPtzCamera, PtzFocusCommand};
 
 #[forbid(unsafe_code)]
 pub mod bridge;
+pub mod browser;
+pub use browser::{BrowserBackend, BrowserSource, CdpBrowserBackend, MockBrowserBackend};
 mod call;
 #[forbid(unsafe_code)]
 pub mod capture;

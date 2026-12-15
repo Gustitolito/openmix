@@ -383,6 +383,153 @@ mod tests {
 
     use super::*;
 
+    fn wait_for_browser(mock: &openmix_video::MockBrowserBackend, ready: &dyn Fn() -> bool) {
+        let start = Instant::now();
+        while !ready() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{:?}",
+                mock.events()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn browser_overlay_blends_straight_alpha_and_refreshes_on_air() {
+        use openmix_core::{OverlayChannel, WebBrowserConfig};
+        use openmix_video::{
+            MockBrowserBackend, VideoEngine,
+            browser::{BrowserCommand, MockBrowserEvent},
+        };
+        let production = ProductionSettings {
+            width: 64,
+            height: 64,
+            ..Default::default()
+        };
+        let context =
+            crate::open_headless_device(crate::compositor_config(&production, 2)).unwrap();
+        let bridge = Arc::new(VideoBridge::default());
+        let mut renderer = Renderer::new(context, bridge.clone());
+        let mut studio = StudioEngine::new(production);
+        let bg = InputId::new();
+        let id = InputId::new();
+        let config = WebBrowserConfig {
+            width: 64,
+            height: 64,
+            refresh_on_program: true,
+            ..Default::default()
+        };
+        for (input, source) in [
+            (
+                bg,
+                InputSourceConfig::Color {
+                    rgba: [0, 0, 255, 255],
+                },
+            ),
+            (id, InputSourceConfig::WebBrowser(config.clone())),
+        ] {
+            studio
+                .apply(CoreCommand::AddInput {
+                    id: Some(input),
+                    title: input.to_string(),
+                    short_title: None,
+                    category: InputCategory::None,
+                    source,
+                    insert_at: None,
+                    auto_assign_bus: false,
+                })
+                .unwrap();
+        }
+        studio
+            .apply(CoreCommand::CutDirect {
+                mix: MixId::Main,
+                input: bg,
+            })
+            .unwrap();
+        let mock = Arc::new(MockBrowserBackend::default());
+        let video = VideoEngine::builder()
+            .with_browser_backend(mock.clone())
+            .with_compositor_sink(bridge.clone())
+            .build(
+                Arc::new(studio.snapshot()),
+                openmix_video::OutputSinkConfig::default(),
+            )
+            .unwrap();
+        wait_for_browser(&mock, &|| {
+            bridge.inputs.lock().get(&id).is_some_and(Option::is_some)
+        });
+        assert_eq!(mock.events(), [MockBrowserEvent::Open(config.clone())]);
+        studio
+            .apply(CoreCommand::OverlayIn {
+                channel: OverlayChannel::Channel1,
+                input: id,
+            })
+            .unwrap();
+        studio.tick(Duration::from_secs(1));
+        video.notify_snapshot(Arc::new(studio.snapshot())).unwrap();
+        wait_for_browser(&mock, &|| {
+            mock.events()
+                .contains(&MockBrowserEvent::Command(BrowserCommand::Reload))
+        });
+        renderer
+            .render(
+                1_000_000,
+                &StudioStore::new(studio.snapshot()),
+                &video.telemetry(),
+            )
+            .unwrap();
+        let pixels = renderer
+            .context
+            .read_surface_blocking(SurfaceTarget::Program(MixId::Main))
+            .unwrap();
+        let center = &pixels[(32 * 64 + 32) * 4..][..4];
+        // Half red over opaque blue in linear light, encoded back to sRGB.
+        assert!(
+            center[0].abs_diff(188) <= 2
+                && center[1] == 0
+                && center[2].abs_diff(187) <= 2
+                && center[3] == 255,
+            "{center:?}"
+        );
+        check_browser_config_update(&mut studio, &video, &mock, id, &config);
+    }
+
+    fn check_browser_config_update(
+        studio: &mut StudioEngine,
+        video: &openmix_video::VideoEngine,
+        mock: &openmix_video::MockBrowserBackend,
+        id: InputId,
+        config: &openmix_core::WebBrowserConfig,
+    ) {
+        use openmix_core::WebBrowserConfig;
+        use openmix_video::browser::{BrowserCommand, MockBrowserEvent};
+        let updated = WebBrowserConfig {
+            url: "data:text/html,updated".into(),
+            custom_css: "div{color:red}".into(),
+            ..*config
+        };
+        studio
+            .apply(CoreCommand::UpdateWebBrowserConfig {
+                id,
+                config: updated.clone(),
+            })
+            .unwrap();
+        video.notify_snapshot(Arc::new(studio.snapshot())).unwrap();
+        wait_for_browser(mock, &|| {
+            mock.events()
+                .contains(&MockBrowserEvent::Command(BrowserCommand::Navigate(
+                    updated.url.clone(),
+                )))
+        });
+        assert!(
+            mock.events()
+                .contains(&MockBrowserEvent::Command(BrowserCommand::SetCustomCss(
+                    updated.custom_css
+                )))
+        );
+    }
+
     fn program_readback(tick_id: u64) -> ReadbackFrame {
         ReadbackFrame {
             source: OutputRoutingSource::Program,

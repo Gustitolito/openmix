@@ -28,6 +28,25 @@ impl std::fmt::Debug for CallServerConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
 pub enum VideoCommand {
+    BrowserReload {
+        id: InputId,
+    },
+    BrowserNavigate {
+        id: InputId,
+        url: String,
+    },
+    BrowserSetCustomCss {
+        id: InputId,
+        css: String,
+    },
+    BrowserMouse {
+        id: InputId,
+        event: openmix_core::BrowserMouseEvent,
+    },
+    BrowserKey {
+        id: InputId,
+        event: openmix_core::BrowserKeyEvent,
+    },
     PtzMove {
         id: openmix_core::InputId,
         pan: f32,
