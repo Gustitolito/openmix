@@ -63,7 +63,12 @@ install -m 0755 "${bin_dir}/openmix" "${pkg_root}/opt/openmix/openmix"
 install -m 0755 "${bin_dir}/openmix-call-server" "${pkg_root}/opt/openmix/openmix-call-server"
 install -m 0755 "${ffmpeg_dir}/ffmpeg" "${pkg_root}/opt/openmix/ffmpeg/ffmpeg"
 install -m 0755 "${ffmpeg_dir}/ffprobe" "${pkg_root}/opt/openmix/ffmpeg/ffprobe"
-install -m 0644 "${ffmpeg_dir}/LICENSE.txt" "${pkg_root}/opt/openmix/ffmpeg/LICENSE.txt"
+while IFS= read -r -d '' extra_file; do
+  extra_name="$(basename "${extra_file}")"
+  if [[ "${extra_name}" != "ffmpeg" && "${extra_name}" != "ffprobe" ]]; then
+    install -m 0644 "${extra_file}" "${pkg_root}/opt/openmix/ffmpeg/${extra_name}"
+  fi
+done < <(find "${ffmpeg_dir}" -maxdepth 1 -type f -print0)
 
 ln -s /opt/openmix/openmix "${pkg_root}/usr/bin/openmix"
 ln -s /opt/openmix/openmix-call-server "${pkg_root}/usr/bin/openmix-call-server"
@@ -107,7 +112,7 @@ Description: Live video production switcher, audio mixer, and broadcast studio
  animated titles, instant replay, ISO recording, SRT/RTMP streaming, and
  WebRTC guest calls (OpenMix Call).
  .
- Includes bundled LGPL v2.1 builds of FFmpeg and FFprobe under
+ Includes bundled LGPL v3.0 builds of FFmpeg and FFprobe under
  /opt/openmix/ffmpeg/ (replaceable or overridable via OPENMIX_FFMPEG_PATH).
 EOF
 

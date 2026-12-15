@@ -64,7 +64,12 @@ install -m 0755 "${bin_dir}/openmix" "${appdir}/usr/bin/openmix"
 install -m 0755 "${bin_dir}/openmix-call-server" "${appdir}/usr/bin/openmix-call-server"
 install -m 0755 "${ffmpeg_dir}/ffmpeg" "${appdir}/usr/bin/ffmpeg/ffmpeg"
 install -m 0755 "${ffmpeg_dir}/ffprobe" "${appdir}/usr/bin/ffmpeg/ffprobe"
-install -m 0644 "${ffmpeg_dir}/LICENSE.txt" "${appdir}/usr/bin/ffmpeg/LICENSE.txt"
+while IFS= read -r -d '' extra_file; do
+  extra_name="$(basename "${extra_file}")"
+  if [[ "${extra_name}" != "ffmpeg" && "${extra_name}" != "ffprobe" ]]; then
+    install -m 0644 "${extra_file}" "${appdir}/usr/bin/ffmpeg/${extra_name}"
+  fi
+done < <(find "${ffmpeg_dir}" -maxdepth 1 -type f -print0)
 
 install -m 0644 \
   "${script_dir}/io.github.gustitolito.OpenMix.desktop" \

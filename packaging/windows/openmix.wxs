@@ -12,10 +12,11 @@
   Notes:
     - openmix_vcam.dll is installed alongside openmix.exe so OpenMix Studio's
       built-in per-user HKCU DirectShow virtual camera registration works out
-      of the box without manual regsvr32 steps.
-    - LGPL builds of ffmpeg.exe and ffprobe.exe (plus LICENSE.txt) are bundled
-      under INSTALLFOLDER\ffmpeg\ and auto-detected by OpenMix without requiring
-      manual FFmpeg installation.
+      of the box without manual regsvr32 steps. Uninstall cleans up those HKCU
+      DirectShow CLSID keys automatically.
+    - LGPL v3.0 builds of ffmpeg.exe and ffprobe.exe (plus LICENSE.txt) are
+      bundled under INSTALLFOLDER\ffmpeg\ and auto-detected by OpenMix without
+      requiring manual FFmpeg installation.
     - ProductVersion must be numeric Major.Minor.Patch (e.g. 1.0.0).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
@@ -30,6 +31,7 @@
 
     <MajorUpgrade
       Schedule="afterInstallInitialize"
+      AllowSameVersionUpgrades="yes"
       DowngradeErrorMessage="A newer version of [ProductName] is already installed. Setup will now exit." />
 
     <MediaTemplate EmbedCab="yes" />
@@ -46,7 +48,7 @@
     <Feature
       Id="MainApplication"
       Title="OpenMix Studio"
-      Description="OpenMix Studio, OpenMix Call Server, Windows Virtual Camera driver, bundled LGPL FFmpeg/FFprobe, and documentation."
+      Description="OpenMix Studio, OpenMix Call Server, Windows Virtual Camera driver, bundled LGPL v3.0 FFmpeg/FFprobe, and documentation."
       Level="1"
       ConfigurableDirectory="INSTALLFOLDER">
       <ComponentGroupRef Id="StudioBinaries" />
@@ -54,6 +56,7 @@
       <ComponentGroupRef Id="StudioDocumentation" />
       <ComponentGroupRef Id="CallServerDeployDocs" />
       <ComponentGroupRef Id="ShortcutComponents" />
+      <ComponentGroupRef Id="VcamCleanupComponents" />
     </Feature>
   </Package>
 
@@ -159,6 +162,28 @@
           Type="integer"
           Value="1"
           KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="VcamCleanupComponents" Directory="INSTALLFOLDER">
+      <Component
+        Id="VcamUserRegistrationCleanupComponent"
+        Guid="7EA195FD-38E0-4AF5-868E-4BF7C819EA14">
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\OpenMix\Studio"
+          Name="VcamCleanupRegistered"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+        <RemoveRegistryKey
+          Action="removeOnUninstall"
+          Root="HKCU"
+          Key="Software\Classes\CLSID\{75B89F3D-402E-4695-9FA7-0B8577BB311D}" />
+        <RemoveRegistryKey
+          Action="removeOnUninstall"
+          Root="HKCU"
+          Key="Software\Classes\CLSID\{860BB310-5D01-11D0-BD3B-00A0C911CE86}\Instance\{75B89F3D-402E-4695-9FA7-0B8577BB311D}" />
       </Component>
     </ComponentGroup>
   </Fragment>

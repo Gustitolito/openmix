@@ -1,25 +1,34 @@
-OpenMix Bundled FFmpeg & FFprobe — LGPL v2.1 Attribution Notice
-================================================================
+OpenMix Bundled FFmpeg & FFprobe — LGPL Attribution Notice
+==========================================================
 
 This OpenMix distribution bundles unmodified LGPL builds of FFmpeg and FFprobe
 inside the `ffmpeg/` directory alongside the OpenMix executable.
 
-License:
-  FFmpeg is licensed under the GNU Lesser General Public License (LGPL)
-  version 2.1 or later. These bundled builds are compiled strictly without
-  `--enable-gpl` and without `--enable-nonfree`.
+Licenses & Exact Upstream Provenance:
+  - Windows (x86_64) & Linux (x86_64):
+      License:      GNU Lesser General Public License (LGPL) version 3.0
+                    (built with `--enable-version3`, without `--enable-gpl`
+                    and without `--enable-nonfree`)
+      Build:        BtbN/FFmpeg-Builds `autobuild-2026-12-14-12-45`
+      FFmpeg Ref:   `n8.1.4-24-ge1b5b997de`
+      Release URL:  https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-12-14-12-45
+      Source URL:   https://ffmpeg.org/download.html
 
-Upstream Source Code & Build Provenance:
-  - FFmpeg upstream source code:
-      https://ffmpeg.org/download.html
-  - Windows (x86_64) & Linux (x86_64) LGPL binary builds:
-      https://github.com/BtbN/FFmpeg-Builds
-  - macOS Apple Silicon (aarch64-apple-darwin) LGPL binary builds:
-      https://github.com/serversideup/ffmpeg-lgpl-builds/releases/tag/v8.1.2-27
+  - macOS Apple Silicon (aarch64-apple-darwin):
+      License:      GNU Lesser General Public License (LGPL) version 2.1 + OpenSSL
+                    (built without `--enable-gpl` and without `--enable-nonfree`;
+                    see accompanying `OPENSSL-LICENSE` and `SOURCE.txt`)
+      Build:        serversideup/ffmpeg-lgpl-builds `v8.1.2-27`
+      FFmpeg Ver:   `8.1.2`
+      Release URL:  https://github.com/serversideup/ffmpeg-lgpl-builds/releases/tag/v8.1.2-27
+      Source URL:   https://ffmpeg.org/download.html
 
-User Replacement & Override Rights (LGPL v2.1):
-  You may freely replace the `ffmpeg` and `ffprobe` executables inside this
-  `ffmpeg/` directory with your own compatible builds, or override their paths
-  at runtime using the environment variables:
+User Replacement & Override Rights:
+  You may freely use your own compatible `ffmpeg` and `ffprobe` builds at
+  runtime by setting the environment variables:
     - OPENMIX_FFMPEG_PATH
     - OPENMIX_FFPROBE_PATH
+  For writable installations (`.zip`, `.msi`, `.tar.gz`, `.deb`, and `.app`),
+  you may also replace the `ffmpeg` and `ffprobe` executables directly inside
+  this `ffmpeg/` directory. (AppImage mounts read-only at runtime; use the
+  environment variables above to override FFmpeg in AppImage.)

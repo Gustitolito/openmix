@@ -1,12 +1,14 @@
 # Flatpak manifest for OpenMix Studio
 #
-# Local build instructions (offline-friendly with flatpak-cargo-generator):
+# Self-contained local build (downloads crates using --share=network during build):
+#   flatpak-builder --user --install --force-clean build-dir \
+#     packaging/flatpak/io.github.gustitolito.OpenMix.yml
+#
+# Flathub / strictly offline sandbox build instructions:
 #   1. Generate cargo-sources.json from Cargo.lock:
 #        flatpak-cargo-generator Cargo.lock -o packaging/flatpak/cargo-sources.json
-#   2. Add `cargo-sources.json` to the `sources` list below alongside the source archive/dir.
-#   3. Build and install locally:
-#        flatpak-builder --user --install --force-clean build-dir \
-#          packaging/flatpak/io.github.gustitolito.OpenMix.yml
+#   2. Add `cargo-sources.json` to the `openmix` module's `sources:` list,
+#      remove `build-args: ["--share=network"]`, and pass `--offline` to `cargo build`.
 id: io.github.gustitolito.OpenMix
 runtime: org.freedesktop.Platform
 runtime-version: '24.08'
@@ -30,10 +32,36 @@ build-options:
   env:
     CARGO_HOME: /run/build/openmix/cargo
 modules:
-  - name: openmix
+  - name: ffmpeg-lgpl
     buildsystem: simple
     build-commands:
-      - cargo build --release --offline --locked -p openmix-app -p openmix-call-server
+      - |
+        set -euo pipefail
+        ffmpeg_bin="$(find . -type f -name ffmpeg | head -n 1)"
+        ffprobe_bin="$(find . -type f -name ffprobe | head -n 1)"
+        upstream_license="$(find . -type f -name LICENSE.txt | head -n 1)"
+        install -Dm755 "${ffmpeg_bin}" /app/bin/ffmpeg/ffmpeg
+        install -Dm755 "${ffprobe_bin}" /app/bin/ffmpeg/ffprobe
+        {
+          cat LGPL-NOTICE.txt
+          printf '\n--- Upstream FFmpeg LICENSE.txt ---\n\n'
+          cat "${upstream_license}"
+        } > /app/bin/ffmpeg/LICENSE.txt
+        chmod 644 /app/bin/ffmpeg/LICENSE.txt
+    sources:
+      - type: archive
+        url: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-14-12-45/ffmpeg-n8.1.4-24-ge1b5b997de-linux64-lgpl-8.1.tar.xz
+        sha256: 35b377db4b323331875594645e5edf848d1042398e670169ee2de2e9ce54a6ea
+      - type: file
+        path: ../ffmpeg/LGPL-NOTICE.txt
+
+  - name: openmix
+    buildsystem: simple
+    build-options:
+      build-args:
+        - --share=network
+    build-commands:
+      - cargo build --release --locked -p openmix-app -p openmix-call-server
       - install -Dm755 target/release/openmix /app/bin/openmix
       - install -Dm755 target/release/openmix-call-server /app/bin/openmix-call-server
       - install -Dm644 packaging/linux/io.github.gustitolito.OpenMix.desktop /app/share/applications/io.github.gustitolito.OpenMix.desktop
@@ -47,7 +75,7 @@ modules:
     sources:
       - type: dir
         path: ../..
-      # For sandboxed Flathub / offline builds, generate cargo-sources.json via:
+      # For Flathub / offline sandbox builds, generate cargo-sources.json via:
       #   flatpak-cargo-generator Cargo.lock -o packaging/flatpak/cargo-sources.json
-      # and uncomment the line below:
+      # then uncomment the line below, remove `--share=network`, and pass `--offline`:
       # - cargo-sources.json

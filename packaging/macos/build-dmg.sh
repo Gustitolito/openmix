@@ -59,7 +59,12 @@ install -m 0755 "${bin_dir}/openmix" "${macos_dir}/openmix"
 install -m 0755 "${bin_dir}/openmix-call-server" "${macos_dir}/openmix-call-server"
 install -m 0755 "${ffmpeg_dir}/ffmpeg" "${ffmpeg_bundle_dir}/ffmpeg"
 install -m 0755 "${ffmpeg_dir}/ffprobe" "${ffmpeg_bundle_dir}/ffprobe"
-install -m 0644 "${ffmpeg_dir}/LICENSE.txt" "${ffmpeg_bundle_dir}/LICENSE.txt"
+while IFS= read -r -d '' extra_file; do
+  extra_name="$(basename "${extra_file}")"
+  if [[ "${extra_name}" != "ffmpeg" && "${extra_name}" != "ffprobe" ]]; then
+    install -m 0644 "${extra_file}" "${ffmpeg_bundle_dir}/${extra_name}"
+  fi
+done < <(find "${ffmpeg_dir}" -maxdepth 1 -type f -print0)
 
 sed "s/@VERSION@/${clean_version}/g" "${script_dir}/Info.plist.template" > "${contents_dir}/Info.plist"
 chmod 0644 "${contents_dir}/Info.plist"

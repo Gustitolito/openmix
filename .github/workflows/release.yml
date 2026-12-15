@@ -31,7 +31,7 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             bin: openmix
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             bin: openmix
     env:
@@ -88,7 +88,7 @@ jobs:
             libdbus-1-dev
 
       - name: Install macOS icon rasterizer
-        if: matrix.os == 'macos-14'
+        if: matrix.os == 'macos-15'
         run: brew install librsvg
 
       - name: Build Studio and Call Server
@@ -123,11 +123,18 @@ jobs:
           $archive = "$stage.zip"
           New-Item -ItemType Directory -Force -Path $stage, "$stage/ffmpeg", "$stage/deploy/openmix-call", dist | Out-Null
 
-          # Fetch and verify LGPL FFmpeg + FFprobe (never GPL/nonfree)
-          $ffmpegUrl = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-lgpl-8.1.zip'
+          # Fetch and SHA-256 verify immutable LGPL v3.0 FFmpeg + FFprobe (never GPL/nonfree)
+          $ffmpegUrl = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-14-12-45/ffmpeg-n8.1.4-24-ge1b5b997de-win64-lgpl-8.1.zip'
+          $expectedFfmpegSha = 'e514897c53902d0337574bce0f10ede9365396406150e54272814f58727fb785'
           $ffmpegZip = Join-Path $env:RUNNER_TEMP 'ffmpeg-win64-lgpl.zip'
           $ffmpegExtract = Join-Path $env:RUNNER_TEMP 'ffmpeg-win64-extract'
           Invoke-WebRequest -Uri $ffmpegUrl -OutFile $ffmpegZip
+
+          $actualFfmpegSha = (Get-FileHash $ffmpegZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualFfmpegSha -ne $expectedFfmpegSha) {
+            throw "SHA-256 mismatch for Windows LGPL FFmpeg (expected $expectedFfmpegSha, got $actualFfmpegSha)"
+          }
+
           if (Test-Path $ffmpegExtract) { Remove-Item -Recurse -Force $ffmpegExtract }
           Expand-Archive -Path $ffmpegZip -DestinationPath $ffmpegExtract -Force
 
@@ -176,11 +183,14 @@ jobs:
           archive="${stage}.tar.gz"
           mkdir -p "${stage}/ffmpeg" "${stage}/deploy/openmix-call" dist
 
-          # Fetch and verify LGPL FFmpeg + FFprobe (never GPL/nonfree)
-          ffmpeg_url="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-lgpl-8.1.tar.xz"
+          # Fetch and SHA-256 verify immutable LGPL v3.0 FFmpeg + FFprobe (never GPL/nonfree)
+          ffmpeg_url="https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-14-12-45/ffmpeg-n8.1.4-24-ge1b5b997de-linux64-lgpl-8.1.tar.xz"
+          expected_ffmpeg_sha="35b377db4b323331875594645e5edf848d1042398e670169ee2de2e9ce54a6ea"
           ffmpeg_archive="${RUNNER_TEMP}/ffmpeg-linux64-lgpl.tar.xz"
           ffmpeg_extract="${RUNNER_TEMP}/ffmpeg-linux64-extract"
           curl -fsSL -o "${ffmpeg_archive}" "${ffmpeg_url}"
+          printf '%s  %s\n' "${expected_ffmpeg_sha}" "${ffmpeg_archive}" | sha256sum -c -
+
           rm -rf "${ffmpeg_extract}"
           mkdir -p "${ffmpeg_extract}"
           tar -xJf "${ffmpeg_archive}" -C "${ffmpeg_extract}"
@@ -233,7 +243,7 @@ jobs:
           (cd dist && sha256sum "$appimage_file" > "${appimage_file}.sha256")
 
       - name: Package macOS release archive and DMG
-        if: matrix.os == 'macos-14'
+        if: matrix.os == 'macos-15'
         shell: bash
         run: |
           set -euo pipefail
@@ -242,21 +252,16 @@ jobs:
           archive="${stage}.tar.gz"
           mkdir -p "${stage}/ffmpeg" "${stage}/deploy/openmix-call" dist
 
-          # Fetch, checksum-verify, and validate LGPL FFmpeg + FFprobe (never GPL/nonfree)
-          ffmpeg_tag="v8.1.2-27"
-          ffmpeg_base="https://github.com/serversideup/ffmpeg-lgpl-builds/releases/download/${ffmpeg_tag}"
-          ffmpeg_name="ffmpeg-8.1.2-aarch64-apple-darwin.tar.gz"
-          ffmpeg_archive="${RUNNER_TEMP}/${ffmpeg_name}"
-          ffmpeg_sha_file="${RUNNER_TEMP}/${ffmpeg_name}.sha256"
+          # Fetch and SHA-256 verify immutable LGPL v2.1 + OpenSSL FFmpeg + FFprobe (never GPL/nonfree)
+          ffmpeg_url="https://github.com/serversideup/ffmpeg-lgpl-builds/releases/download/v8.1.2-27/ffmpeg-8.1.2-aarch64-apple-darwin.tar.gz"
+          expected_ffmpeg_sha="ac0babf65798bf681da1dc81c4fe4ae049d0d26e161410174b0e120e3e783332"
+          ffmpeg_archive="${RUNNER_TEMP}/ffmpeg-8.1.2-aarch64-apple-darwin.tar.gz"
           ffmpeg_extract="${RUNNER_TEMP}/ffmpeg-macos-extract"
 
-          curl -fsSL -o "${ffmpeg_archive}" "${ffmpeg_base}/${ffmpeg_name}"
-          curl -fsSL -o "${ffmpeg_sha_file}" "${ffmpeg_base}/${ffmpeg_name}.sha256"
-
-          expected_sha="$(awk '{print $1}' "${ffmpeg_sha_file}" | tr '[:upper:]' '[:lower:]')"
-          actual_sha="$(shasum -a 256 "${ffmpeg_archive}" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
-          if [[ -z "${expected_sha}" || "${expected_sha}" != "${actual_sha}" ]]; then
-            echo "Error: SHA-256 mismatch for macOS LGPL FFmpeg (expected ${expected_sha}, got ${actual_sha})" >&2
+          curl -fsSL -o "${ffmpeg_archive}" "${ffmpeg_url}"
+          actual_ffmpeg_sha="$(shasum -a 256 "${ffmpeg_archive}" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
+          if [[ "${actual_ffmpeg_sha}" != "${expected_ffmpeg_sha}" ]]; then
+            echo "Error: SHA-256 mismatch for macOS LGPL FFmpeg (expected ${expected_ffmpeg_sha}, got ${actual_ffmpeg_sha})" >&2
             exit 1
           fi
 
@@ -273,6 +278,14 @@ jobs:
 
           install -m 0755 "${ffmpeg_bin}" "${stage}/ffmpeg/ffmpeg"
           install -m 0755 "${ffprobe_bin}" "${stage}/ffmpeg/ffprobe"
+
+          # Preserve all upstream attribution/source files (e.g. LICENSE*, COPYING*, OPENSSL-LICENSE*, SOURCE.txt)
+          while IFS= read -r -d '' attr_file; do
+            attr_name="$(basename "${attr_file}")"
+            if [[ "${attr_name}" != "LICENSE.txt" ]]; then
+              install -m 0644 "${attr_file}" "${stage}/ffmpeg/${attr_name}"
+            fi
+          done < <(find "${ffmpeg_extract}" -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'OPENSSL-LICENSE*' -o -iname 'SOURCE.txt' \) -print0)
 
           upstream_license="$(find "${ffmpeg_extract}" -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' \) | head -n 1 || true)"
           {
