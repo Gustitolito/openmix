@@ -827,22 +827,16 @@ function Stop-DescendantProcessTree {
             }
         }
     }
-    # Always attempt safe StartTime-verified cleanup of every tracked PID even if CIM failed.
+    # Always attempt strictly StartTime-verified cleanup of every tracked PID even if CIM failed.
+    # NEVER force-stop a PID unless BOTH tracked StartTimeUtc and live StartTime are readable and match within <= 2s.
     foreach ($kv in @($script:TrackedDescendants.GetEnumerator())) {
         $tpid = [int]$kv.Key
         $entry = $kv.Value
+        if ($null -eq $entry.StartTimeUtc) { continue }
         try {
             $gp = Get-Process -Id $tpid -ErrorAction Stop
-            $matchesIdentity = $true
-            if ($null -ne $entry.StartTimeUtc) {
-                try {
-                    $liveStart = $gp.StartTime.ToUniversalTime()
-                    if ([Math]::Abs(($liveStart - $entry.StartTimeUtc).TotalSeconds) -gt 2.0) {
-                        $matchesIdentity = $false
-                    }
-                } catch {}
-            }
-            if ($matchesIdentity) {
+            $liveStart = $gp.StartTime.ToUniversalTime()
+            if ([Math]::Abs(($liveStart - $entry.StartTimeUtc).TotalSeconds) -le 2.0) {
                 Stop-Process -Id $tpid -Force -ErrorAction SilentlyContinue
             }
         } catch {}
@@ -1237,7 +1231,7 @@ function Get-SrtListenerMediaProof {
         }
     } catch {}
     return [PSCustomObject]@{
-        HasMedia   = ($frames -gt 0 -or $outTimeUs -gt 0)
+        HasMedia   = ($frames -gt 0)
         Frames     = $frames
         OutTimeSec = [Math]::Round(([double]$outTimeUs / 1000000.0), 3)
     }
@@ -2313,7 +2307,10 @@ $postShutdownTree = if ($openmixPid -gt 0) { Get-DescendantProcessTree -RootPid 
 $survivingOrphans = Find-SurvivingOrphans -RootPid $openmixPid -Tree $postShutdownTree
 $leftoverOmxr = Get-OmxrStats -Directory $ReplayDir
 
-if ($survivingOrphans.QueryOk -and $survivingOrphans.OrphanCount -gt 0) {
+if (-not $survivingOrphans.QueryOk) {
+    Write-Log 'ERROR' ("Post-shutdown CIM descendant query failed ({0}); attempting StartTime-verified cleanup of tracked descendants." -f $survivingOrphans.ErrorText)
+    Stop-DescendantProcessTree -RootPid $openmixPid
+} elseif ($survivingOrphans.OrphanCount -gt 0) {
     Write-Log 'ERROR' ("Orphaned descendants remained after shutdown: {0}. Terminating them now." -f ($survivingOrphans.OrphanNames -join ', '))
     Stop-DescendantProcessTree -RootPid $openmixPid
 }
