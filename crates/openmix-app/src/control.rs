@@ -618,6 +618,7 @@ impl Actor {
         }
         let outcome = self.engine.relink_media(edits)?;
         self.publish(&outcome);
+        self.observe_edits();
         Ok(())
     }
 

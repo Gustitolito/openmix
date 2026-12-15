@@ -2705,7 +2705,7 @@ fn recovery_waits_for_confirmation_and_forgets_the_previous_save_target_only_on_
     h.app.notice(UiNotice::RecoveryFailed);
     assert!(!h.app.recovery_pending);
     assert!(h.app.state.recovery_banner_timestamp.is_some());
-    assert_eq!(h.app.state.active_preset_path, Some(path.clone()));
+    assert_eq!(h.app.state.active_preset_path, Some(path));
     h.app.notice(UiNotice::RecoveryResolved { restored: true });
     assert!(h.app.state.recovery_banner_timestamp.is_none());
     assert!(h.app.state.active_preset_path.is_none());

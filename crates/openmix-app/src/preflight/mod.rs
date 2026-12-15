@@ -522,6 +522,7 @@ mod tests {
             StudioSnapshot::new(ProductionSettings::default()),
             None,
             &crate::AppConfig::default(),
+            false,
         )
         .0;
         let issue = issue(PathBuf::from("private/credential-sentinel-password.mov"));

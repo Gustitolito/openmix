@@ -307,8 +307,13 @@ pub(crate) fn readiness_capture(id: &str, loopback: bool) -> openmix_core::prefl
     };
     let endpoint = (!id.is_empty() && id != "default").then_some(id);
     match readiness_endpoint(endpoint, loopback).and_then(|device| {
-        // SAFETY: The caller retains COM and the endpoint is an owned reference.
-        unsafe { device.GetState() }
+        // windows 0.54 projects the HRESULT return as DEVICE_STATE and the
+        // documented output parameter as a pointer to its underlying DWORD.
+        let mut state = 0;
+        // SAFETY: COM is held, the endpoint is owned and the out pointer is valid.
+        let status = unsafe { device.GetState(&raw mut state) };
+        windows::core::HRESULT(status.0.cast_signed()).ok()?;
+        Ok(windows::Win32::Media::Audio::DEVICE_STATE(state))
     }) {
         Ok(state) if state == windows::Win32::Media::Audio::DEVICE_STATE_ACTIVE => C::DevicePresent,
         Ok(_) => C::DeviceMissing,
