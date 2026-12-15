@@ -429,6 +429,7 @@ async fn confirmed_replacement_checks_candidates_and_waits_for_shutdown() {
     use openmix_ui::{GuardFailure, SessionAction};
     let studio = boot().await;
     let backend = studio.backend();
+    let original = backend.snapshot();
     let before = backend.session_guard();
     backend
         .dispatch_core(CoreCommand::SetFullscreen {
@@ -460,12 +461,12 @@ async fn confirmed_replacement_checks_candidates_and_waits_for_shutdown() {
     })
     .await;
     assert!(backend.snapshot().outputs.fullscreen.output_2_active);
-    assert!(!backend.snapshot().inputs.is_empty());
+    assert_eq!(backend.snapshot().inputs[0].id, original.inputs[0].id);
     backend
         .submit_session(SessionAction::New, backend.session_guard())
         .unwrap();
     until(|| backend.poll_notices().contains(&UiNotice::SessionReset)).await;
-    assert!(backend.snapshot().inputs.is_empty());
+    assert_eq!(backend.snapshot().inputs, []);
     assert!(!backend.session_guard().is_protected());
     backend.submit_session(SessionAction::Close, live).unwrap();
     until(|| {
