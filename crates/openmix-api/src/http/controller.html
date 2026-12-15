@@ -269,7 +269,7 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
   <form id="credentials" method="dialog">
     <h2 id="login-title" data-text="login">Sign in</h2>
     <label id="user-field"><span data-text="user">Username</span><input id="user" autocomplete="username"></label>
-    <label><span id="secret-label">Password</span><input id="secret" type="password" required></label>
+    <label><span id="secret-label">Password</span><input id="secret" type="password" autocomplete="current-password" required></label>
     <p id="login-error" class="notice" role="alert" hidden></p>
     <div class="row">
       <button type="submit" id="sign-in" data-text="login">Sign in</button>

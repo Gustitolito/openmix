@@ -17,6 +17,7 @@ use crate::backend::{
     OutputSettingsTab, PendingPresetAction, ShortcutHandled, StudioUiState, TelemetrySnapshot,
     ToastMessage, ToastSeverity, UiBackend, UiDispatchError, UiKeyEvent, UiNotice,
 };
+use crate::dialogs::ptz::PtzHoldState;
 use crate::dialogs::{
     AddInputDraft, BrowserDraft, DataDraft, PtzDraft, ReplayDraft, ShortcutDraft, TitleDraft,
 };
@@ -65,7 +66,7 @@ pub struct StudioApp {
     pub(crate) added: AddInputDraft,
     pub(crate) title_editor: Option<TitleDraft>,
     pub(crate) ptz: Option<PtzDraft>,
-    pub(crate) ptz_held: Option<(InputId, crate::dialogs::ptz::PtzRelease)>,
+    pub(crate) ptz_held: Option<PtzHoldState>,
     pub(crate) browser: Option<BrowserDraft>,
     browser_preview: Option<InputId>,
     pub(crate) data: Option<DataDraft>,
@@ -241,11 +242,18 @@ impl StudioApp {
             self.ptz = None;
             None
         };
-        if let Some((id, _)) = self.ptz_held
-            && (Some(id) != ptz_input
-                || ctx.input(|input| !input.pointer.primary_down() || !input.focused))
-        {
-            self.stop_ptz();
+        if let Some(hold) = &mut self.ptz_held {
+            let (focused, primary_down) =
+                ctx.input(|input| (input.focused, input.pointer.primary_down()));
+            if Some(hold.id) != ptz_input || !focused {
+                self.stop_ptz();
+            } else {
+                hold.pointer_released |= !primary_down;
+                if hold.pointer_released && hold.started_at.elapsed() >= Duration::from_millis(160)
+                {
+                    self.stop_ptz();
+                }
+            }
             if self.ptz_held.is_some() {
                 ctx.request_repaint_after(Duration::from_millis(16));
             }

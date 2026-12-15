@@ -59,7 +59,7 @@ fn real_browser_transparent_alpha_css_reload_and_cleanup() {
         url: concat!(
             "data:text/html,<body style='margin:0;background:transparent'>",
             r#"<div onclick='this.style.display="none"' "#,
-            "style='width:100px;height:100px;background:%23ff0000'></div></body>"
+            "style='width:100px;height:100px;background:#ff0000'></div></body>"
         )
         .into(),
         ..Default::default()
@@ -98,6 +98,13 @@ fn real_browser_transparent_alpha_css_reload_and_cleanup() {
     wait_pixel(&mut browser, [0, 0, 0, 0]);
     browser.command(BrowserCommand::Reload).unwrap();
     wait_pixel(&mut browser, [0, 255, 0, 255]);
+    browser
+        .command(BrowserCommand::Navigate(
+            "data:text/html,<body style='margin:0'><span style='display:block;width:100px;height:100px;background:#0000ff'></span></body>".into(),
+        ))
+        .unwrap();
+    let frame = wait_pixel(&mut browser, [0, 0, 255, 255]);
+    assert_eq!(pixel(&frame, 300, 300)[3], 0);
     let (path, _) = backend.process.lock().clone().unwrap();
     assert!(path.is_dir());
     drop(browser);
@@ -131,6 +138,27 @@ fn validation_blocks_unsafe_navigation_and_oversized_styles() {
     );
     assert_eq!(mock.events().len(), 1);
 }
+#[test]
+fn navigation_url_escapes_raw_hashes_only_in_html_payloads() {
+    assert_eq!(
+        cdp::navigation_url(
+            " \tDaTa:TeXt/HtMl;charset=utf-8,<div style='background:#e11d48;color:#fff'>%23</div>\n"
+        ),
+        "DaTa:TeXt/HtMl;charset=utf-8,<div style='background:%23e11d48;color:%23fff'>%23</div>"
+    );
+    for url in [
+        "http://example.test/#anchor",
+        "https://example.test/#anchor,with-comma",
+        "about:blank",
+        "data:text/html;BaSe64,PGgxPkhlbGxvPC9oMT4=#anchor",
+        "data:text/html,<style>%23id{color:%23fff}</style>",
+        "data:text/html#missing-comma",
+        "data:text/plain,#text",
+    ] {
+        assert_eq!(cdp::navigation_url(url), url);
+    }
+}
+
 #[test]
 fn cdp_parameters_and_css_are_encoded_as_data() {
     assert_eq!(

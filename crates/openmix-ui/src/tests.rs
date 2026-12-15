@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use egui::{
     Context, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, epaint::Shape,
@@ -230,6 +231,74 @@ impl Harness {
             self.frame(vec![Event::PointerMoved(at(raw))]);
         }
         self.pointer(at(*positions.last().unwrap()), false);
+    }
+}
+
+#[test]
+fn ptz_right_button_nudges_on_click_and_moves_until_held_press_is_released() {
+    let mut h = Harness::new(1);
+    let id = h.id(1);
+    {
+        let mut snapshot = h.backend.snapshot.lock().unwrap();
+        let input = Arc::make_mut(&mut snapshot.inputs[0]);
+        input.ptz = Some(openmix_core::PtzConfig {
+            enabled: true,
+            protocol: openmix_core::PtzProtocol::Virtual,
+            ..Default::default()
+        });
+        input.ptz_status = openmix_core::PtzRuntimeStatus {
+            connected: true,
+            pan: 0.25,
+            zoom: 0.10,
+            active_preset: Some(1),
+            ..Default::default()
+        };
+    }
+    h.app.open_ptz(Some(id));
+    h.idle();
+    h.idle();
+    h.text_pos("Status: Connected | Pan: +0.25 | Tilt: +0.00 | Zoom: 0.10 | Preset: 1");
+    let right = h.text_pos("R");
+    h.frame(vec![Event::PointerMoved(right)]);
+
+    for click in [true, false] {
+        if click {
+            h.frame(
+                [true, false]
+                    .map(|pressed| Event::PointerButton {
+                        pos: right,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    })
+                    .into(),
+            );
+        } else {
+            h.pointer(right, true);
+        }
+        assert!(matches!(
+            h.backend.video_commands.lock().unwrap().as_slice(),
+            [(_, VideoCommand::PtzMove { id: moved, pan, .. })] if *moved == id && *pan > 0.0
+        ));
+        let hold = h.app.ptz_held.as_mut().unwrap();
+        assert_eq!(hold.pointer_released, click);
+        // Advance the hold clock without sleeping or changing the pointer state.
+        hold.started_at = Instant::now()
+            .checked_sub(Duration::from_millis(160))
+            .unwrap();
+        h.idle();
+        if !click {
+            assert!(h.app.ptz_held.is_some());
+            assert_eq!(h.backend.video_commands.lock().unwrap().len(), 1);
+            h.pointer(right, false);
+        }
+        assert!(h.app.ptz_held.is_none());
+        let commands = std::mem::take(&mut *h.backend.video_commands.lock().unwrap());
+        assert!(matches!(
+            commands.as_slice(),
+            [(_, VideoCommand::PtzMove { .. }), (_, VideoCommand::PtzStop { id: stopped })]
+                if *stopped == id
+        ));
     }
 }
 

@@ -1,4 +1,6 @@
-use egui::{Response, Ui};
+use std::time::Instant;
+
+use egui::{PointerButton, Response, Sense, Ui};
 use openmix_core::{
     CoreCommand, InputId, InputKind, InputRecord, MAX_PTZ_PRESETS, PtzConfig, PtzProtocol,
     StudioSnapshot,
@@ -19,9 +21,17 @@ pub(crate) struct PtzDraft {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum PtzRelease {
+enum PtzRelease {
     Move,
     Focus,
+}
+
+#[derive(Debug)]
+pub(crate) struct PtzHoldState {
+    pub(crate) id: InputId,
+    release: PtzRelease,
+    pub(crate) started_at: Instant,
+    pub(crate) pointer_released: bool,
 }
 
 pub(crate) fn can_control(record: &InputRecord) -> bool {
@@ -91,6 +101,23 @@ impl StudioApp {
                 }
             });
         let saved = record.ptz.as_ref();
+        let status = &record.ptz_status;
+        let connection = if let Some(error) = &status.last_error {
+            format!("Error: {}", error.escape_default())
+        } else if status.moving {
+            "Moving".into()
+        } else if status.connected {
+            "Connected".into()
+        } else {
+            "Standby".into()
+        };
+        let preset = status
+            .active_preset
+            .map_or_else(String::new, |slot| format!(" | Preset: {slot}"));
+        ui.label(format!(
+            "Status: {connection} | Pan: {:+.2} | Tilt: {:+.2} | Zoom: {:.2}{preset}",
+            status.pan, status.tilt, status.zoom
+        ));
         ui.add_enabled_ui(saved.is_some_and(|config| config.enabled), |ui| {
             self.ptz_movement(ui, id, &mut draft.speed);
             self.ptz_presets(ui, &mut draft, saved);
@@ -100,7 +127,7 @@ impl StudioApp {
     }
 
     pub(crate) fn stop_ptz(&mut self) {
-        if let Some((id, release)) = self.ptz_held {
+        if let Some(&PtzHoldState { id, release, .. }) = self.ptz_held.as_ref() {
             let command = match release {
                 PtzRelease::Move => VideoCommand::PtzStop { id },
                 PtzRelease::Focus => VideoCommand::PtzFocus {
@@ -123,14 +150,15 @@ impl StudioApp {
                 [("DL", -1., -1.), ("DN", 0., -1.), ("DR", 1., -1.)],
             ] {
                 for (label, pan, tilt) in row {
-                    let response = ui.add_sized([52., 32.], egui::Button::new(label));
+                    let button = egui::Button::new(label);
                     if label == "STOP" {
-                        if response.clicked() {
+                        if ui.add_sized([52., 32.], button).clicked() {
                             self.video(VideoCommand::PtzStop { id });
                         }
                     } else {
+                        let response =
+                            ui.add_sized([52., 32.], button.sense(Sense::click_and_drag()));
                         self.ptz_hold(
-                            ui,
                             &response,
                             VideoCommand::PtzMove {
                                 id,
@@ -147,9 +175,8 @@ impl StudioApp {
         });
         ui.horizontal_wrapped(|ui| {
             for (label, zoom) in [("Zoom -", -*speed), ("Zoom +", *speed)] {
-                let response = ui.button(label);
+                let response = ui.add(egui::Button::new(label).sense(Sense::click_and_drag()));
                 self.ptz_hold(
-                    ui,
                     &response,
                     VideoCommand::PtzMove {
                         id,
@@ -164,8 +191,8 @@ impl StudioApp {
                 ("Near", PtzFocusCommand::Near(*speed)),
                 ("Far", PtzFocusCommand::Far(*speed)),
             ] {
-                let response = ui.button(label);
-                self.ptz_hold(ui, &response, VideoCommand::PtzFocus { id, mode }, id);
+                let response = ui.add(egui::Button::new(label).sense(Sense::click_and_drag()));
+                self.ptz_hold(&response, VideoCommand::PtzFocus { id, mode }, id);
             }
             if ui.button("Focus Auto").clicked() {
                 self.video(VideoCommand::PtzFocus {
@@ -179,18 +206,24 @@ impl StudioApp {
         });
     }
 
-    fn ptz_hold(&mut self, ui: &Ui, response: &Response, command: VideoCommand, id: InputId) {
+    fn ptz_hold(&mut self, response: &Response, command: VideoCommand, id: InputId) {
         let release = if matches!(command, VideoCommand::PtzFocus { .. }) {
             PtzRelease::Focus
         } else {
             PtzRelease::Move
         };
         if self.ptz_held.is_none()
-            && response.is_pointer_button_down_on()
-            && ui.input(|input| input.pointer.primary_down() && input.focused)
+            && (response.is_pointer_button_down_on()
+                || response.drag_started_by(PointerButton::Primary)
+                || response.clicked_by(PointerButton::Primary))
             && self.video(command)
         {
-            self.ptz_held = Some((id, release));
+            self.ptz_held = Some(PtzHoldState {
+                id,
+                release,
+                started_at: Instant::now(),
+                pointer_released: false,
+            });
         }
     }
 

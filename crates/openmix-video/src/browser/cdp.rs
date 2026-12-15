@@ -214,6 +214,17 @@ async fn connect_devtools(stderr: tokio::process::ChildStderr) -> Result<Socket>
     }
 }
 
+pub(super) fn navigation_url(url: &str) -> String {
+    let url = url.trim();
+    if let Some((metadata, payload)) = url.split_once(',') {
+        let lowercase = metadata.to_ascii_lowercase();
+        if lowercase.starts_with("data:text/html") && !lowercase.contains(";base64") {
+            return format!("{metadata},{}", payload.replace('#', "%23"));
+        }
+    }
+    url.to_owned()
+}
+
 pub(super) fn css_script(css: &str) -> String {
     let literal = json!(css);
     format!(
@@ -436,8 +447,11 @@ impl Client {
         self.call("Page.enable", json!({})).await?;
         self.call("Runtime.enable", json!({})).await?;
         self.css(&self.config.custom_css.clone(), false).await?;
-        self.call("Page.navigate", json!({"url":self.config.url}))
-            .await?;
+        self.call(
+            "Page.navigate",
+            json!({"url":navigation_url(&self.config.url)}),
+        )
+        .await?;
         let mut options = self.format();
         options["maxWidth"] = json!(width);
         options["maxHeight"] = json!(height);
@@ -468,7 +482,7 @@ impl Client {
                     ..self.config.clone()
                 }
                 .validate()?;
-                ("Page.navigate", json!({"url":url}))
+                ("Page.navigate", json!({"url":navigation_url(&url)}))
             }
             BrowserCommand::SetCustomCss(css) => {
                 WebBrowserConfig {
