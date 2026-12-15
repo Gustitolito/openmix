@@ -29,7 +29,8 @@ use crate::test_backend::MockUiBackend;
 use crate::*;
 
 #[test]
-fn control_labels_use_supported_glyphs() {
+fn i18n_catalog_glyph_coverage() {
+    use openmix_i18n::{Locale, Message};
     let labels = [
         SETTINGS_LABEL,
         MENU_LABEL,
@@ -40,23 +41,37 @@ fn control_labels_use_supported_glyphs() {
         SEND_TO_MASTER_LABEL,
         AUDIO_LABEL,
     ];
-    for label in labels {
-        assert!(label.is_ascii(), "Non-ASCII control label {label:?}");
-    }
-
     let ctx = Context::default();
+    crate::palette::install(&ctx);
     let mut output = ctx.run_ui(RawInput::default(), |ui| {
         ui.fonts_mut(|fonts| {
             for font in [
                 egui::FontId::proportional(12.5),
                 egui::FontId::monospace(12.5),
             ] {
-                for label in labels.into_iter().chain(["<>x|...-"]) {
-                    assert!(label.is_ascii(), "Non-ASCII UI label: {label:?}");
+                for label in labels
+                    .into_iter()
+                    .chain(["<>x|...-", "ÁÉÍÓÚ Ç ã ñ ¿¡ a\u{301} n\u{303} c\u{327}"])
+                {
                     assert!(
                         fonts.has_glyphs(&font, label),
                         "Missing glyph in {label:?} for {font:?}"
                     );
+                }
+                for locale in Locale::ALL {
+                    for pseudo in [false, true] {
+                        crate::i18n::with_locale(locale, pseudo, || {
+                            for &message in Message::ALL {
+                                let text = crate::i18n::tr(message);
+                                for glyph in text.chars().filter(|c| !c.is_control()) {
+                                    assert!(
+                                        fonts.has_glyphs(&font, glyph.encode_utf8(&mut [0; 4])),
+                                        "{locale:?} {message:?} {font:?} missing {glyph:?}"
+                                    );
+                                }
+                            }
+                        });
+                    }
                 }
             }
         });
@@ -446,7 +461,7 @@ fn replay_entry_points_create_inputs_and_select_the_on_air_channel() {
 }
 
 #[test]
-fn replay_setup_applies_config_and_directory_and_draws_ascii_labels() {
+fn replay_setup_applies_config_and_directory_and_draws_labels() {
     let (mut h, mut studio, camera) = replay_studio();
     add_replay_channel(&mut h, &mut studio, ReplayChannel::B);
     h.press_control("Replay");
@@ -492,21 +507,21 @@ fn replay_setup_applies_config_and_directory_and_draws_ascii_labels() {
         if circle.fill == crate::palette::TALLY_PROGRAM && (circle.radius - 3.0).abs() < 0.01))
     );
 
-    assert_replay_ascii(
+    assert_replay_labels(
         &mut h,
         &studio,
         &["Stop Buffer", "Min Free Disk", "Playlist Crossfade"],
     );
     h.idle();
     h.press_control("Setup");
-    assert_replay_ascii(
+    assert_replay_labels(
         &mut h,
         &studio,
         &["Replay Controller", "Replay -> AIR", "B8 (0)"],
     );
 }
 
-fn assert_replay_ascii(h: &mut Harness, studio: &StudioEngine, expected: &[&str]) {
+fn assert_replay_labels(h: &mut Harness, studio: &StudioEngine, expected: &[&str]) {
     let snapshot = studio.snapshot();
     let ctx = Context::default();
     let input = RawInput {
@@ -521,7 +536,7 @@ fn assert_replay_ascii(h: &mut Harness, studio: &StudioEngine, expected: &[&str]
     for label in expected {
         h.text_pos(label);
     }
-    assert!(h.texts().iter().all(|(text, _)| text.is_ascii()));
+    assert!(h.texts().iter().all(|(text, _)| !text.contains('\u{fffd}')));
 }
 
 #[test]

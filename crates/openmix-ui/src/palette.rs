@@ -73,6 +73,27 @@ pub(crate) fn icon(ui: &mut Ui, glyph: &str, label: &str) -> egui::Response {
 }
 
 pub(crate) fn install(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    // Keep existing control metrics. Resolve missing Latin characters before emoji.
+    for (family, name, bytes) in [
+        (
+            egui::FontFamily::Proportional,
+            "Source Sans 3",
+            include_bytes!("../fonts/SourceSans3-Regular.ttf").as_slice(),
+        ),
+        (
+            egui::FontFamily::Monospace,
+            "Source Code Pro",
+            include_bytes!("../fonts/SourceCodePro-Regular.ttf").as_slice(),
+        ),
+    ] {
+        fonts
+            .font_data
+            .insert(name.to_owned(), egui::FontData::from_static(bytes).into());
+        let chain = fonts.families.entry(family).or_default();
+        chain.insert(chain.len().min(1), name.to_owned());
+    }
+    ctx.set_fonts(fonts);
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG_CANVAS;
     visuals.window_fill = BG_CARD;
