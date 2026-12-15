@@ -1370,6 +1370,49 @@ async fn fullscreen_functions_route_both_outputs_and_publish_native_state() {
 }
 
 #[tokio::test]
+async fn raw_save_acknowledgements_cannot_clear_unsaved_work_over_http_or_websocket() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let f = Fixture::new(
+        ApiConfig {
+            preset_sandbox_dir: Some(sandbox.path().into()),
+            ..ApiConfig::default()
+        },
+        256,
+    )
+    .await;
+    let server = f.start().await;
+    assert!(f.sink.snapshot().preset_dirty);
+    assert_eq!(json!(C::MarkPresetSaved), "MarkPresetSaved");
+    let response = post(
+        &server,
+        "/api/v1/command",
+        json!({"kind":"core","command":"MarkPresetSaved"}),
+    )
+    .await;
+    assert_eq!(response.status(), 501);
+    assert_eq!(response.json()["code"], "Unsupported");
+    assert!(f.sink.snapshot().preset_dirty);
+
+    let mut ws = websocket(&server).await;
+    assert_eq!(ws_frame(&mut ws).await["type"], "snapshot");
+    ws_send(
+        &mut ws,
+        json!({"type":"command","id":"raw","command":C::MarkPresetSaved}),
+    )
+    .await;
+    let error = ws_until(&mut ws, |frame| frame["id"] == "raw").await;
+    assert_eq!(error["type"], "error");
+    assert_eq!(error["code"], "Unsupported");
+    assert!(f.sink.snapshot().preset_dirty);
+    assert_eq!(sandbox.path().read_dir().unwrap().count(), 0);
+
+    success(&server, "SavePreset&Value=verified.omx.json").await;
+    assert!(sandbox.path().join("verified.omx.json").is_file());
+    assert!(!f.sink.snapshot().preset_dirty);
+    f.finish(server).await;
+}
+
+#[tokio::test]
 async fn api_06_native_json_and_presets() {
     let sandbox = tempfile::tempdir().unwrap();
     // Keep the snapshot revision stable between conditional HTTP requests.

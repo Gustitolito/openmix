@@ -84,6 +84,16 @@ impl ApiDispatcher {
     }
 
     pub async fn execute_core(&self, command: CoreCommand) -> Result<CommandOutcome, ApiError> {
+        // Raw commands carry no evidence of a successful write. Only the file
+        // action can dispatch its revision-bound acknowledgement after persist.
+        if matches!(
+            command,
+            CoreCommand::MarkPresetSaved | CoreCommand::MarkPresetSavedAt { .. }
+        ) {
+            return Err(ApiError::Unsupported(
+                "direct save acknowledgement, use SavePreset".into(),
+            ));
+        }
         let _guard = self.mutation_guard().await?;
         self.dispatch(command).await
     }
