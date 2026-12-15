@@ -285,7 +285,14 @@ pub struct WindowCaptureDescriptor {
 fn deserialize_screen_backend<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<&'static str, D::Error> {
-    const BACKENDS: &[&str] = &["dxgi-duplication", "wgc", "x11", "pipewire", "mock"];
+    const BACKENDS: &[&str] = &[
+        "dxgi-duplication",
+        "wgc",
+        "x11",
+        "pipewire",
+        "avfoundation",
+        "mock",
+    ];
     let backend = String::deserialize(deserializer)?;
     BACKENDS
         .iter()

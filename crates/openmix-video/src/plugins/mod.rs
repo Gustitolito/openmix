@@ -66,7 +66,11 @@ pub fn search_paths() -> Vec<PathBuf> {
     if let Some(base) = env::var_os("LOCALAPPDATA") {
         paths.push(PathBuf::from(base).join("OpenMix/plugins"));
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    if let Some(home) = env::var_os("HOME") {
+        paths.push(PathBuf::from(home).join("Library/Application Support/OpenMix/plugins"));
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     if let Some(base) = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/share")))

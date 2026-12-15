@@ -1097,7 +1097,7 @@ mod tests {
                     "-frames:v",
                     "10",
                     "-c:v",
-                    "libx264",
+                    "mpeg4",
                     "-threads:v",
                     "1",
                 ])

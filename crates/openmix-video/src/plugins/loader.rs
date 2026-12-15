@@ -26,14 +26,45 @@ use std::{
 pub(super) fn matches_name(path: &Path) -> bool {
     let (prefix, suffix) = if cfg!(windows) {
         ("openmix_plugin_", ".dll")
+    } else if cfg!(target_os = "macos") {
+        ("libopenmix_plugin_", ".dylib")
     } else {
         ("libopenmix_plugin_", ".so")
     };
+    matches_filename(path, prefix, suffix)
+}
+
+fn matches_filename(path: &Path, prefix: &str, suffix: &str) -> bool {
     path.file_name()
         .and_then(|s| s.to_str())
         .and_then(|s| s.strip_prefix(prefix))
         .and_then(|s| s.strip_suffix(suffix))
         .is_some_and(|s| !s.is_empty())
+}
+
+#[test]
+fn identifies_native_plugin_names_for_all_platforms() {
+    let patterns = [
+        ("openmix_plugin_", ".dll"),
+        ("libopenmix_plugin_", ".dylib"),
+        ("libopenmix_plugin_", ".so"),
+    ];
+    for (prefix, suffix) in patterns {
+        for (p, s) in patterns {
+            let filename = format!("{p}sample{s}");
+            if p == prefix && s == suffix {
+                assert!(matches_filename(Path::new(&filename), prefix, suffix));
+            } else {
+                assert!(!matches_filename(Path::new(&filename), prefix, suffix));
+            }
+        }
+        for filename in [
+            format!("{prefix}{suffix}"),
+            format!("{prefix}sample{suffix}.bak"),
+        ] {
+            assert!(!matches_filename(Path::new(&filename), prefix, suffix));
+        }
+    }
 }
 pub(super) fn checked_path(dir: &Path, path: &Path) -> Result<PathBuf, String> {
     let root = dir.canonicalize().map_err(|e| e.to_string())?;

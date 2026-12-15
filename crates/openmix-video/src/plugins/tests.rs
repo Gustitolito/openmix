@@ -45,6 +45,7 @@ fn only_platform_plugin_names_are_candidates() {
         "openmix_plugin_.dll",
         "other.so",
         "libopenmix_plugin_.so",
+        "libopenmix_plugin_.dylib",
         "openmix_plugin_x.dll.tmp",
         "libopenmix_plugin_a.so.1",
     ] {
@@ -56,7 +57,11 @@ fn only_platform_plugin_names_are_candidates() {
     );
     assert_eq!(
         loader::matches_name(Path::new("libopenmix_plugin_x.so")),
-        !cfg!(windows)
+        !cfg!(any(windows, target_os = "macos"))
+    );
+    assert_eq!(
+        loader::matches_name(Path::new("libopenmix_plugin_x.dylib")),
+        cfg!(target_os = "macos")
     );
 }
 #[cfg(unix)]
@@ -66,9 +71,14 @@ fn escaped_symlink_is_rejected_before_loading() {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("test-{}", uuid::Uuid::new_v4()));
     let root = base.join("plugins");
     std::fs::create_dir_all(&root).unwrap();
-    let target = base.join("libopenmix_plugin_bad.so");
+    let extension = if cfg!(target_os = "macos") {
+        "dylib"
+    } else {
+        "so"
+    };
+    let target = base.join(format!("libopenmix_plugin_bad.{extension}"));
     std::fs::write(&target, b"").unwrap();
-    let link = root.join("libopenmix_plugin_link.so");
+    let link = root.join(format!("libopenmix_plugin_link.{extension}"));
     std::os::unix::fs::symlink(&target, &link).unwrap();
     assert!(loader::checked_path(&root, &link).is_err());
     std::fs::remove_file(link).unwrap();

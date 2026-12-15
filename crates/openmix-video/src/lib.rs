@@ -19,6 +19,8 @@ pub mod capture;
 #[cfg(target_os = "linux")]
 #[forbid(unsafe_code)]
 mod capture_linux;
+#[cfg(any(target_os = "macos", test))]
+mod capture_macos;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod capture_win;

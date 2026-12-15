@@ -941,7 +941,7 @@ fn fixture_clip(backend: &FfmpegCliBackend, dir: &Fixture, name: &str) -> PathBu
             "-t",
             "1",
             "-c:v",
-            "libx264",
+            "mpeg4",
             "-threads:v",
             "1",
             "-c:a",

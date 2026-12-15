@@ -43,8 +43,68 @@ fn backend(config: AudioEngineConfig, force_null: bool) -> Box<dyn AudioBackend>
             active: None,
         });
     }
+    #[cfg(target_os = "macos")]
+    if !force_null {
+        return Box::new(CoreAudioOutput {
+            config,
+            active: None,
+        });
+    }
     let _ = force_null;
     Box::new(NullAudioDriver::new(config, NullClockMode::WallClock))
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug)]
+struct CoreAudioOutput {
+    config: AudioEngineConfig,
+    active: Option<CoreAudioDriver>,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug)]
+enum CoreAudioDriver {
+    Device(openmix_audio::CpalBackend),
+    Null(NullAudioDriver),
+}
+
+#[cfg(target_os = "macos")]
+impl AudioBackend for CoreAudioOutput {
+    fn name(&self) -> &'static str {
+        "CoreAudio"
+    }
+    fn sample_rate(&self) -> u32 {
+        self.config.sample_rate
+    }
+    fn block_size(&self) -> usize {
+        self.config.block_size
+    }
+
+    fn start(&mut self, graph: openmix_audio::AudioGraph) -> Result<(), AudioError> {
+        if self.active.is_some() {
+            return Err(AudioError::InvalidBackendState(
+                "CoreAudio is already started",
+            ));
+        }
+        let mut device = openmix_audio::CpalBackend::new(self.config);
+        if device.start(graph).is_ok() && device.wait_for_device(Duration::from_millis(200)) {
+            self.active = Some(CoreAudioDriver::Device(device));
+        } else {
+            let mut driver = NullAudioDriver::new(self.config, NullClockMode::WallClock);
+            driver.start(device.stop()?)?;
+            tracing::info!("No usable CoreAudio output, using the null audio clock");
+            self.active = Some(CoreAudioDriver::Null(driver));
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<openmix_audio::AudioGraph, AudioError> {
+        match self.active.take() {
+            Some(CoreAudioDriver::Device(mut driver)) => driver.stop(),
+            Some(CoreAudioDriver::Null(mut driver)) => driver.stop(),
+            None => Err(AudioError::InvalidBackendState("CoreAudio is stopped")),
+        }
+    }
 }
 
 #[cfg(windows)]

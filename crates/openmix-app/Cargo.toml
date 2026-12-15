@@ -32,6 +32,9 @@ wgpu = "31.0.1"
 [target.'cfg(windows)'.dependencies]
 openmix-audio = { path = "../openmix-audio", features = ["wasapi-backend"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+openmix-audio = { path = "../openmix-audio", features = ["cpal-backend"] }
+
 [dev-dependencies]
 futures-util = "0.3"
 openmix-call-server = { path = "../openmix-call-server" }

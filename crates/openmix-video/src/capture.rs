@@ -78,37 +78,46 @@ impl CaptureDeviceBackend for PlatformCaptureBackend {
             .unwrap_or(production.frame_rate);
         crate::clock::validate_rate(production.frame_rate)?;
         let rate = production.frame_rate;
-        let defaults = args(&["-f", if cfg!(windows) { "dshow" } else { "v4l2" }]);
+        let macos = cfg!(target_os = "macos");
+        let mut defaults = args(&[
+            "-f",
+            if cfg!(windows) {
+                "dshow"
+            } else if macos {
+                "avfoundation"
+            } else {
+                "v4l2"
+            },
+        ]);
         let mut options = defaults.clone();
-        if mode.is_some() || requested_size {
+        if mode.is_some() || requested_size || macos {
             options.extend(args(&[
                 "-video_size",
                 &format!("{}x{}", production.width, production.height),
             ]));
         }
-        if mode.is_some() || fps.is_some() {
+        if mode.is_some() || fps.is_some() || macos {
             options.extend(args(&["-framerate", &format!("{}/{}", rate.num, rate.den)]));
         }
-        if let Some(pixel_format) = mode
+        let format_args = mode
             .map(|f| f.wire_encoding.as_str())
             .or(pixel_format.as_deref())
-        {
-            let value = ffmpeg_camera_encoding(pixel_format);
-            let option = if cfg!(windows) && matches!(value.as_str(), "mjpeg" | "h264") {
-                "-vcodec"
-            } else if cfg!(windows) {
-                "-pixel_format"
-            } else {
-                "-input_format"
-            };
-            options.extend(args(&[option, &value]));
+            .and_then(camera_input_format);
+        if macos {
+            defaults.extend(args(&["-pixel_format", "nv12"]));
+        }
+        options.extend(format_args.into_iter().flatten());
+        if macos && !options.iter().any(|arg| arg == "-pixel_format") {
+            options.extend(args(&["-pixel_format", "nv12"]));
         }
         let destination = if cfg!(windows) {
             format!("video={}", camera.selector)
+        } else if macos {
+            format!("{}:none", camera.selector)
         } else {
             camera.selector
         };
-        if !cfg!(any(windows, target_os = "linux")) {
+        if !cfg!(any(windows, target_os = "linux", target_os = "macos")) {
             return Err(capture_error(device_id, "camera adapter unavailable"));
         }
         let fallback = options != defaults;
@@ -134,7 +143,9 @@ impl ScreenCaptureBackend for PlatformCaptureBackend {
         return crate::capture_win::enumerate_displays();
         #[cfg(target_os = "linux")]
         return crate::capture_linux::enumerate_displays();
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(target_os = "macos")]
+        return Ok(crate::capture_macos::enumerate_displays(&self.ffmpeg));
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         Ok(Vec::new())
     }
 
@@ -226,7 +237,52 @@ impl ScreenCaptureBackend for PlatformCaptureBackend {
         )
     }
 
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    fn open_screen_source(
+        &self,
+        id: InputId,
+        target: &ScreenCaptureTarget,
+        capture_cursor: bool,
+        pool: Arc<FrameBufferPool>,
+    ) -> Result<Box<dyn VideoSource>, VideoError> {
+        let ScreenCaptureTarget::Display(screen) = *target else {
+            return Err(capture_error(
+                "window",
+                "AVFoundation supports display capture only",
+            ));
+        };
+        let index =
+            crate::capture_macos::display_device(&self.ffmpeg, screen).ok_or_else(|| {
+                capture_error(
+                    &format!("display {screen}"),
+                    "AVFoundation display unavailable",
+                )
+            })?;
+        let p = &self.production;
+        let rate = p.frame_rate;
+        let options = args(&[
+            "-f",
+            "avfoundation",
+            "-framerate",
+            &format!("{}/{}", rate.num, rate.den),
+            "-video_size",
+            &format!("{}x{}", p.width, p.height),
+            "-pixel_format",
+            "bgra",
+            "-capture_cursor",
+            if capture_cursor { "1" } else { "0" },
+        ]);
+        Ok(Box::new(MediaFileSource::capture_input(
+            id,
+            format!("{index}:none"),
+            options,
+            self.ffmpeg.clone(),
+            p,
+            pool,
+        )))
+    }
+
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     fn open_screen_source(
         &self,
         _id: InputId,
@@ -296,7 +352,12 @@ fn platform_devices(backend: &FfmpegCliBackend) -> Vec<CaptureDeviceDescriptor> 
     crate::capture_win::enumerate_cameras(backend)
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn platform_devices(backend: &FfmpegCliBackend) -> Vec<CaptureDeviceDescriptor> {
+    crate::capture_macos::enumerate_cameras(backend)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn platform_devices(_: &FfmpegCliBackend) -> Vec<CaptureDeviceDescriptor> {
     Vec::new()
 }
@@ -337,6 +398,22 @@ fn ffmpeg_camera_encoding(encoding: &str) -> String {
         "rgb32" => "bgra".into(),
         value => value.to_owned(),
     }
+}
+
+fn camera_input_format(encoding: &str) -> Option<[OsString; 2]> {
+    let value = ffmpeg_camera_encoding(encoding);
+    let compressed = matches!(value.as_str(), "mjpeg" | "h264");
+    let flag = if cfg!(windows) && compressed {
+        "-vcodec"
+    } else if cfg!(target_os = "macos") && compressed {
+        // AVFoundation negotiates raw formats rather than a camera wire codec.
+        return None;
+    } else if cfg!(any(windows, target_os = "macos")) {
+        "-pixel_format"
+    } else {
+        "-input_format"
+    };
+    Some([flag.into(), value.into()])
 }
 
 fn select_camera_format<'a>(

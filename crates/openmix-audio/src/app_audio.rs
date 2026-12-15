@@ -32,6 +32,12 @@ pub fn enumerate_audio_applications() -> Vec<AudioApplicationInfo> {
         vec![]
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn application_audio_enumeration_is_empty_on_macos() {
+    assert_eq!(enumerate_audio_applications(), []);
+}
 #[cfg(any(target_os = "linux", all(windows, feature = "wasapi-backend")))]
 pub(crate) fn score(
     spec: &AppAudioCaptureSpec,
