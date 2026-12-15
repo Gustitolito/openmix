@@ -1214,6 +1214,105 @@ fn vid_17_srt_loopback_or_transport_fallback() {
     network.shutdown();
 }
 
+/// Kills the helper process on every exit path, including a failed assertion.
+struct ChildGuard(std::process::Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn vid_17b_srt_session_survives_media_arriving_after_the_inactivity_window() {
+    let Some(backend) = ffmpeg() else {
+        return;
+    };
+    if !backend.supports_protocol("srt") {
+        return;
+    }
+    let reservation = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = reservation.local_addr().unwrap().port();
+    drop(reservation);
+    let dir = Fixture::new();
+    let progress = dir.path().join("listener.progress");
+    // A single-session receiver, as used by the soak harness: it exits as soon
+    // as its first SRT session breaks, so no later attempt can reach it.
+    let mut listener = ChildGuard(
+        backend
+            .ffmpeg()
+            .args(["-hide_banner", "-nostdin", "-progress"])
+            .arg(&progress)
+            .arg("-i")
+            .arg(format!(
+                "srt://127.0.0.1:{port}?mode=listener&latency=200000&listen_timeout=30000000"
+            ))
+            .args(["-f", "null", "-"])
+            .spawn()
+            .unwrap(),
+    );
+    thread::sleep(Duration::from_millis(400));
+    let profile = StreamOutputProfile {
+        enabled: true,
+        protocol: StreamEgressProtocol::SrtCaller,
+        url: format!("srt://127.0.0.1:{port}?mode=caller&pkt_size=1316&latency=200000"),
+        video: software_video(),
+        ..StreamOutputProfile::default()
+    };
+    let key = EncoderGroupKey::from(&profile);
+    let mut manager = StreamSinkManager::new(backend, production(FPS_60), None, None);
+    manager.start(profile).unwrap();
+    // Encoder warm-up longer than the transport inactivity window.
+    thread::sleep(Duration::from_secs(6));
+    let mut generator = synthetic(TestPatternKind::MovingSweep, true, FPS_60);
+    let mut samples = Vec::new();
+    let start = Instant::now();
+    let mut i = 0_u64;
+    let received = loop {
+        let deadline = Duration::from_nanos(i * 1_000_000_000 / 60);
+        let elapsed = start.elapsed();
+        thread::sleep(deadline.saturating_sub(elapsed));
+        let frame = generator.poll_frame(tick(i, FPS_60)).unwrap();
+        synthetic_audio(TestPatternKind::SmpteBars, i, FPS_60, &mut samples);
+        let _ = manager.push(&key, CompositorOutputFrame::Pooled(frame), &samples);
+        i += 1;
+        let frames = std::fs::read_to_string(&progress)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.strip_prefix("frame="))
+            .filter_map(|value| value.trim().parse::<u64>().ok())
+            .max()
+            .unwrap_or(0);
+        if (frames > 0 && manager.stats()[0].status == StreamStatus::Live)
+            || elapsed > Duration::from_secs(15)
+        {
+            break frames;
+        }
+    };
+    let stats = manager.stats()[0].clone();
+    let listener_exit = listener.0.try_wait().unwrap();
+    assert!(
+        listener_exit.is_none(),
+        "receiver lost its only session: {listener_exit:?}, {stats:?}"
+    );
+    assert!(received > 0, "receiver decoded no media: {stats:?}");
+    assert_eq!(stats.status, StreamStatus::Live);
+    assert_eq!(
+        stats.reconnect_count, 0,
+        "warm-up was billed to the transport"
+    );
+
+    let stopping = Instant::now();
+    manager.stop(1).unwrap();
+    assert!(!manager.is_active(1));
+    assert!(
+        stopping.elapsed() < Duration::from_secs(5),
+        "teardown took {:?}",
+        stopping.elapsed()
+    );
+}
+
 #[test]
 fn vid_18_playlist_selection_and_engine_shutdown() {
     let Some(backend) = ffmpeg() else {

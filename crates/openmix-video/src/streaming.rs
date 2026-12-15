@@ -501,8 +501,23 @@ impl StreamJob {
         self.status(StreamStatus::Stopped);
     }
 
+    /// Encoder warm-up is startup, not transport inactivity. Open the
+    /// destination only once a decodable packet is queued. False when stopped.
+    fn wait_for_media(&self) -> bool {
+        while self.queue.is_empty() {
+            if self.stop.load(Ordering::Relaxed) {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(8));
+        }
+        !self.stop.load(Ordering::Relaxed)
+    }
+
     #[allow(clippy::too_many_lines)]
     fn connect(&self, destination: &str) -> (bool, bool) {
+        if !self.wait_for_media() {
+            return (false, false);
+        }
         let mut cmd = self.backend.ffmpeg();
         cmd.args([
             "-hide_banner",

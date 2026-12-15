@@ -115,6 +115,11 @@ impl PacketQueue {
         self.state.lock().packets.pop_front()
     }
 
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.state.lock().packets.is_empty()
+    }
+
     pub fn reset(&self) {
         let mut state = self.state.lock();
         state.packets.clear();
