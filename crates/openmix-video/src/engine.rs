@@ -1387,9 +1387,10 @@ impl Coordinator {
             }
             let entry = previous.remove(&record.id);
             let entry = if let Some(mut entry) = entry {
-                let reset_replay =
-                    new_session && matches!(record.source, InputSourceConfig::Replay(_));
-                if (!reset_replay && record.source == entry.desired.source)
+                // A restored preset can preserve both the input ID and its
+                // source path. The previous playhead still belongs to the old show.
+                let reset_transport = new_session && record.kind().is_time_based();
+                if (!reset_transport && record.source == entry.desired.source)
                     || matches!(
                         (&record.source, &entry.desired.source),
                         (InputSourceConfig::Call(_), InputSourceConfig::Call(_))
@@ -1405,8 +1406,11 @@ impl Coordinator {
                 } else {
                     entry.worker.stop();
                     self.retired_sources.push(entry.worker);
-                    if reset_replay && let Some(sink) = &self.compositor {
-                        sink.clear_input(record.id);
+                    if reset_transport {
+                        self.audio_relay.clear(record.id);
+                        if let Some(sink) = &self.compositor {
+                            sink.clear_input(record.id);
+                        }
                     }
                     self.new_source(record, snapshot)
                 }
@@ -2009,7 +2013,7 @@ impl Coordinator {
         for (id, entry) in &mut self.sources {
             let status = entry.worker.status.load_full();
             let telemetry = &status.stats;
-            report_source(core, *id, entry, &status);
+            report_source(core, self.session_revision, *id, entry, &status);
             self.telemetry.sources.insert(*id, telemetry.clone());
         }
         self.telemetry.pool_allocated_bytes = self.context.pool.allocated_bytes();
@@ -2190,6 +2194,7 @@ fn enqueue(entry: &mut SourceEntry, control: SourceControl) {
 
 fn report_source(
     core: Option<&Arc<dyn CoreCommandSender>>,
+    session_revision: u64,
     id: InputId,
     entry: &mut SourceEntry,
     status: &WorkerStatus,
@@ -2201,7 +2206,10 @@ fn report_source(
     if let Some(has_audio) = status.has_audio
         && entry.reported_audio != Some(has_audio)
         && core
-            .try_send_core(CoreCommand::ReportInputAudioCapability { id, has_audio })
+            .try_send_core_in_session(
+                session_revision,
+                CoreCommand::ReportInputAudioCapability { id, has_audio },
+            )
             .is_ok()
     {
         entry.reported_audio = Some(has_audio);
@@ -2221,10 +2229,13 @@ fn report_source(
     if health
         && !matches!(entry.desired.source, InputSourceConfig::Call(_))
         && core
-            .try_send_core(CoreCommand::ReportSourceHealth {
-                id,
-                health: telemetry.health.clone(),
-            })
+            .try_send_core_in_session(
+                session_revision,
+                CoreCommand::ReportSourceHealth {
+                    id,
+                    health: telemetry.health.clone(),
+                },
+            )
             .is_err()
     {
         return;
@@ -2232,12 +2243,15 @@ fn report_source(
     let transport = entry.desired.kind().is_time_based() && status.has_audio.is_some();
     if transport && playback {
         if core
-            .try_send_core(CoreCommand::ReportInputPlayback {
-                id,
-                state: telemetry.state,
-                position_ms: telemetry.position_ms,
-                duration_ms: telemetry.duration_ms,
-            })
+            .try_send_core_in_session(
+                session_revision,
+                CoreCommand::ReportInputPlayback {
+                    id,
+                    state: telemetry.state,
+                    position_ms: telemetry.position_ms,
+                    duration_ms: telemetry.duration_ms,
+                },
+            )
             .is_err()
         {
             return;
@@ -2354,6 +2368,15 @@ mod tests {
 
     #[test]
     fn replay_generation_survives_snapshot_cache_invalidation() {
+        check_transport_reset(InputSourceConfig::Replay(
+            openmix_core::ReplayInputConfig::default(),
+        ));
+        check_transport_reset(InputSourceConfig::VideoFile {
+            path: "clip.mp4".into(),
+        });
+    }
+
+    fn check_transport_reset(source: InputSourceConfig) {
         let mut core = openmix_core::StudioEngine::new(ProductionSettings::default());
         let id = InputId::new();
         core.apply(CoreCommand::AddInput {
@@ -2361,7 +2384,7 @@ mod tests {
             title: "Replay".into(),
             short_title: None,
             category: openmix_core::InputCategory::None,
-            source: InputSourceConfig::Replay(openmix_core::ReplayInputConfig::default()),
+            source,
             insert_at: None,
             auto_assign_bus: false,
         })
@@ -2388,7 +2411,7 @@ mod tests {
             &coordinator.sources[&id].worker.frame
         ));
 
-        // Restore the exact same replay input ID and source after invalidation.
+        // Restore the exact same input ID and source after invalidation.
         let preset = core.export_preset("Recovered", "");
         core.restore_recovery(preset).unwrap();
         coordinator.active_snapshot = None;
@@ -2755,10 +2778,15 @@ mod tests {
     }
 
     #[derive(Debug)]
-    struct Feedback;
+    struct Feedback(u64);
 
     impl CoreCommandSender for Feedback {
         fn try_send_core(&self, _: CoreCommand) -> Result<(), VideoError> {
+            panic!("source feedback must carry its originating session")
+        }
+
+        fn try_send_core_in_session(&self, session: u64, _: CoreCommand) -> Result<(), VideoError> {
+            assert_eq!(self.0, session);
             Ok(())
         }
     }
@@ -2799,10 +2827,11 @@ mod tests {
             playback_reports: VecDeque::new(),
             reported_audio: None,
         };
-        let feedback: Arc<dyn CoreCommandSender> = Arc::new(Feedback);
+        let feedback: Arc<dyn CoreCommandSender> = Arc::new(Feedback(snapshot.session_revision));
         for position_ms in [100, 200, 300] {
             report_source(
                 Some(&feedback),
+                snapshot.session_revision,
                 id,
                 &mut entry,
                 &WorkerStatus {

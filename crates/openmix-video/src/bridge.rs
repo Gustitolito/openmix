@@ -326,4 +326,14 @@ pub trait ExternalOutputBackend: Send + Sync + std::fmt::Debug {
 
 pub trait CoreCommandSender: Send + Sync + std::fmt::Debug {
     fn try_send_core(&self, cmd: openmix_core::CoreCommand) -> Result<(), VideoError>;
+
+    /// Session-bound worker telemetry. Queued writers must preserve the source
+    /// revision through admission and reject reports from retired productions.
+    fn try_send_core_in_session(
+        &self,
+        _session_revision: u64,
+        cmd: openmix_core::CoreCommand,
+    ) -> Result<(), VideoError> {
+        self.try_send_core(cmd)
+    }
 }
