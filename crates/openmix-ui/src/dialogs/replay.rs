@@ -4,16 +4,19 @@ use std::path::Path;
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use openmix_compositor::SurfaceTarget;
 use openmix_core::{
-    CoreCommand as Cmd, InputCategory, InputId, InputKind, InputSourceConfig, MAX_BUFFER_SECONDS,
-    MAX_REPLAY_BANKS, MAX_REPLAY_CAMERAS, MAX_REPLAY_SPEED, MIN_BUFFER_SECONDS, MIN_REPLAY_SPEED,
-    MixId, ReplayAudioMode, ReplayCaptureProfile, ReplayChannel, ReplayChannelState, ReplayConfig,
-    ReplayEvent, ReplayEventId, ReplayInputConfig, ReplayRuntimeStatus, ReplaySlowMoMode,
-    ReplayState, ReplayStorageMode, StudioSnapshot, TransitionKind,
+    CoreCommand as Cmd, CoreError, InputCategory, InputId, InputKind, InputSourceConfig,
+    MAX_BUFFER_SECONDS, MAX_REPLAY_BANKS, MAX_REPLAY_CAMERAS, MAX_REPLAY_SPEED, MIN_BUFFER_SECONDS,
+    MIN_REPLAY_SPEED, MixId, ReplayAudioMode, ReplayCaptureProfile, ReplayChannel,
+    ReplayChannelState, ReplayConfig, ReplayEvent, ReplayEventId, ReplayInputConfig,
+    ReplayRuntimeStatus, ReplaySlowMoMode, ReplayState, ReplayStorageMode, StudioSnapshot,
+    TransitionKind,
 };
+use openmix_i18n::Message;
 
-use super::{input_name, text};
+use super::settings::{panel_input_name, panel_text};
 use crate::app::StudioApp;
 use crate::backend::{ActiveModal, FileDialogKind};
+use crate::i18n::{format as tr_format, tr};
 use crate::palette::{
     BG_ELEVATED, BG_PANEL, BORDER_FOCUS, BORDER_SUBTLE, STATUS_WARN, TALLY_PROGRAM, TEXT_MUTED,
     TEXT_PRIMARY, mono,
@@ -28,14 +31,15 @@ pub(crate) struct ReplayDraft {
     names: HashMap<ReplayEventId, String>,
 }
 
-pub(super) const fn channel_label(channel: ReplayChannel) -> &'static str {
+pub(super) fn channel_label(channel: ReplayChannel) -> &'static str {
     match channel {
-        ReplayChannel::A => "Channel A",
-        ReplayChannel::B => "Channel B",
+        ReplayChannel::A => tr(Message::PanelReplayChannelA),
+        ReplayChannel::B => tr(Message::PanelReplayChannelB),
     }
 }
 
 pub(super) const fn replay_title(channel: ReplayChannel) -> &'static str {
+    // This is the default saved input title, independent of the operator language.
     match channel {
         ReplayChannel::A => "Replay A",
         ReplayChannel::B => "Replay B",
@@ -73,9 +77,9 @@ impl StudioApp {
     pub(crate) fn replay_transport_status(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot) {
         let on_air = program_channel(snapshot);
         let label = match on_air {
-            Some(ReplayChannel::A) => "Replay A ON AIR",
-            Some(ReplayChannel::B) => "Replay B ON AIR",
-            None if snapshot.replay.recording => "Replay BUF",
+            Some(ReplayChannel::A) => tr(Message::PanelReplayAOnAir),
+            Some(ReplayChannel::B) => tr(Message::PanelReplayBOnAir),
+            None if snapshot.replay.recording => tr(Message::PanelReplayBufferRunning),
             None => return,
         };
         if self.replay_button(ui, label, true)
@@ -149,9 +153,9 @@ impl StudioApp {
                 ui,
                 true,
                 if replay.recording {
-                    "Stop Buffer"
+                    tr(Message::PanelReplayStopBuffer)
                 } else {
-                    "Start Buffer"
+                    tr(Message::PanelReplayStartBuffer)
                 },
                 Cmd::SetReplayRecording {
                     active: !replay.recording,
@@ -160,7 +164,10 @@ impl StudioApp {
             let channel = replay.selected_channel;
             if input.is_none()
                 && ui
-                    .button(format!("Add {}", replay_title(channel)))
+                    .button(tr(match channel {
+                        ReplayChannel::A => Message::PanelReplayAddA,
+                        ReplayChannel::B => Message::PanelReplayAddB,
+                    }))
                     .clicked()
             {
                 self.add(
@@ -170,7 +177,10 @@ impl StudioApp {
                 );
             }
             let show_setup = self.replay.setup.is_some();
-            if ui.selectable_label(show_setup, "Setup").clicked() {
+            if ui
+                .selectable_label(show_setup, tr(Message::PanelSetup))
+                .clicked()
+            {
                 self.replay.setup = (!show_setup).then(|| replay.config.clone());
             }
         });
@@ -183,7 +193,8 @@ impl StudioApp {
                 .inner_margin(6.0)
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.colored_label(STATUS_WARN, error);
+                    ui.colored_label(STATUS_WARN, tr(Message::PanelReplayRuntimeError));
+                    ui.label(error);
                 });
         }
     }
@@ -207,45 +218,61 @@ impl StudioApp {
         if let Some(surface) = image {
             paint_aspect_fitted(ui, rect, surface);
         } else {
-            ui.painter().text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                if input.is_some() {
-                    "Waiting for replay video"
-                } else {
-                    "Add a Replay input to preview"
-                },
+            let message = if input.is_some() {
+                Message::PanelReplayWaitingForReplayVideo
+            } else {
+                Message::PanelReplayNoPreviewInput
+            };
+            let painter = ui.painter_at(rect);
+            let galley = painter.layout(
+                tr(message).to_owned(),
                 FontId::proportional(14.0),
                 TEXT_MUTED,
+                (rect.width() - 16.0).max(1.0),
             );
+            let text = Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
+            painter.galley(text.min, galley, TEXT_MUTED);
         }
         let mode = if channel.live_follow {
-            "LIVE"
+            tr(Message::Live)
         } else if channel.playing {
-            "PLAY"
+            tr(Message::PanelReplayPlaying)
         } else {
-            "PAUSE"
+            tr(Message::PanelReplayPaused)
         };
-        let mut anchor = rect.left_top() + vec2(8.0, 8.0);
-        if on_air {
-            anchor = hud_badge(ui, anchor, "ON AIR", TALLY_PROGRAM);
-        }
-        anchor = hud_badge(ui, anchor, mode, BG_PANEL);
-        anchor = hud_badge(
-            ui,
-            anchor,
-            &format!("CAM {}", channel.active_camera + 1),
-            BG_PANEL,
+        let camera = tr_format(
+            Message::PanelReplayHudCamera,
+            &[("number", &(channel.active_camera + 1).to_string())],
         );
-        anchor = hud_badge(ui, anchor, &format!("{:.2}x", channel.speed), BG_PANEL);
-        hud_badge(ui, anchor, &replay_timecode(channel.position_ms), BG_PANEL);
+        let speed = replay_speed_label(channel.speed);
+        let timecode = replay_timecode(channel.position_ms);
+        let badges = [
+            (tr(Message::Air), TALLY_PROGRAM),
+            (mode, BG_PANEL),
+            (camera.as_str(), BG_PANEL),
+            (speed.as_str(), BG_PANEL),
+            (timecode.as_str(), BG_PANEL),
+        ];
+        hud_badges(
+            ui,
+            rect.shrink(8.0),
+            if on_air { &badges[..] } else { &badges[1..] },
+        );
     }
 
     fn replay_angles(&mut self, ui: &mut Ui, replay: &ReplayState, channel: &ReplayChannelState) {
-        ui.horizontal(|ui| {
-            let width = ((ui.available_width() - 3.0 * ui.spacing().item_spacing.x) / 4.0).max(1.0);
+        ui.horizontal_wrapped(|ui| {
+            let columns = if ui.available_width() >= 440.0 {
+                4.0
+            } else {
+                2.0
+            };
+            let width = ((ui.available_width() - (columns - 1.0) * ui.spacing().item_spacing.x)
+                / columns)
+                .floor()
+                .max(1.0);
             for (camera, input) in (0_u8..).zip(replay.config.camera_inputs) {
-                let label = format!("Cam {}", camera + 1);
+                let label = camera_label(usize::from(camera) + 1);
                 let (rect, response) = ui.allocate_exact_size(
                     vec2(width, (width * 9.0 / 16.0).min(82.0)),
                     Sense::click(),
@@ -260,11 +287,11 @@ impl StudioApp {
                 {
                     paint_aspect_fitted(ui, rect, surface);
                 }
-                hud_badge(ui, rect.left_top() + vec2(4.0, 4.0), &label, BG_PANEL);
+                hud_badges(ui, rect.shrink(4.0), &[(label.as_str(), BG_PANEL)]);
                 let border = if active { BORDER_FOCUS } else { BORDER_SUBTLE };
                 ui.painter()
                     .rect_stroke(rect, 3.0, Stroke::new(2.0, border), StrokeKind::Inside);
-                if response.clicked() {
+                if response.on_hover_text(label).clicked() {
                     self.core(Cmd::ReplayChannelSelectCamera {
                         channel: channel.channel,
                         camera,
@@ -281,14 +308,43 @@ impl StudioApp {
     }
 }
 
-fn hud_badge(ui: &Ui, anchor: egui::Pos2, label: &str, fill: Color32) -> egui::Pos2 {
-    let painter = ui.painter();
-    let galley = painter.layout_no_wrap(label.to_owned(), FontId::monospace(11.0), TEXT_PRIMARY);
+fn hud_badges(ui: &Ui, rect: Rect, badges: &[(&str, Color32)]) {
+    let painter = ui.painter_at(rect);
+    let font = FontId::monospace(11.0);
     let padding = vec2(5.0, 3.0);
-    let background = Rect::from_min_size(anchor, galley.size() + 2.0 * padding);
-    painter.rect_filled(background, 3.0, fill);
-    painter.galley(anchor + padding, galley, TEXT_PRIMARY);
-    background.right_top() + vec2(4.0, 0.0)
+    let mut anchor = rect.min;
+    let mut row_height: f32 = 0.0;
+    for &(label, fill) in badges {
+        let galley = painter.layout(
+            label.to_owned(),
+            font.clone(),
+            TEXT_PRIMARY,
+            (rect.width() - 2.0 * padding.x).max(1.0),
+        );
+        let size = galley.size() + 2.0 * padding;
+        if anchor.x > rect.left() && anchor.x + size.x > rect.right() {
+            anchor = pos2(rect.left(), anchor.y + row_height + 4.0);
+            row_height = 0.0;
+        }
+        painter.rect_filled(Rect::from_min_size(anchor, size), 3.0, fill);
+        painter.galley(anchor + padding, galley, TEXT_PRIMARY);
+        anchor.x += size.x + 4.0;
+        row_height = row_height.max(size.y);
+    }
+}
+
+fn camera_label(number: usize) -> String {
+    tr_format(
+        Message::PanelReplayCameraNumber,
+        &[("number", &number.to_string())],
+    )
+}
+
+fn replay_speed_label(speed: f32) -> String {
+    tr_format(
+        Message::PanelReplaySpeedMultiplier,
+        &[("speed", &format!("{speed:.2}"))],
+    )
 }
 
 fn replay_timecode(ms: u64) -> String {
@@ -306,22 +362,57 @@ fn buffer_gauge(ui: &mut Ui, runtime: &ReplayRuntimeStatus, seconds: u32) {
     let used_mb = runtime.storage_used_bytes / (1024 * 1024);
     let limit_mb = runtime.storage_limit_bytes / (1024 * 1024);
     let storage = if limit_mb == 0 {
-        format!("{used_mb} MB")
+        tr_format(
+            Message::PanelReplayStorageUsed,
+            &[("used", &used_mb.to_string())],
+        )
     } else {
-        format!("{used_mb} / {limit_mb} MB")
+        tr_format(
+            Message::PanelReplayStorageLimited,
+            &[
+                ("used", &used_mb.to_string()),
+                ("limit", &limit_mb.to_string()),
+            ],
+        )
     };
     let dropped = runtime
         .dropped_frames
         .into_iter()
         .fold(0_u64, u64::saturating_add);
-    let label = format!("{}.{}s / {seconds}s", elapsed / 1_000, elapsed / 100 % 10);
+    let label = tr_format(
+        Message::PanelReplayBufferTime,
+        &[
+            (
+                "elapsed",
+                &format!("{}.{}", elapsed / 1_000, elapsed / 100 % 10),
+            ),
+            ("target", &seconds.to_string()),
+        ],
+    );
     ui.horizontal_wrapped(|ui| {
+        let label_width = ui
+            .painter()
+            .layout_no_wrap(
+                label.clone(),
+                egui::TextStyle::Body.resolve(ui.style()),
+                TEXT_PRIMARY,
+            )
+            .size()
+            .x;
+        let fits = label_width + 16.0 <= ui.available_width();
+        let width = (label_width + 16.0).max(160.0).min(ui.available_width());
         ui.add(
             egui::ProgressBar::new(timeline_fraction(elapsed, target))
-                .desired_width(160.0)
-                .text(label),
+                .desired_width(width)
+                .text(if fits { label.as_str() } else { "" }),
         );
-        ui.label(mono(format!("{storage} | {dropped} dropped")));
+        if !fits {
+            ui.label(label);
+        }
+        ui.label(mono(tr_format(
+            Message::PanelReplayBufferStorage,
+            &[("storage", &storage), ("dropped", &dropped.to_string())],
+        )));
     });
 }
 
@@ -330,7 +421,9 @@ fn scrub(ui: &mut Ui, replay: &ReplayState, channel: &ReplayChannelState) -> Opt
     let span = end.saturating_sub(start);
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click_and_drag());
-    let response = response.on_hover_text("Seek replay buffer");
+    let label = tr(Message::PanelReplaySeekBuffer);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, span != 0, label));
+    let response = response.on_hover_text(label);
     let painter = ui.painter();
     painter.rect_filled(rect, 3.0, BG_ELEVATED);
     if span == 0 {
@@ -379,23 +472,58 @@ fn timeline_fraction(offset: u64, span: u64) -> f32 {
 
 fn setup(ui: &mut Ui, snapshot: &StudioSnapshot, config: &mut ReplayConfig) -> (bool, bool) {
     ui.separator();
-    let mut browse = false;
-    ui.columns(2, |cols| {
-        let [capture, playback] = cols else {
-            unreachable!("two setup columns");
-        };
-        camera_setup(capture, snapshot, &mut config.camera_inputs);
-        browse = storage_setup(capture, config);
-        playback_setup(playback, config);
-    });
+    let capture = |ui: &mut Ui, config: &mut ReplayConfig| {
+        camera_setup(ui, snapshot, &mut config.camera_inputs);
+        storage_setup(ui, config)
+    };
+    let browse = if ui.available_width() >= 680.0 {
+        let mut browse = false;
+        ui.columns(2, |cols| {
+            let [capture_ui, playback_ui] = cols else {
+                unreachable!("two setup columns");
+            };
+            browse = capture(capture_ui, config);
+            playback_setup(playback_ui, config);
+        });
+        browse
+    } else {
+        let browse = capture(ui, config);
+        ui.separator();
+        playback_setup(ui, config);
+        browse
+    };
     let validation = config.validate();
     if let Err(error) = &validation {
-        ui.colored_label(STATUS_WARN, error.to_string());
+        ui.colored_label(STATUS_WARN, replay_validation(error))
+            .on_hover_text(error.to_string());
     }
     (
         browse,
-        ui.add_enabled(validation.is_ok(), egui::Button::new("Apply"))
+        ui.add_enabled(validation.is_ok(), egui::Button::new(tr(Message::Apply)))
             .clicked(),
+    )
+}
+
+fn replay_validation(error: &CoreError) -> String {
+    let CoreError::Validation(detail) = error else {
+        return tr(Message::PanelReplayInvalidConfig).to_owned();
+    };
+    let setting = match detail.as_str() {
+        "duplicate replay camera" => return tr(Message::PanelReplayDuplicateCamera).to_owned(),
+        "invalid replay buffer_seconds" => Message::PanelReplayBufferDuration,
+        "invalid replay max_memory_mb" => Message::PanelReplayRamLimit,
+        "invalid replay min_free_disk_mb" => Message::PanelReplayMinFreeDisk,
+        "invalid replay jpeg_quality" => Message::PanelReplayJpegQuality,
+        "invalid replay default_speed" => Message::PanelReplayDefaultSpeed,
+        "invalid replay default_clip_seconds" => Message::PanelReplayQuickClipSeconds,
+        "invalid replay transition_in_ms" => Message::PanelReplayTransitionIn,
+        "invalid replay transition_out_ms" => Message::PanelReplayTransitionOut,
+        "invalid replay playlist_crossfade_ms" => Message::PanelReplayPlaylistCrossfade,
+        _ => return tr(Message::PanelReplayInvalidConfig).to_owned(),
+    };
+    tr_format(
+        Message::PanelReplayInvalidSetting,
+        &[("setting", tr(setting))],
     )
 }
 
@@ -406,16 +534,16 @@ fn camera_setup(
 ) {
     for index in 0..cameras.len() {
         let mut selected = cameras[index];
-        egui::ComboBox::from_label(format!("Cam {}", index + 1))
-            .selected_text(input_name(snapshot, selected))
+        egui::ComboBox::new(("replay setup camera", index), camera_label(index + 1))
+            .selected_text(panel_input_name(snapshot, selected))
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut selected, None, "None");
+                ui.selectable_value(&mut selected, None, tr(Message::PanelNone));
                 for input in &snapshot.inputs {
                     let id = Some(input.id);
                     if input.kind() != InputKind::Replay
                         && (cameras[index] == id || !cameras.contains(&id))
                     {
-                        ui.selectable_value(&mut selected, id, input_name(snapshot, id));
+                        ui.selectable_value(&mut selected, id, panel_input_name(snapshot, id));
                     }
                 }
             });
@@ -426,94 +554,109 @@ fn camera_setup(
 fn storage_setup(ui: &mut Ui, config: &mut ReplayConfig) -> bool {
     picker(
         ui,
-        "Storage Mode",
+        Message::PanelReplayStorageMode,
         &mut config.storage_mode,
         &[
             (ReplayStorageMode::Ram, "RAM"),
-            (ReplayStorageMode::Disk, "Disk"),
+            (ReplayStorageMode::Disk, tr(Message::PanelReplayDisk)),
         ],
     );
-    text(ui, "Directory", &mut config.storage_directory);
-    let browse = ui.button("Browse").clicked();
+    panel_text(ui, Message::PanelDirectory, &mut config.storage_directory);
+    let browse = ui.button(tr(Message::PanelBrowse)).clicked();
     number(
         ui,
-        "Buffer Duration",
+        tr(Message::PanelReplayBufferDuration),
         &mut config.buffer_seconds,
         MIN_BUFFER_SECONDS..=MAX_BUFFER_SECONDS,
         " s",
     );
     number(
         ui,
-        "RAM Limit",
+        tr(Message::PanelReplayRamLimit),
         &mut config.max_memory_mb,
         64..=8_192,
         " MB",
     );
     number(
         ui,
-        "Min Free Disk",
+        tr(Message::PanelReplayMinFreeDisk),
         &mut config.min_free_disk_mb,
         256..=65_536,
         " MB",
     );
     picker(
         ui,
-        "Capture Profile",
+        Message::PanelReplayCaptureProfile,
         &mut config.capture_profile,
         &[
-            (ReplayCaptureProfile::Native, "Native"),
+            (ReplayCaptureProfile::Native, tr(Message::PanelReplayNative)),
             (ReplayCaptureProfile::P720, "720p"),
             (ReplayCaptureProfile::P540, "540p"),
         ],
     );
-    number(ui, "JPEG Quality", &mut config.jpeg_quality, 50..=95, "");
+    number(
+        ui,
+        tr(Message::PanelReplayJpegQuality),
+        &mut config.jpeg_quality,
+        50..=95,
+        "",
+    );
     browse
 }
 
 fn playback_setup(ui: &mut Ui, config: &mut ReplayConfig) {
     picker(
         ui,
-        "Slow-Mo Mode",
+        Message::PanelReplaySlowMotionMode,
         &mut config.slow_mo_mode,
         &[
-            (ReplaySlowMoMode::Blend, "Blend"),
-            (ReplaySlowMoMode::Nearest, "Nearest"),
+            (ReplaySlowMoMode::Blend, tr(Message::PanelReplayBlend)),
+            (ReplaySlowMoMode::Nearest, tr(Message::PanelReplayNearest)),
         ],
     );
     picker(
         ui,
-        "Audio Mode",
+        Message::PanelReplayAudioMode,
         &mut config.audio_mode,
         &[
-            (ReplayAudioMode::MuteInSlowMo, "Mute in Slow-Mo"),
-            (ReplayAudioMode::TimeScaled, "Time-Scaled"),
-            (ReplayAudioMode::Muted, "Muted"),
+            (
+                ReplayAudioMode::MuteInSlowMo,
+                tr(Message::PanelReplayMuteInSlowMotion),
+            ),
+            (
+                ReplayAudioMode::TimeScaled,
+                tr(Message::PanelReplayTimeScaled),
+            ),
+            (ReplayAudioMode::Muted, tr(Message::PanelReplayMuted)),
         ],
     );
     transition_setup(
         ui,
-        "Transition In",
+        Message::PanelReplayTransitionIn,
         &mut config.transition_in,
         &mut config.transition_in_ms,
     );
     transition_setup(
         ui,
-        "Transition Out",
+        Message::PanelReplayTransitionOut,
         &mut config.transition_out,
         &mut config.transition_out_ms,
     );
-    ui.checkbox(&mut config.auto_return_to_live, "Auto Return to Live");
-    ui.add(speed_slider(&mut config.default_speed).text("Default Speed"));
+    ui.checkbox(
+        &mut config.auto_return_to_live,
+        tr(Message::PanelReplayAutoReturnToLive),
+    );
+    ui.add(speed_slider(&mut config.default_speed).text(tr(Message::PanelReplayDefaultSpeed)));
     number(
         ui,
-        "Quick Clip Seconds",
+        tr(Message::PanelReplayQuickClipSeconds),
         &mut config.default_clip_seconds,
         2..=120,
         " s",
     );
     number(
         ui,
-        "Playlist Crossfade",
+        tr(Message::PanelReplayPlaylistCrossfade),
         &mut config.playlist_crossfade_ms,
         0..=2_000,
         " ms",
@@ -527,18 +670,18 @@ fn number<T: egui::emath::Numeric>(
     range: std::ops::RangeInclusive<T>,
     suffix: &str,
 ) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(label);
         ui.add(egui::DragValue::new(value).range(range).suffix(suffix));
     });
 }
 
-fn picker<T: Copy + PartialEq>(ui: &mut Ui, label: &str, value: &mut T, choices: &[(T, &str)]) {
+fn picker<T: Copy + PartialEq>(ui: &mut Ui, label: Message, value: &mut T, choices: &[(T, &str)]) {
     let selected = choices
         .iter()
         .find(|(option, _)| option == value)
         .map_or("", |(_, name)| *name);
-    egui::ComboBox::from_label(label)
+    egui::ComboBox::new(label, tr(label))
         .selected_text(selected)
         .show_ui(ui, |ui| {
             for &(option, name) in choices {
@@ -547,7 +690,7 @@ fn picker<T: Copy + PartialEq>(ui: &mut Ui, label: &str, value: &mut T, choices:
         });
 }
 
-fn transition_setup(ui: &mut Ui, label: &str, kind: &mut TransitionKind, duration: &mut u32) {
+fn transition_setup(ui: &mut Ui, label: Message, kind: &mut TransitionKind, duration: &mut u32) {
     use TransitionKind as T;
 
     const PRIMARY: [T; 8] = [
@@ -561,7 +704,7 @@ fn transition_setup(ui: &mut Ui, label: &str, kind: &mut TransitionKind, duratio
         T::Stinger4,
     ];
     ui.push_id(label, |ui| {
-        egui::ComboBox::from_label(label)
+        egui::ComboBox::new(label, tr(label))
             .selected_text(transition_label(*kind))
             .height(400.0)
             .show_ui(ui, |ui| {
@@ -574,33 +717,33 @@ fn transition_setup(ui: &mut Ui, label: &str, kind: &mut TransitionKind, duratio
                 }
             });
         ui.add_enabled_ui(*kind != TransitionKind::Cut, |ui| {
-            number(ui, "Duration", duration, 0..=10_000, " ms");
+            number(ui, tr(Message::PanelDuration), duration, 0..=10_000, " ms");
         });
     });
 }
 
-const fn transition_label(kind: TransitionKind) -> &'static str {
+fn transition_label(kind: TransitionKind) -> &'static str {
     use TransitionKind as T;
     match kind {
-        T::Cut => "Cut",
-        T::Fade => "Fade",
-        T::Zoom => "Zoom",
-        T::Wipe => "Wipe",
-        T::Slide => "Slide",
-        T::Fly => "Fly",
-        T::CrossZoom => "Cross Zoom",
-        T::FlyRotate => "Fly Rotate",
-        T::Cube => "Cube",
-        T::CubeZoom => "Cube Zoom",
-        T::VerticalWipe => "Vertical Wipe",
-        T::VerticalSlide => "Vertical Slide",
-        T::Merge => "Merge",
-        T::WipeReverse => "Wipe Reverse",
-        T::SlideReverse => "Slide Reverse",
-        T::Stinger1 => "Stinger 1",
-        T::Stinger2 => "Stinger 2",
-        T::Stinger3 => "Stinger 3",
-        T::Stinger4 => "Stinger 4",
+        T::Cut => tr(Message::PanelReplayCut),
+        T::Fade => tr(Message::EffectFade),
+        T::Zoom => tr(Message::EffectZoom),
+        T::Wipe => tr(Message::EffectWipe),
+        T::Slide => tr(Message::EffectSlide),
+        T::Fly => tr(Message::EffectFly),
+        T::CrossZoom => tr(Message::EffectCrossZoom),
+        T::FlyRotate => tr(Message::EffectFlyRotate),
+        T::Cube => tr(Message::EffectCube),
+        T::CubeZoom => tr(Message::EffectCubeZoom),
+        T::VerticalWipe => tr(Message::EffectVerticalWipe),
+        T::VerticalSlide => tr(Message::EffectVerticalSlide),
+        T::Merge => tr(Message::EffectMerge),
+        T::WipeReverse => tr(Message::PanelReplayWipeReverse),
+        T::SlideReverse => tr(Message::PanelReplaySlideReverse),
+        T::Stinger1 => tr(Message::PanelReplayStinger1),
+        T::Stinger2 => tr(Message::PanelReplayStinger2),
+        T::Stinger3 => tr(Message::PanelReplayStinger3),
+        T::Stinger4 => tr(Message::PanelReplayStinger4),
     }
 }
 
@@ -622,30 +765,42 @@ impl StudioApp {
         self.replay_marks(ui, replay, state);
         let channel = state.channel;
         ui.horizontal_wrapped(|ui| {
+            let step_back = tr_format(Message::PanelReplayStepFrames, &[("frames", "-1")]);
+            let step_forward = tr_format(Message::PanelReplayStepFrames, &[("frames", "+1")]);
             for (label, command) in [
                 (
-                    "-1f",
+                    step_back.as_str(),
                     Cmd::ReplayChannelStepFrames {
                         channel,
                         delta_frames: -1,
                     },
                 ),
                 (
-                    if state.playing { "Pause" } else { "Play" },
+                    if state.playing {
+                        tr(Message::PanelPause)
+                    } else {
+                        tr(Message::ReplayPlay)
+                    },
                     Cmd::ReplayChannelTogglePlayPause { channel },
                 ),
                 (
-                    "+1f",
+                    step_forward.as_str(),
                     Cmd::ReplayChannelStepFrames {
                         channel,
                         delta_frames: 1,
                     },
                 ),
-                ("Live", Cmd::ReplayChannelGoLive { channel }),
+                (
+                    tr(Message::ReplayLive),
+                    Cmd::ReplayChannelGoLive { channel },
+                ),
             ] {
                 self.replay_command(ui, true, label, command);
             }
-            if ui.selectable_label(state.looping, "Loop").clicked() {
+            if ui
+                .selectable_label(state.looping, tr(Message::PanelLoop))
+                .clicked()
+            {
                 self.core(Cmd::ReplayChannelSetLoop {
                     channel,
                     enabled: !state.looping,
@@ -654,13 +809,13 @@ impl StudioApp {
             self.replay_command(
                 ui,
                 has_input,
-                "Replay -> AIR",
+                tr(Message::PanelReplayToAir),
                 Cmd::ReplayTransitionToAir { channel },
             );
             self.replay_command(
                 ui,
                 has_input,
-                "Return Live",
+                tr(Message::ReturnLive),
                 Cmd::ReplayReturnToLive { channel },
             );
         });
@@ -668,13 +823,13 @@ impl StudioApp {
             let mut speed = state.speed;
             for preset in SPEEDS {
                 if ui
-                    .selectable_label((speed - preset).abs() < 0.001, format!("{preset:.2}x"))
+                    .selectable_label((speed - preset).abs() < 0.001, replay_speed_label(preset))
                     .clicked()
                 {
                     speed = preset;
                 }
             }
-            ui.add(speed_slider(&mut speed).text("Speed"));
+            ui.add(speed_slider(&mut speed).text(tr(Message::ReplaySpeeds)));
             if (speed - state.speed).abs() >= 0.001 {
                 self.core(Cmd::ReplayChannelSetSpeed { channel, speed });
             }
@@ -698,7 +853,7 @@ impl StudioApp {
             self.replay_command(
                 ui,
                 ready && in_buffer,
-                "Mark In",
+                tr(Message::MarkIn),
                 Cmd::ReplayMarkIn { at_ms },
             );
             self.replay_command(
@@ -707,7 +862,7 @@ impl StudioApp {
                     && replay.pending_mark_in_ms.is_some_and(|mark| {
                         mark >= replay.runtime.rolling_window_start_ms() && mark < position
                     }),
-                "Mark Out",
+                tr(Message::MarkOut),
                 Cmd::ReplayMarkOut {
                     at_ms,
                     name: None,
@@ -719,14 +874,18 @@ impl StudioApp {
             self.replay_command(
                 ui,
                 replay.pending_mark_in_ms.is_some(),
-                "Cancel",
+                tr(Message::Cancel),
                 Cmd::ReplayMarkCancel,
             );
-            for (seconds, label) in [(5, "-5s"), (10, "-10s"), (20, "-20s")] {
+            for seconds in [5, 10, 20] {
+                let label = tr_format(
+                    Message::PanelReplaySeconds,
+                    &[("seconds", &format!("-{seconds}"))],
+                );
                 self.replay_command(
                     ui,
                     ready,
-                    label,
+                    &label,
                     Cmd::ReplayMarkLastSeconds {
                         seconds,
                         name: None,
@@ -749,7 +908,16 @@ impl StudioApp {
         ui.horizontal_wrapped(|ui| {
             for (index, count) in (0_u8..).zip(counts) {
                 if ui
-                    .selectable_label(bank == index, format!("B{} ({count})", index + 1))
+                    .selectable_label(
+                        bank == index,
+                        tr_format(
+                            Message::PanelReplayBankCount,
+                            &[
+                                ("number", &(index + 1).to_string()),
+                                ("count", &count.to_string()),
+                            ],
+                        ),
+                    )
                     .clicked()
                     && index != bank
                 {
@@ -762,20 +930,25 @@ impl StudioApp {
             self.replay_command(
                 ui,
                 has_input && nonempty,
-                "Play Bank -> AIR",
+                tr(Message::PanelReplayPlayBankToAir),
                 Cmd::ReplayPlayBank {
                     channel,
                     bank,
                     to_air: true,
                 },
             );
-            self.replay_command(ui, nonempty, "Clear Bank", Cmd::ClearReplayBank { bank });
+            self.replay_command(
+                ui,
+                nonempty,
+                tr(Message::PanelReplayClearBank),
+                Cmd::ClearReplayBank { bank },
+            );
             if replay.runtime.export_in_progress {
-                ui.label("Exporting...");
+                ui.label(tr(Message::PanelReplayExporting));
             }
         });
         if counts[usize::from(bank)] == 0 {
-            ui.weak("No events in this bank");
+            ui.weak(tr(Message::NoReplayEvents));
         }
         self.replay.names.retain(|id, _| {
             replay
@@ -802,11 +975,14 @@ impl StudioApp {
         ui.horizontal_wrapped(|ui| {
             let name = self.replay_event_name(ui, event);
             ui.label(mono(replay_timecode(event.mark_out_ms - event.mark_in_ms)));
-            ui.label(mono(format!("C{}", event.default_camera + 1)));
+            ui.label(mono(tr_format(
+                Message::PanelReplayEventCamera,
+                &[("number", &(event.default_camera + 1).to_string())],
+            )));
             let mut speed = event.speed;
             let speed = ui.add(speed_slider(&mut speed)).changed().then_some(speed);
             let favorite = ui
-                .selectable_label(event.favorite, "Favorite")
+                .selectable_label(event.favorite, tr(Message::PanelReplayFavorite))
                 .clicked()
                 .then_some(!event.favorite);
             if name.is_some() || speed.is_some() || favorite.is_some() {
@@ -825,7 +1001,7 @@ impl StudioApp {
         ui.horizontal_wrapped(|ui| {
             let in_ms = trim(
                 ui,
-                "In",
+                tr(Message::PanelReplayTrimIn),
                 event.mark_in_ms,
                 event
                     .mark_in_ms
@@ -834,7 +1010,7 @@ impl StudioApp {
             );
             let out_ms = trim(
                 ui,
-                "Out",
+                tr(Message::PanelReplayTrimOut),
                 event.mark_out_ms,
                 event.mark_in_ms + 1
                     ..=if event.mark_out_ms < replay.runtime.rolling_window_start_ms() {
@@ -855,7 +1031,10 @@ impl StudioApp {
                     favorite: None,
                 });
             }
-            for (label, to_air) in [("Play", false), ("AIR", true)] {
+            for (label, to_air) in [
+                (tr(Message::ReplayPlay), false),
+                (tr(Message::ReplayAir), true),
+            ] {
                 self.replay_command(
                     ui,
                     !to_air || has_input,
@@ -872,7 +1051,7 @@ impl StudioApp {
             if ui
                 .add_enabled(
                     !replay.runtime.export_in_progress,
-                    egui::Button::new("Export"),
+                    egui::Button::new(tr(Message::PanelReplayExport)),
                 )
                 .clicked()
             {
@@ -882,7 +1061,12 @@ impl StudioApp {
                     speed: event.speed,
                 });
             }
-            self.replay_command(ui, true, "Delete", Cmd::RemoveReplayEvent { id });
+            self.replay_command(
+                ui,
+                true,
+                tr(Message::PanelDelete),
+                Cmd::RemoveReplayEvent { id },
+            );
         });
     }
 
@@ -894,8 +1078,9 @@ impl StudioApp {
             .unwrap_or_else(|| event.name.clone());
         let response = ui.add(
             egui::TextEdit::singleline(&mut name)
+                .id_salt("replay event name")
                 .desired_width(130.0)
-                .hint_text("Event name"),
+                .hint_text(tr(Message::PanelReplayEventName)),
         );
         if response.has_focus() {
             self.replay.names.insert(event.id, name);
@@ -914,15 +1099,21 @@ fn trim(
     value: u64,
     bounds: std::ops::RangeInclusive<u64>,
 ) -> Option<u64> {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(label);
         let mut changed = None;
-        for (delta, title) in [(-500, "-0.5s"), (500, "+0.5s")] {
+        for (delta, seconds) in [(-500, "-0.5"), (500, "+0.5")] {
             let next = value
                 .checked_add_signed(delta)
                 .filter(|next| bounds.contains(next));
             if ui
-                .add_enabled(next.is_some(), egui::Button::new(title))
+                .add_enabled(
+                    next.is_some(),
+                    egui::Button::new(tr_format(
+                        Message::PanelReplaySeconds,
+                        &[("seconds", seconds)],
+                    )),
+                )
                 .clicked()
             {
                 changed = next;

@@ -4,15 +4,17 @@ use std::{collections::BTreeMap, path::Path};
 use egui::{Align2, Color32, FontId, Rect, Sense, Slider, Stroke, TextEdit, Ui, vec2};
 use openmix_compositor::SurfaceTarget;
 use openmix_core::{
-    CoreCommand, DataBindingTargetKind as Target, DataFieldBinding, DataSourceId, InputId,
-    InputRecord, InputSourceConfig, StudioSnapshot, TitleAnimationKind as Animation, TitleConfig,
-    TitleEasing, TitlePlaybackPhase as Phase,
+    CoreCommand, CoreError, DataBindingTargetKind as Target, DataFieldBinding, DataSourceId,
+    InputId, InputRecord, InputSourceConfig, StudioSnapshot, TitleAnimationKind as Animation,
+    TitleConfig, TitleEasing, TitlePlaybackPhase as Phase,
 };
+use openmix_i18n::Message;
 use openmix_video::{TitleTemplateSchema, inspect_title_template};
 
 use super::add::rgba_editor;
 use crate::{
     ActiveModal, FileDialogKind, StudioApp,
+    i18n::{format as tr_format, tr},
     palette::{BG_ELEVATED, BORDER_FOCUS, STATUS_WARN, mono},
 };
 
@@ -45,22 +47,28 @@ impl Template {
 
 pub(super) fn template_name(path: &str) -> &'static str {
     match path {
-        "builtin://lower-third-clean" => "Lower Third Clean",
-        "builtin://lower-third-accent" => "Lower Third Accent",
-        "builtin://scoreboard" => "Scoreboard",
-        "builtin://breaking-ticker" => "Breaking Ticker",
-        "builtin://corner-bug" => "Corner Bug",
-        "builtin://full-slate" => "Full Slate",
-        _ => "Custom SVG",
+        "builtin://lower-third-clean" => tr(Message::PanelTitleLowerThirdClean),
+        "builtin://lower-third-accent" => tr(Message::PanelTitleLowerThirdAccent),
+        "builtin://scoreboard" => tr(Message::PanelTitleScoreboard),
+        "builtin://breaking-ticker" => tr(Message::PanelTitleBreakingTicker),
+        "builtin://corner-bug" => tr(Message::PanelTitleCornerBug),
+        "builtin://full-slate" => tr(Message::PanelTitleFullSlate),
+        _ => tr(Message::PanelTitleCustomSvg),
     }
 }
 
-fn picker<T: Copy + PartialEq>(ui: &mut Ui, label: &str, value: &mut T, options: &[(T, &str)]) {
+fn picker<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    id: impl std::hash::Hash,
+    label: &str,
+    value: &mut T,
+    options: &[(T, &str)],
+) {
     let selected = options
         .iter()
         .find(|(v, _)| v == value)
         .map_or("", |(_, s)| *s);
-    egui::ComboBox::from_label(label)
+    egui::ComboBox::new(id, label)
         .selected_text(selected)
         .show_ui(ui, |ui| {
             for &(option, name) in options {
@@ -72,18 +80,19 @@ fn picker<T: Copy + PartialEq>(ui: &mut Ui, label: &str, value: &mut T, options:
 pub(super) fn animation_picker(ui: &mut Ui, label: &str, value: &mut Animation) {
     picker(
         ui,
+        "title animation",
         label,
         value,
         &[
-            (Animation::None, "None"),
-            (Animation::Fade, "Fade"),
-            (Animation::SlideLeft, "Slide Left"),
-            (Animation::SlideRight, "Slide Right"),
-            (Animation::SlideUp, "Slide Up"),
-            (Animation::SlideDown, "Slide Down"),
-            (Animation::ScalePop, "Scale Pop"),
-            (Animation::WipeLeft, "Wipe Left"),
-            (Animation::WipeRight, "Wipe Right"),
+            (Animation::None, tr(Message::PanelNone)),
+            (Animation::Fade, tr(Message::EffectFade)),
+            (Animation::SlideLeft, tr(Message::PanelTitleSlideLeft)),
+            (Animation::SlideRight, tr(Message::PanelTitleSlideRight)),
+            (Animation::SlideUp, tr(Message::PanelTitleSlideUp)),
+            (Animation::SlideDown, tr(Message::PanelTitleSlideDown)),
+            (Animation::ScalePop, tr(Message::PanelTitleScalePop)),
+            (Animation::WipeLeft, tr(Message::PanelTitleWipeLeft)),
+            (Animation::WipeRight, tr(Message::PanelTitleWipeRight)),
         ],
     );
 }
@@ -153,12 +162,15 @@ impl StudioApp {
             ui.horizontal_wrapped(|ui| {
                 ui.heading(format!("#{} {}", input.slot.get(), input.title));
                 ui.weak(template_name(template_path));
-                if ui.button("Manage Data Sources...").clicked() {
+                if ui
+                    .button(tr(Message::PanelTitleManageDataSources))
+                    .clicked()
+                {
                     self.state.open_modal = Some(ActiveModal::DataSources);
                 }
             });
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut draft.safe_margins, "Safe Margins");
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut draft.safe_margins, tr(Message::PanelTitleSafeMargins));
                 ui.add(egui::Label::new(mono(template_path).small()).truncate())
                     .on_hover_text(template_path);
             });
@@ -168,16 +180,29 @@ impl StudioApp {
             ui.vertical_centered(|ui| {
                 let (rect, _) =
                     ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::hover());
-                self.paint_surface(ui, rect, SurfaceTarget::Input(id), "No preview");
+                self.paint_surface(
+                    ui,
+                    rect,
+                    SurfaceTarget::Input(id),
+                    tr(Message::PanelTitleNoPreview),
+                );
                 if draft.safe_margins {
                     safe_margins(ui, rect);
                 }
             });
             self.title_transport(ui, input);
             ui.separator();
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut draft.motion, false, "Fields & Data");
-                ui.selectable_value(&mut draft.motion, true, "Typography & Motion");
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(
+                    &mut draft.motion,
+                    false,
+                    tr(Message::PanelTitleFieldsAndData),
+                );
+                ui.selectable_value(
+                    &mut draft.motion,
+                    true,
+                    tr(Message::PanelTitleTypographyAndMotion),
+                );
             });
             ui.separator();
             // Keep preview and transport in view while scrolling long schemas.
@@ -200,32 +225,44 @@ impl StudioApp {
         let paused = config.animation.render_paused;
         ui.horizontal_wrapped(|ui| {
             for (label, phase) in [
-                ("Play Intro", Phase::Intro),
-                ("Play Outro", Phase::Outro),
-                ("Hold", Phase::Hold),
-                ("Hide", Phase::Hidden),
+                (tr(Message::PanelTitlePlayIntro), Phase::Intro),
+                (tr(Message::PanelTitlePlayOutro), Phase::Outro),
+                (tr(Message::PanelTitleHold), Phase::Hold),
+                (tr(Message::PanelTitleHide), Phase::Hidden),
             ] {
                 if ui.button(label).clicked() {
                     self.core(CoreCommand::TriggerTitleAnimation { id, phase });
                 }
             }
-            if ui.button(if paused { "Resume" } else { "Pause" }).clicked() {
+            if ui
+                .button(if paused {
+                    tr(Message::PanelTitleResume)
+                } else {
+                    tr(Message::PanelPause)
+                })
+                .clicked()
+            {
                 self.core(CoreCommand::SetTitleRenderPaused {
                     id,
                     paused: !paused,
                 });
             }
             let status = if paused {
-                "PAUSED".into()
+                Message::PanelTitlePaused
             } else {
-                format!("{:?}", config.desired_phase).to_ascii_uppercase()
+                match config.desired_phase {
+                    Phase::Hidden => Message::PanelTitlePhaseHidden,
+                    Phase::Intro => Message::PanelTitlePhaseIntro,
+                    Phase::Hold => Message::PanelTitlePhaseHold,
+                    Phase::Outro => Message::PanelTitlePhaseOutro,
+                }
             };
             egui::Frame::new()
                 .fill(BG_ELEVATED)
                 .corner_radius(9)
                 .inner_margin(4)
                 .show(ui, |ui| {
-                    ui.label(mono(status).small().color(if paused {
+                    ui.label(mono(tr(status)).small().color(if paused {
                         STATUS_WARN
                     } else {
                         BORDER_FOCUS
@@ -238,8 +275,12 @@ impl StudioApp {
 fn safe_margins(ui: &Ui, rect: Rect) {
     let painter = ui.painter_at(rect);
     for (scale, color, label) in [
-        (0.90, STATUS_WARN, "90% Action"),
-        (0.80, Color32::from_rgb(54, 211, 235), "80% Title"),
+        (0.90, STATUS_WARN, tr(Message::PanelTitleActionSafe)),
+        (
+            0.80,
+            Color32::from_rgb(54, 211, 235),
+            tr(Message::PanelTitleTitleSafe),
+        ),
     ] {
         let r = Rect::from_center_size(rect.center(), rect.size() * scale);
         painter.add(egui::Shape::dashed_line(
@@ -255,7 +296,12 @@ fn safe_margins(ui: &Ui, rect: Rect) {
             4.0,
         ));
         let pos = r.center_top() + vec2(0.0, 2.0);
-        let galley = painter.layout_no_wrap(label.to_owned(), FontId::proportional(9.0), color);
+        let galley = painter.layout(
+            label.to_owned(),
+            FontId::proportional(9.0),
+            color,
+            (r.width() - 6.0).max(1.0),
+        );
         let text_rect = Align2::CENTER_TOP.anchor_size(pos, galley.size());
         let pill = text_rect.expand2(vec2(3.0, 1.0));
         painter.rect_filled(pill, pill.height() / 2.0, Color32::from_black_alpha(200));
@@ -284,7 +330,10 @@ impl TitleDraft {
         snapshot: &StudioSnapshot,
     ) {
         if let Some(error) = &self.template.error {
-            ui.colored_label(STATUS_WARN, error);
+            ui.colored_label(
+                STATUS_WARN,
+                tr_format(Message::PanelTitleTemplateLoadFailed, &[("details", error)]),
+            );
         }
         let schema = &self.template.schema;
         let live = &input.dynamic_fields;
@@ -363,14 +412,17 @@ impl TitleDraft {
                             });
                         }
                         if image
-                            && ui.button("Browse").clicked()
+                            && ui.button(tr(Message::PanelBrowse)).clicked()
                             && let Some(request) =
                                 app.start_dialog(FileDialogKind::SelectTitleImage)
                         {
                             self.image_request = Some((request, name.clone()));
                         }
                     }
-                    if ui.checkbox(&mut visible, "Visible").changed() {
+                    if ui
+                        .checkbox(&mut visible, tr(Message::PanelVisible))
+                        .changed()
+                    {
                         app.core(CoreCommand::SetInputFieldVisibility {
                             id,
                             field_name: name.clone(),
@@ -412,9 +464,9 @@ impl FieldDraft {
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("binding")
                 .width(115.0)
-                .selected_text(selected.map_or("Unbound", |s| s.name.as_str()))
+                .selected_text(selected.map_or(tr(Message::PanelTitleUnbound), |s| s.name.as_str()))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.source, None, "Unbound");
+                    ui.selectable_value(&mut self.source, None, tr(Message::PanelTitleUnbound));
                     for s in sources {
                         ui.selectable_value(&mut self.source, Some(s.id), &s.name);
                     }
@@ -422,23 +474,29 @@ impl FieldDraft {
             if let Some(source_id) = self.source {
                 ui.add(
                     TextEdit::singleline(&mut self.selector)
+                        .id_salt("selector")
                         .hint_text("home.score")
                         .desired_width(118.0),
                 )
-                .on_hover_text("JSON selector or CSV column");
+                .on_hover_text(tr(Message::PanelTitleSelectorHint));
                 ui.add(
                     TextEdit::singleline(&mut self.format)
+                        .id_salt("format")
                         .hint_text("{value}")
                         .desired_width(92.0),
                 )
-                .on_hover_text("Optional format");
+                .on_hover_text(tr(Message::PanelTitleOptionalFormat));
                 ui.add(
                     TextEdit::singleline(&mut self.fallback)
-                        .hint_text("Fallback")
+                        .id_salt("fallback")
+                        .hint_text(tr(Message::PanelTitleFallback))
                         .desired_width(80.0),
                 );
                 if ui
-                    .add_enabled(!self.selector.trim().is_empty(), egui::Button::new("Bind"))
+                    .add_enabled(
+                        !self.selector.trim().is_empty(),
+                        egui::Button::new(tr(Message::PanelTitleBind)),
+                    )
                     .clicked()
                 {
                     app.core(CoreCommand::UpsertDataBinding {
@@ -454,7 +512,7 @@ impl FieldDraft {
                     });
                 }
             }
-            if bound.is_some() && ui.button("Unbind").clicked() {
+            if bound.is_some() && ui.button(tr(Message::PanelTitleUnbind)).clicked() {
                 app.core(CoreCommand::RemoveDataBinding {
                     input_id,
                     field_name: name.into(),
@@ -466,9 +524,9 @@ impl FieldDraft {
             // The engine has already resolved selectors, fallback, and formatting.
             ui.add(
                 egui::Label::new(
-                    mono(format!(
-                        "Live   {}",
-                        current.chars().take(256).collect::<String>()
+                    mono(tr_format(
+                        Message::PanelTitleLiveValue,
+                        &[("value", &current.chars().take(256).collect::<String>())],
                     ))
                     .small()
                     .background_color(BG_ELEVATED),
@@ -485,9 +543,9 @@ impl TitleDraft {
         let style = &mut self.config.typography;
         let font_id = ui.scope_id().with("font");
         ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_label("Font family")
+            egui::ComboBox::new("font family", tr(Message::PanelTitleFontFamily))
                 .selected_text(if style.font_family.is_empty() {
-                    "Default"
+                    tr(Message::PanelTitleDefault)
                 } else {
                     &style.font_family
                 })
@@ -504,34 +562,38 @@ impl TitleDraft {
                         ui.selectable_value(
                             &mut style.font_family,
                             font.to_owned(),
-                            if font.is_empty() { "Default" } else { font },
+                            if font.is_empty() {
+                                tr(Message::PanelTitleDefault)
+                            } else {
+                                font
+                            },
                         );
                     }
                 });
             ui.add(
                 TextEdit::singleline(&mut style.font_family)
                     .id(font_id)
-                    .hint_text("Custom font")
+                    .hint_text(tr(Message::PanelTitleCustomFont))
                     .desired_width(165.0),
             );
-            if ui.button("Reset Layout").clicked() {
+            if ui.button(tr(Message::PanelTitleResetLayout)).clicked() {
                 *style = openmix_core::TitleTypographyConfig::default();
             }
         });
         ui.add(
             Slider::new(&mut style.font_scale, 0.5..=2.0)
                 .fixed_decimals(2)
-                .text("Font Scale"),
+                .text(tr(Message::PanelTitleFontScale)),
         );
         ui.add(
             Slider::new(&mut style.offset_x, -0.5..=0.5)
                 .fixed_decimals(2)
-                .text("Offset X"),
+                .text(tr(Message::PanelTitleOffsetX)),
         );
         ui.add(
             Slider::new(&mut style.offset_y, -0.5..=0.5)
                 .fixed_decimals(2)
-                .text("Offset Y"),
+                .text(tr(Message::PanelTitleOffsetY)),
         );
     }
 
@@ -552,24 +614,41 @@ impl TitleDraft {
         ui.separator();
         let motion = &mut self.config.animation;
         ui.horizontal_wrapped(|ui| {
-            animation_picker(ui, "Intro Animation", &mut motion.intro_kind);
-            animation_picker(ui, "Outro Animation", &mut motion.outro_kind);
+            animation_picker(
+                ui,
+                tr(Message::PanelTitleIntroAnimation),
+                &mut motion.intro_kind,
+            );
+            ui.push_id("outro", |ui| {
+                animation_picker(
+                    ui,
+                    tr(Message::PanelTitleOutroAnimation),
+                    &mut motion.outro_kind,
+                );
+            });
         });
         picker(
             ui,
-            "Easing",
+            "title easing",
+            tr(Message::PanelTitleEasing),
             &mut motion.easing,
             &[
-                (TitleEasing::Linear, "Linear"),
-                (TitleEasing::EaseOutCubic, "Ease Out Cubic"),
-                (TitleEasing::EaseInOutCubic, "Ease In Out Cubic"),
-                (TitleEasing::BackOut, "Back Out"),
+                (TitleEasing::Linear, tr(Message::PanelTitleLinear)),
+                (
+                    TitleEasing::EaseOutCubic,
+                    tr(Message::PanelTitleEaseOutCubic),
+                ),
+                (
+                    TitleEasing::EaseInOutCubic,
+                    tr(Message::PanelTitleEaseInOutCubic),
+                ),
+                (TitleEasing::BackOut, tr(Message::PanelTitleBackOut)),
             ],
         );
         // Retain valid longer durations loaded from presets until the slider is edited.
         for (label, ms) in [
-            ("Intro Duration (ms)", &mut motion.intro_ms),
-            ("Outro Duration (ms)", &mut motion.outro_ms),
+            (tr(Message::PanelTitleIntroDuration), &mut motion.intro_ms),
+            (tr(Message::PanelTitleOutroDuration), &mut motion.outro_ms),
         ] {
             ui.add(
                 Slider::new(ms, 0..=2000)
@@ -577,15 +656,19 @@ impl TitleDraft {
                     .text(label),
             );
         }
-        ui.checkbox(&mut motion.auto_animate_on_air, "Auto-animate on air");
+        ui.checkbox(
+            &mut motion.auto_animate_on_air,
+            tr(Message::PanelTitleAnimateOnAir),
+        );
         if self.template.schema.has_ticker {
             ui.add(
                 Slider::new(&mut motion.ticker_speed_px_per_sec, 0.0..=600.0)
-                    .text("Ticker Speed (px/s)"),
+                    .text(tr(Message::PanelTitleTickerSpeed)),
             );
         }
         if let Err(error) = self.config.validate() {
-            ui.colored_label(STATUS_WARN, error.to_string());
+            ui.colored_label(STATUS_WARN, title_validation(&error))
+                .on_hover_text(error.to_string());
         } else if before != self.config {
             app.core(CoreCommand::SetTitleConfig {
                 id: self.id,
@@ -593,4 +676,25 @@ impl TitleDraft {
             });
         }
     }
+}
+
+fn title_validation(error: &CoreError) -> String {
+    let field = match error {
+        CoreError::InvalidParameter { field, .. } | CoreError::NonFiniteFloat { field } => *field,
+        _ => return tr(Message::PanelTitleInvalidConfig).to_owned(),
+    };
+    let setting = match field {
+        "font_family" => return tr(Message::PanelTitleInvalidFontFamily).to_owned(),
+        "intro_ms" => Message::PanelTitleIntroDuration,
+        "outro_ms" => Message::PanelTitleOutroDuration,
+        "ticker_speed_px_per_sec" => Message::PanelTitleTickerSpeed,
+        "font_scale" => Message::PanelTitleFontScale,
+        "offset_x" => Message::PanelTitleOffsetX,
+        "offset_y" => Message::PanelTitleOffsetY,
+        _ => return tr(Message::PanelTitleInvalidConfig).to_owned(),
+    };
+    tr_format(
+        Message::PanelTitleInvalidSetting,
+        &[("setting", tr(setting))],
+    )
 }

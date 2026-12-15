@@ -1,10 +1,11 @@
 use egui::Ui;
 use openmix_core::{MixId, StudioSnapshot};
+use openmix_i18n::Message;
 
-use super::{input_choice, input_name, text};
+use super::settings::{panel_choice, panel_input_choice, panel_input_name, panel_text};
 use crate::app::StudioApp;
 use crate::backend::{ActivatorEvent, RuleTrigger, ShortcutEdit, ShortcutRule, UiKeyEvent};
-use crate::deck::choose;
+use crate::i18n::{format as tr_format, tr};
 use crate::palette::STATUS_WARN;
 
 #[derive(Debug, Default)]
@@ -25,8 +26,11 @@ impl ShortcutDraft {
 impl StudioApp {
     pub(super) fn shortcut_settings(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot) {
         let rules = self.backend.shortcut_rules();
-        ui.horizontal(|ui| {
-            for (view, label) in [(false, "Shortcuts"), (true, "Triggers / Activators")] {
+        ui.horizontal_wrapped(|ui| {
+            for (view, label) in [
+                (false, tr(Message::PanelShortcutsTab)),
+                (true, tr(Message::PanelShortcutsActivators)),
+            ] {
                 if ui
                     .selectable_value(&mut self.shortcuts.activators, view, label)
                     .changed()
@@ -66,63 +70,82 @@ impl StudioApp {
     }
 
     fn shortcut_table(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, rules: &[ShortcutRule]) {
-        text(ui, "Filter", &mut self.shortcuts.query);
+        panel_text(ui, Message::PanelShortcutsFilter, &mut self.shortcuts.query);
         let query = self.shortcuts.query.trim().to_lowercase();
         let activators = self.shortcuts.activators;
-        egui::Grid::new("shortcut table")
-            .striped(true)
+        egui::ScrollArea::horizontal()
+            .id_salt("shortcut table scroll")
             .show(ui, |ui| {
-                for heading in ["Trigger", "Function", "Input", "Value", "Time", "Mix", ""] {
-                    ui.strong(heading);
-                }
-                ui.end_row();
-                for rule in rules {
-                    if activators != matches!(rule.trigger, RuleTrigger::Activator(_)) {
-                        continue;
-                    }
-                    let trigger = trigger_text(&rule.trigger);
-                    if !rule.function.to_lowercase().contains(&query)
-                        && !trigger.to_lowercase().contains(&query)
-                    {
-                        continue;
-                    }
-                    ui.label(if rule.enabled {
-                        trigger
-                    } else {
-                        format!("{trigger} (disabled)")
+                egui::Grid::new("shortcut table")
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for heading in [
+                            tr(Message::PanelShortcutsTrigger),
+                            tr(Message::PanelShortcutsFunction),
+                            tr(Message::PanelShortcutsInput),
+                            tr(Message::PanelShortcutsValue),
+                            tr(Message::PanelShortcutsTime),
+                            tr(Message::PanelShortcutsMix),
+                            "",
+                        ] {
+                            ui.strong(heading);
+                        }
+                        ui.end_row();
+                        for rule in rules {
+                            if activators != matches!(rule.trigger, RuleTrigger::Activator(_)) {
+                                continue;
+                            }
+                            let trigger = trigger_text(&rule.trigger);
+                            if !rule.function.to_lowercase().contains(&query)
+                                && !trigger.to_lowercase().contains(&query)
+                            {
+                                continue;
+                            }
+                            ui.label(if rule.enabled {
+                                trigger
+                            } else {
+                                tr_format(
+                                    Message::PanelShortcutsDisabledTrigger,
+                                    &[("trigger", &trigger)],
+                                )
+                            });
+                            ui.label(&rule.function);
+                            ui.label(panel_input_name(snapshot, rule.input));
+                            ui.label(&rule.value);
+                            let time = if activators {
+                                rule.delay_ms
+                            } else {
+                                rule.duration_ms
+                            };
+                            ui.label(tr_format(
+                                Message::PanelShortcutsTimeMs,
+                                &[("time", &time.to_string())],
+                            ));
+                            ui.label(tr_format(
+                                Message::PanelShortcutsMixNumber,
+                                &[("number", &(rule.mix.index() + 1).to_string())],
+                            ));
+                            ui.horizontal(|ui| {
+                                if ui.button(tr(Message::PanelShortcutsEdit)).clicked() {
+                                    self.shortcuts.rule = Some(rule.clone());
+                                }
+                                if let Some(id) = rule.id
+                                    && ui.button(tr(Message::PanelDelete)).clicked()
+                                    && let Err(notice) =
+                                        self.backend.apply_shortcut_edit(ShortcutEdit::Remove(id))
+                                {
+                                    self.notice(notice);
+                                }
+                            });
+                            ui.end_row();
+                        }
                     });
-                    ui.label(&rule.function);
-                    ui.label(input_name(snapshot, rule.input));
-                    ui.label(&rule.value);
-                    ui.label(format!(
-                        "{} ms",
-                        if activators {
-                            rule.delay_ms
-                        } else {
-                            rule.duration_ms
-                        }
-                    ));
-                    ui.label(format!("M{}", rule.mix.index() + 1));
-                    ui.horizontal(|ui| {
-                        if ui.button("Edit").clicked() {
-                            self.shortcuts.rule = Some(rule.clone());
-                        }
-                        if let Some(id) = rule.id
-                            && ui.button("Delete").clicked()
-                            && let Err(notice) =
-                                self.backend.apply_shortcut_edit(ShortcutEdit::Remove(id))
-                        {
-                            self.notice(notice);
-                        }
-                    });
-                    ui.end_row();
-                }
             });
         if ui
             .button(if activators {
-                "Add Trigger"
+                tr(Message::PanelShortcutsAddTrigger)
             } else {
-                "Add Shortcut"
+                tr(Message::PanelShortcutsAddShortcut)
             })
             .clicked()
         {
@@ -165,68 +188,94 @@ fn edit_rule(
     rule: &mut ShortcutRule,
     capture: &mut bool,
 ) -> EditAction {
-    ui.checkbox(&mut rule.enabled, "Enabled");
+    ui.checkbox(&mut rule.enabled, tr(Message::PanelEnabled));
     match &mut rule.trigger {
         RuleTrigger::Keyboard(key) => {
             let label = if *capture {
-                "Press a key | Escape cancels".to_owned()
+                tr(Message::PanelShortcutsPressKey).to_owned()
             } else if key.key.is_empty() {
-                "Capture Key".to_owned()
+                tr(Message::PanelShortcutsCaptureKey).to_owned()
             } else {
-                format!("Capture Key | {}", key_text(key))
+                tr_format(
+                    Message::PanelShortcutsCaptureCurrentKey,
+                    &[("key", &key_text(key))],
+                )
             };
             if ui.button(label).clicked() {
                 *capture = true;
             }
         }
         RuleTrigger::Activator(event) => {
-            choose(
+            panel_choice(
                 ui,
-                "Event",
+                Message::PanelShortcutsEvent,
                 event,
-                &[
+                [
                     ActivatorEvent::OnTransitionIn,
                     ActivatorEvent::OnTransitionOut,
                     ActivatorEvent::OnCompletion,
                     ActivatorEvent::OnOverlayIn,
                     ActivatorEvent::OnOverlayOut,
                 ],
+                activator_label,
             );
         }
     }
-    text(ui, "Function", &mut rule.function);
-    input_choice(ui, "Input", snapshot, &mut rule.input, None);
-    text(ui, "Value", &mut rule.value);
+    panel_text(ui, Message::PanelShortcutsFunction, &mut rule.function);
+    panel_input_choice(
+        ui,
+        Message::PanelShortcutsInput,
+        snapshot,
+        &mut rule.input,
+        None,
+    );
+    panel_text(ui, Message::PanelShortcutsValue, &mut rule.value);
     ui.add(
         egui::DragValue::new(&mut rule.duration_ms)
             .range(0..=30_000)
-            .prefix("Duration ")
+            .prefix(tr(Message::PanelShortcutsDurationPrefix))
             .suffix(" ms"),
     );
     if matches!(rule.trigger, RuleTrigger::Activator(_)) {
         ui.add(
             egui::DragValue::new(&mut rule.delay_ms)
-                .prefix("Delay ")
+                .prefix(tr(Message::PanelShortcutsDelayPrefix))
                 .suffix(" ms"),
         );
     }
-    choose(ui, "Mix", &mut rule.mix, &MixId::ALL);
+    panel_choice(
+        ui,
+        Message::PanelShortcutsMix,
+        &mut rule.mix,
+        MixId::ALL,
+        |mix| {
+            tr(match mix {
+                MixId::Main => Message::PanelShortcutsMainMix,
+                MixId::Mix2 => Message::PanelShortcutsMix2,
+                MixId::Mix3 => Message::PanelShortcutsMix3,
+                MixId::Mix4 => Message::PanelShortcutsMix4,
+            })
+        },
+    );
     if rule.enabled
         && matches!(rule.trigger, RuleTrigger::Keyboard(_))
         && rules.iter().any(|existing| {
             existing.id != rule.id && existing.enabled && existing.trigger == rule.trigger
         })
     {
-        ui.colored_label(STATUS_WARN, "An enabled rule already uses this key");
+        ui.colored_label(STATUS_WARN, tr(Message::PanelShortcutsDuplicateKey));
     }
     let valid = !rule.function.trim().is_empty()
         && !matches!(&rule.trigger, RuleTrigger::Keyboard(key) if key.key.is_empty());
-    ui.horizontal(|ui| {
-        if ui.button("Cancel").clicked() {
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(tr(Message::Cancel)).clicked() {
             *capture = false;
             EditAction::Cancel
         } else if ui
-            .add_enabled(valid && !*capture, egui::Button::new("Save Rule"))
+            .add_enabled(
+                valid && !*capture,
+                egui::Button::new(tr(Message::PanelShortcutsSaveRule)),
+            )
             .clicked()
         {
             EditAction::Save
@@ -240,8 +289,18 @@ fn edit_rule(
 fn trigger_text(trigger: &RuleTrigger) -> String {
     match trigger {
         RuleTrigger::Keyboard(key) => key_text(key),
-        RuleTrigger::Activator(event) => format!("{event:?}"),
+        RuleTrigger::Activator(event) => activator_label(*event).to_owned(),
     }
+}
+
+fn activator_label(event: ActivatorEvent) -> &'static str {
+    tr(match event {
+        ActivatorEvent::OnTransitionIn => Message::PanelShortcutsOnTransitionIn,
+        ActivatorEvent::OnTransitionOut => Message::PanelShortcutsOnTransitionOut,
+        ActivatorEvent::OnCompletion => Message::PanelShortcutsOnCompletion,
+        ActivatorEvent::OnOverlayIn => Message::PanelShortcutsOnOverlayIn,
+        ActivatorEvent::OnOverlayOut => Message::PanelShortcutsOnOverlayOut,
+    })
 }
 
 fn key_text(key: &UiKeyEvent) -> String {

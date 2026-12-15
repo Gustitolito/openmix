@@ -2,13 +2,15 @@ use std::time::Instant;
 
 use egui::{PointerButton, Response, Sense, Ui};
 use openmix_core::{
-    CoreCommand, InputId, InputKind, InputRecord, MAX_PTZ_PRESETS, PtzConfig, PtzProtocol,
-    StudioSnapshot,
+    CoreCommand, CoreError, InputId, InputKind, InputRecord, MAX_PTZ_PRESETS, PtzConfig,
+    PtzProtocol, StudioSnapshot,
 };
+use openmix_i18n::Message;
 use openmix_video::{PtzFocusCommand, VideoCommand};
 
-use super::{input_name, text};
+use super::settings::{panel_input_name, panel_text};
 use crate::app::StudioApp;
+use crate::i18n::{format as tr_format, tr};
 
 #[derive(Debug)]
 pub(crate) struct PtzDraft {
@@ -68,19 +70,19 @@ impl StudioApp {
                     .find(|record| can_control(record))
                     .map(|record| record.id)
             });
-        egui::ComboBox::from_label("Camera")
-            .selected_text(input_name(snapshot, input))
+        egui::ComboBox::new("ptz camera", tr(Message::PtzCamera))
+            .selected_text(panel_input_name(snapshot, input))
             .show_ui(ui, |ui| {
                 for record in snapshot.inputs.iter().filter(|record| can_control(record)) {
                     ui.selectable_value(
                         &mut input,
                         Some(record.id),
-                        input_name(snapshot, Some(record.id)),
+                        panel_input_name(snapshot, Some(record.id)),
                     );
                 }
             });
         let Some(record) = input.and_then(|id| snapshot.input_by_id(id)) else {
-            ui.label("No camera inputs");
+            ui.label(tr(Message::PanelPtzNoCameraInputs));
             return;
         };
         let id = record.id;
@@ -103,26 +105,40 @@ impl StudioApp {
         let saved = record.ptz.as_ref();
         let status = &record.ptz_status;
         let connection = if let Some(error) = &status.last_error {
-            format!("Error: {}", error.escape_default())
+            tr_format(
+                Message::PanelPtzStatusError,
+                &[("details", &error.escape_default().to_string())],
+            )
         } else if status.moving {
-            "Moving".into()
+            tr(Message::PanelPtzMoving).into()
         } else if status.connected {
-            "Connected".into()
+            tr(Message::PanelPtzConnected).into()
         } else {
-            "Standby".into()
+            tr(Message::PanelPtzStandby).into()
         };
-        let preset = status
-            .active_preset
-            .map_or_else(String::new, |slot| format!(" | Preset: {slot}"));
-        ui.label(format!(
-            "Status: {connection} | Pan: {:+.2} | Tilt: {:+.2} | Zoom: {:.2}{preset}",
-            status.pan, status.tilt, status.zoom
+        let preset = status.active_preset.map_or_else(String::new, |slot| {
+            tr_format(
+                Message::PanelPtzStatusPreset,
+                &[("slot", &slot.to_string())],
+            )
+        });
+        ui.label(tr_format(
+            Message::PanelPtzStatus,
+            &[
+                ("connection", &connection),
+                ("pan", &format!("{:+.2}", status.pan)),
+                ("tilt", &format!("{:+.2}", status.tilt)),
+                ("zoom", &format!("{:.2}", status.zoom)),
+                ("preset", &preset),
+            ],
         ));
         ui.add_enabled_ui(saved.is_some_and(|config| config.enabled), |ui| {
             self.ptz_movement(ui, id, &mut draft.speed);
             self.ptz_presets(ui, &mut draft, saved);
         });
-        ui.collapsing("Setup", |ui| self.ptz_setup(ui, &mut draft, saved));
+        egui::CollapsingHeader::new(tr(Message::PanelSetup))
+            .id_salt("ptz setup")
+            .show(ui, |ui| self.ptz_setup(ui, &mut draft, saved));
         self.ptz = Some(draft);
     }
 
@@ -142,22 +158,64 @@ impl StudioApp {
     }
 
     fn ptz_movement(&mut self, ui: &mut Ui, id: InputId, speed: &mut f32) {
-        ui.add(egui::Slider::new(speed, 0.10..=1.0).text("Speed"));
+        ui.add(egui::Slider::new(speed, 0.10..=1.0).text(tr(Message::PtzSpeed)));
         egui::Grid::new("ptz directions").show(ui, |ui| {
             for row in [
-                [("UL", -1., 1.), ("UP", 0., 1.), ("UR", 1., 1.)],
-                [("L", -1., 0.), ("STOP", 0., 0.), ("R", 1., 0.)],
-                [("DL", -1., -1.), ("DN", 0., -1.), ("DR", 1., -1.)],
+                [
+                    (
+                        Message::PanelPtzDirectionUpperLeft,
+                        Message::PanelPtzUpperLeft,
+                        -1.,
+                        1.,
+                    ),
+                    (Message::PanelPtzDirectionUp, Message::PtzUp, 0., 1.),
+                    (
+                        Message::PanelPtzDirectionUpperRight,
+                        Message::PanelPtzUpperRight,
+                        1.,
+                        1.,
+                    ),
+                ],
+                [
+                    (Message::PanelPtzDirectionLeft, Message::PtzLeft, -1., 0.),
+                    (Message::PanelPtzDirectionStop, Message::PtzStop, 0., 0.),
+                    (Message::PanelPtzDirectionRight, Message::PtzRight, 1., 0.),
+                ],
+                [
+                    (
+                        Message::PanelPtzDirectionLowerLeft,
+                        Message::PanelPtzLowerLeft,
+                        -1.,
+                        -1.,
+                    ),
+                    (Message::PanelPtzDirectionDown, Message::PtzDown, 0., -1.),
+                    (
+                        Message::PanelPtzDirectionLowerRight,
+                        Message::PanelPtzLowerRight,
+                        1.,
+                        -1.,
+                    ),
+                ],
             ] {
-                for (label, pan, tilt) in row {
-                    let button = egui::Button::new(label);
-                    if label == "STOP" {
-                        if ui.add_sized([52., 32.], button).clicked() {
+                for (label, hint, pan, tilt) in row {
+                    let stop = pan == 0. && tilt == 0.;
+                    let sense = if stop {
+                        Sense::click()
+                    } else {
+                        Sense::click_and_drag()
+                    };
+                    let hint = tr(hint);
+                    let response = ui
+                        .add_sized([52., 32.], egui::Button::new(tr(label)).sense(sense))
+                        .on_hover_text(hint);
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), hint)
+                    });
+                    if stop {
+                        if response.clicked() {
                             self.video(VideoCommand::PtzStop { id });
                         }
                     } else {
-                        let response =
-                            ui.add_sized([52., 32.], button.sense(Sense::click_and_drag()));
                         self.ptz_hold(
                             &response,
                             VideoCommand::PtzMove {
@@ -174,7 +232,10 @@ impl StudioApp {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            for (label, zoom) in [("Zoom -", -*speed), ("Zoom +", *speed)] {
+            for (label, zoom) in [
+                (tr(Message::ZoomOut), -*speed),
+                (tr(Message::ZoomIn), *speed),
+            ] {
                 let response = ui.add(egui::Button::new(label).sense(Sense::click_and_drag()));
                 self.ptz_hold(
                     &response,
@@ -188,19 +249,22 @@ impl StudioApp {
                 );
             }
             for (label, mode) in [
-                ("Near", PtzFocusCommand::Near(*speed)),
-                ("Far", PtzFocusCommand::Far(*speed)),
+                (
+                    tr(Message::PanelPtzFocusNear),
+                    PtzFocusCommand::Near(*speed),
+                ),
+                (tr(Message::PanelPtzFocusFar), PtzFocusCommand::Far(*speed)),
             ] {
                 let response = ui.add(egui::Button::new(label).sense(Sense::click_and_drag()));
                 self.ptz_hold(&response, VideoCommand::PtzFocus { id, mode }, id);
             }
-            if ui.button("Focus Auto").clicked() {
+            if ui.button(tr(Message::PanelPtzFocusAuto)).clicked() {
                 self.video(VideoCommand::PtzFocus {
                     id,
                     mode: PtzFocusCommand::Auto,
                 });
             }
-            if ui.button("Home").clicked() {
+            if ui.button(tr(Message::PtzHome)).clicked() {
                 self.video(VideoCommand::PtzHome { id });
             }
         });
@@ -229,7 +293,7 @@ impl StudioApp {
 
     fn ptz_presets(&mut self, ui: &mut Ui, draft: &mut PtzDraft, config: Option<&PtzConfig>) {
         ui.separator();
-        ui.checkbox(&mut draft.save, "Save mode");
+        ui.checkbox(&mut draft.save, tr(Message::PanelPtzSaveMode));
         let id = draft.id;
         egui::Grid::new("ptz presets").show(ui, |ui| {
             for slot in 1..=MAX_PTZ_PRESETS {
@@ -257,7 +321,7 @@ impl StudioApp {
                 }
                 if let Some(preset) = preset {
                     response.context_menu(|ui| {
-                        if ui.button("Edit Preset").clicked() {
+                        if ui.button(tr(Message::PanelPtzEditPreset)).clicked() {
                             draft.rename = Some((slot, preset.name.clone()));
                             ui.close();
                         }
@@ -270,13 +334,18 @@ impl StudioApp {
         });
         if let Some((slot, name)) = &mut draft.rename {
             let slot = *slot;
-            let label = format!("Preset {slot} name");
-            text(ui, &label, name);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr_format(
+                    Message::PanelPtzPresetName,
+                    &[("slot", &slot.to_string())],
+                ));
+                ui.add(egui::TextEdit::singleline(name).id_salt(("ptz preset name", slot)));
+            });
             let (apply, delete) = ui
-                .horizontal(|ui| {
+                .horizontal_wrapped(|ui| {
                     (
-                        ui.button("Apply Name").clicked(),
-                        ui.button("Delete Preset").clicked(),
+                        ui.button(tr(Message::PanelPtzApplyName)).clicked(),
+                        ui.button(tr(Message::PanelPtzDeletePreset)).clicked(),
                     )
                 })
                 .inner;
@@ -300,8 +369,8 @@ impl StudioApp {
 
     fn ptz_setup(&mut self, ui: &mut Ui, draft: &mut PtzDraft, saved: Option<&PtzConfig>) {
         let config = &mut draft.config;
-        ui.checkbox(&mut config.enabled, "Enabled");
-        egui::ComboBox::from_label("Protocol")
+        ui.checkbox(&mut config.enabled, tr(Message::PanelEnabled));
+        egui::ComboBox::new("ptz protocol", tr(Message::PanelProtocol))
             .selected_text(protocol_name(config.protocol))
             .show_ui(ui, |ui| {
                 for protocol in [
@@ -323,21 +392,25 @@ impl StudioApp {
                     }
                 }
             });
-        text(ui, "Host", &mut config.host);
-        ui.horizontal(|ui| {
-            ui.label("Port");
+        panel_text(ui, Message::PanelPtzHost, &mut config.host);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr(Message::PanelPtzPort));
             ui.add(egui::DragValue::new(&mut config.port).range(1..=u16::MAX));
-            ui.label("Camera Addr");
+            ui.label(tr(Message::PanelPtzCameraAddress));
             ui.add(egui::DragValue::new(&mut config.camera_address).range(1..=7));
         });
-        text(ui, "Username", &mut config.username);
-        ui.horizontal(|ui| {
-            ui.label("Password");
-            ui.add(egui::TextEdit::singleline(&mut config.password).password(true));
+        panel_text(ui, Message::User, &mut config.username);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr(Message::Password));
+            ui.add(
+                egui::TextEdit::singleline(&mut config.password)
+                    .id_salt("ptz password")
+                    .password(true),
+            );
         });
-        ui.checkbox(&mut config.invert_pan, "Invert Pan");
-        ui.checkbox(&mut config.invert_tilt, "Invert Tilt");
-        if ui.button("Apply PTZ Config").clicked() {
+        ui.checkbox(&mut config.invert_pan, tr(Message::PanelPtzInvertPan));
+        ui.checkbox(&mut config.invert_tilt, tr(Message::PanelPtzInvertTilt));
+        if ui.button(tr(Message::PanelPtzApplyConfig)).clicked() {
             config.presets = saved.map_or_else(Vec::new, |saved| saved.presets.clone());
             config.default_speed = draft.speed;
             match config.validate() {
@@ -347,16 +420,27 @@ impl StudioApp {
                         config: Some(config.clone()),
                     });
                 }
-                Err(error) => self.notice(crate::backend::UiNotice::FileIoError(error.to_string())),
+                Err(error) => {
+                    let message = match &error {
+                        CoreError::InvalidParameter { field: "host", .. } => {
+                            Message::PanelPtzInvalidHost
+                        }
+                        _ => Message::PanelPtzInvalidConfig,
+                    };
+                    self.notice(crate::backend::UiNotice::FileIoError(tr_format(
+                        message,
+                        &[("details", &error.to_string())],
+                    )));
+                }
             }
         }
-        if ui.button("Discover LAN").clicked() {
+        if ui.button(tr(Message::PanelPtzDiscoverLan)).clicked() {
             draft.show_discovery = self.video(VideoCommand::DiscoverPtzCameras);
         }
         if draft.show_discovery {
             let cameras = self.backend.discovered_ptz_cameras();
             if cameras.is_empty() {
-                ui.label("No discovered ONVIF cameras");
+                ui.label(tr(Message::PanelPtzNoDiscoveredCameras));
             }
             for camera in cameras {
                 if ui
@@ -378,6 +462,6 @@ fn protocol_name(protocol: PtzProtocol) -> &'static str {
         PtzProtocol::ViscaOverIpTcp => "VISCA TCP",
         PtzProtocol::ViscaRawUdp => "VISCA Raw",
         PtzProtocol::Onvif => "ONVIF",
-        PtzProtocol::Virtual => "Virtual",
+        PtzProtocol::Virtual => tr(Message::PanelPtzVirtual),
     }
 }

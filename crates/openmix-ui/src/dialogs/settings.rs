@@ -4,54 +4,68 @@ use openmix_core::{
     CropRect, InputCategory, InputId, InputRecord, LayerConfig, LayerSlot, StudioSnapshot,
     Transform2D3D,
 };
+use openmix_i18n::Message;
 
-use super::{input_choice, slider, text};
+use super::slider;
 use crate::app::StudioApp;
 use crate::backend::{ActiveModal, InputSettingsTab};
-use crate::deck::choose;
+use crate::i18n::{format as tr_format, tr};
 use crate::palette::CATEGORIES;
 
 impl StudioApp {
     pub(super) fn plugin_settings(&mut self, ui: &mut Ui) {
-        ui.heading("Plugin Search Paths");
+        ui.heading(tr(Message::PanelSettingsPluginSearchPaths));
         for path in openmix_video::plugins::search_paths() {
             ui.monospace(path.display().to_string());
         }
-        if ui.button("Rescan Plugins").clicked() {
+        if ui.button(tr(Message::PanelSettingsRescanPlugins)).clicked() {
             self.video(openmix_video::VideoCommand::RescanPlugins);
         }
         let status = self.backend.plugin_status();
         ui.separator();
-        ui.heading("Loaded ABI v1 Plugins");
+        ui.heading(tr(Message::PanelSettingsLoadedAbiPlugins));
         if status.loaded.is_empty() {
-            ui.label("No plugins loaded");
+            ui.label(tr(Message::PanelSettingsNoPluginsLoaded));
         } else {
-            egui::Grid::new("plugins").striped(true).show(ui, |ui| {
-                for heading in ["ID", "Name", "Version", "Protocol", "Capabilities"] {
-                    ui.strong(heading);
-                }
-                ui.end_row();
-                for plugin in status.loaded {
-                    ui.label(plugin.id);
-                    ui.label(plugin.display_name);
-                    ui.label(plugin.version);
-                    ui.label(format!("{:?}", plugin.protocol));
-                    ui.monospace(format!("{:#010x}", plugin.capabilities));
-                    ui.end_row();
-                }
-            });
+            egui::ScrollArea::horizontal()
+                .id_salt("plugins table")
+                .show(ui, |ui| {
+                    egui::Grid::new("plugins").striped(true).show(ui, |ui| {
+                        for heading in [
+                            tr(Message::PanelSettingsPluginId),
+                            tr(Message::PanelSettingsPluginName),
+                            tr(Message::PanelSettingsPluginVersion),
+                            tr(Message::PanelProtocol),
+                            tr(Message::PanelSettingsPluginCapabilities),
+                        ] {
+                            ui.strong(heading);
+                        }
+                        ui.end_row();
+                        for plugin in status.loaded {
+                            ui.label(plugin.id);
+                            ui.label(plugin.display_name);
+                            ui.label(plugin.version);
+                            ui.label(format!("{:?}", plugin.protocol));
+                            ui.monospace(format!("{:#010x}", plugin.capabilities));
+                            ui.end_row();
+                        }
+                    });
+                });
         }
         if !status.diagnostics.is_empty() {
             ui.separator();
-            ui.heading("Load Diagnostics");
+            ui.heading(tr(Message::PanelSettingsLoadDiagnostics));
             for diagnostic in status.diagnostics {
-                ui.label(diagnostic.to_string());
+                ui.label(tr_format(
+                    Message::PanelSettingsPluginLoadFailed,
+                    &[("details", &diagnostic.to_string())],
+                ));
             }
         }
         ui.separator();
-        ui.heading("Discovered Sources");
+        ui.heading(tr(Message::PanelSettingsDiscoveredSources));
         if status.sources.is_empty() {
-            ui.label("No plugin sources discovered");
+            ui.label(tr(Message::PanelSettingsNoPluginSourcesDiscovered));
         }
         for source in status.sources {
             ui.label(format!(
@@ -77,12 +91,24 @@ impl StudioApp {
         ui.heading(format!("#{} {}", input.slot.get(), input.title));
         ui.horizontal_wrapped(|ui| {
             for (value, label) in [
-                (InputSettingsTab::General, "General"),
-                (InputSettingsTab::Layers, "MultiView"),
-                (InputSettingsTab::PositionCrop, "Position / Crop"),
-                (InputSettingsTab::ColorCorrection, "Color Correction"),
-                (InputSettingsTab::Keying, "Keying"),
-                (InputSettingsTab::AudioDsp, "Audio DSP"),
+                (InputSettingsTab::General, tr(Message::PanelSettingsGeneral)),
+                (
+                    InputSettingsTab::Layers,
+                    tr(Message::PanelSettingsMultiview),
+                ),
+                (
+                    InputSettingsTab::PositionCrop,
+                    tr(Message::PanelSettingsPositionCrop),
+                ),
+                (
+                    InputSettingsTab::ColorCorrection,
+                    tr(Message::PanelSettingsColorCorrection),
+                ),
+                (InputSettingsTab::Keying, tr(Message::PanelSettingsKeying)),
+                (
+                    InputSettingsTab::AudioDsp,
+                    tr(Message::PanelSettingsAudioDsp),
+                ),
             ] {
                 ui.selectable_value(&mut tab, value, label);
             }
@@ -105,10 +131,12 @@ impl StudioApp {
         let mut draft = ui
             .data_mut(|data| data.get_temp::<(String, String)>(draft_id))
             .unwrap_or_else(|| (input.title.clone(), input.short_title.clone()));
-        if text(ui, "Title", &mut draft.0) | text(ui, "Short title", &mut draft.1) {
+        if panel_text(ui, Message::PanelSettingsTitle, &mut draft.0)
+            | panel_text(ui, Message::PanelSettingsShortTitle, &mut draft.1)
+        {
             ui.data_mut(|data| data.insert_temp(draft_id, draft.clone()));
         }
-        if ui.button("Apply titles").clicked()
+        if ui.button(tr(Message::PanelSettingsApplyTitles)).clicked()
             && self.core(CoreCommand::RenameInput {
                 id,
                 title: draft.0,
@@ -118,23 +146,46 @@ impl StudioApp {
             ui.data_mut(|data| data.remove::<(String, String)>(draft_id));
         }
         let mut category = input.category;
-        let categories = std::iter::once(InputCategory::None)
-            .chain(CATEGORIES)
-            .collect::<Vec<_>>();
-        if choose(ui, "Category", &mut category, &categories) {
+        if panel_choice(
+            ui,
+            Message::PanelSettingsCategory,
+            &mut category,
+            std::iter::once(InputCategory::None).chain(CATEGORIES),
+            |option| {
+                tr(match option {
+                    InputCategory::None => Message::PanelNone,
+                    InputCategory::Red => Message::PanelSettingsRed,
+                    InputCategory::Orange => Message::PanelSettingsOrange,
+                    InputCategory::Yellow => Message::PanelSettingsYellow,
+                    InputCategory::Green => Message::PanelSettingsGreen,
+                    InputCategory::Cyan => Message::PanelSettingsCyan,
+                    InputCategory::Blue => Message::PanelSettingsBlue,
+                    InputCategory::Purple => Message::PanelSettingsPurple,
+                    InputCategory::Pink => Message::PanelSettingsPink,
+                })
+            },
+        ) {
             self.core(CoreCommand::SetInputCategory { id, category });
         }
         let mut fit_mode = input.fit_mode;
-        if choose(
+        if panel_choice(
             ui,
-            "Aspect fit",
+            Message::PanelSettingsAspectFit,
             &mut fit_mode,
-            &[
+            [
                 AspectFitMode::Letterbox,
                 AspectFitMode::Cover,
                 AspectFitMode::Stretch,
                 AspectFitMode::PixelExact,
             ],
+            |option| {
+                tr(match option {
+                    AspectFitMode::Letterbox => Message::PanelSettingsLetterbox,
+                    AspectFitMode::Cover => Message::PanelSettingsCover,
+                    AspectFitMode::Stretch => Message::PanelSettingsStretch,
+                    AspectFitMode::PixelExact => Message::PanelSettingsPixelExact,
+                })
+            },
         ) {
             self.core(CoreCommand::SetInputFitMode { id, fit_mode });
         }
@@ -145,13 +196,13 @@ impl StudioApp {
             playback.auto_pause_on_transition_out,
         );
         let mut changed = ui
-            .checkbox(&mut auto_play, "Auto-play on transition")
+            .checkbox(&mut auto_play, tr(Message::PanelSettingsAutoPlay))
             .changed();
         changed |= ui
-            .checkbox(&mut auto_restart, "Auto-restart on transition")
+            .checkbox(&mut auto_restart, tr(Message::PanelSettingsAutoRestart))
             .changed();
         changed |= ui
-            .checkbox(&mut auto_pause_out, "Auto-pause on transition out")
+            .checkbox(&mut auto_pause_out, tr(Message::PanelSettingsAutoPauseOut))
             .changed();
         if changed {
             self.core(CoreCommand::SetInputAutoPlayback {
@@ -162,7 +213,7 @@ impl StudioApp {
             });
         }
         let mut enabled = playback.loop_enabled;
-        if ui.checkbox(&mut enabled, "Loop").changed() {
+        if ui.checkbox(&mut enabled, tr(Message::PanelLoop)).changed() {
             self.core(CoreCommand::SetInputLoop { id, enabled });
         }
     }
@@ -171,7 +222,7 @@ impl StudioApp {
         let id = input.id;
         let mut transform = input.transform;
         let mut crop = input.crop;
-        ui.checkbox(&mut self.lock_aspect, "Lock aspect");
+        ui.checkbox(&mut self.lock_aspect, tr(Message::PanelSettingsLockAspect));
         if transform_fields(ui, &mut transform, self.lock_aspect) {
             self.core(CoreCommand::SetInputTransform { id, transform });
         }
@@ -179,7 +230,7 @@ impl StudioApp {
         if crop_fields(ui, &mut crop) {
             self.core(CoreCommand::SetInputCrop { id, crop });
         }
-        if ui.button("Reset").clicked() {
+        if ui.button(tr(Message::PanelSettingsReset)).clicked() {
             self.core(CoreCommand::ResetInputTransform { id });
             self.core(CoreCommand::SetInputCrop {
                 id,
@@ -192,25 +243,55 @@ impl StudioApp {
         let id = input.id;
         let mut config = input.color_correction;
         let mut changed = ui
-            .checkbox(&mut config.enabled, "Enable color correction")
+            .checkbox(
+                &mut config.enabled,
+                tr(Message::PanelSettingsEnableColorCorrection),
+            )
             .changed();
         for (label, channels, range) in [
-            ("Lift", &mut config.lift, -1.0..=1.0),
-            ("Gamma", &mut config.gamma, 0.1..=4.0),
-            ("Gain", &mut config.gain, 0.0..=4.0),
+            (Message::PanelSettingsLift, &mut config.lift, -1.0..=1.0),
+            (Message::PanelSettingsGamma, &mut config.gamma, 0.1..=4.0),
+            (Message::PanelSettingsGain, &mut config.gain, 0.0..=4.0),
         ] {
             ui.push_id(label, |ui| {
-                ui.label(label);
-                for (channel, value) in ["Red", "Green", "Blue"].into_iter().zip(channels) {
+                ui.label(tr(label));
+                for (channel, value) in [
+                    tr(Message::PanelSettingsRed),
+                    tr(Message::PanelSettingsGreen),
+                    tr(Message::PanelSettingsBlue),
+                ]
+                .into_iter()
+                .zip(channels)
+                {
                     changed |= slider(ui, channel, value, range.clone());
                 }
             });
         }
-        changed |= slider(ui, "Brightness", &mut config.brightness, -1.0..=1.0);
-        changed |= slider(ui, "Contrast", &mut config.contrast, 0.0..=4.0);
-        changed |= slider(ui, "Saturation", &mut config.saturation, 0.0..=4.0);
-        changed |= slider(ui, "Hue", &mut config.hue_deg, -180.0..=180.0);
-        if ui.button("Reset").clicked() {
+        changed |= slider(
+            ui,
+            tr(Message::PanelSettingsBrightness),
+            &mut config.brightness,
+            -1.0..=1.0,
+        );
+        changed |= slider(
+            ui,
+            tr(Message::PanelSettingsContrast),
+            &mut config.contrast,
+            0.0..=4.0,
+        );
+        changed |= slider(
+            ui,
+            tr(Message::PanelSettingsSaturation),
+            &mut config.saturation,
+            0.0..=4.0,
+        );
+        changed |= slider(
+            ui,
+            tr(Message::PanelSettingsHue),
+            &mut config.hue_deg,
+            -180.0..=180.0,
+        );
+        if ui.button(tr(Message::PanelSettingsReset)).clicked() {
             self.core(CoreCommand::ResetInputColorCorrection { id });
         } else if changed && config.validate().is_ok() {
             self.core(CoreCommand::SetInputColorCorrection { id, config });
@@ -222,42 +303,67 @@ impl StudioApp {
         let mut chroma = input.chroma_key;
         let mut luma = input.luma_key;
         let mut chroma_changed = ui
-            .checkbox(&mut chroma.enabled, "Enable Chroma Key")
+            .checkbox(
+                &mut chroma.enabled,
+                tr(Message::PanelSettingsEnableChromaKey),
+            )
             .changed();
-        ui.horizontal(|ui| {
-            ui.label("Key color");
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr(Message::PanelSettingsKeyColor));
             chroma_changed |= ui
                 .color_edit_button_srgb(&mut chroma.key_color_rgb)
                 .changed();
-            if ui.button("Pick from Preview").clicked() {
+            if ui
+                .button(tr(Message::PanelSettingsPickFromPreview))
+                .clicked()
+            {
                 self.backend.request_preview_color(id);
             }
         });
-        chroma_changed |= slider(ui, "Similarity", &mut chroma.similarity, 0.0..=1.0);
-        chroma_changed |= slider(ui, "Chroma smoothness", &mut chroma.smoothness, 0.0..=1.0);
         chroma_changed |= slider(
             ui,
-            "Spill suppression",
+            tr(Message::PanelSettingsSimilarity),
+            &mut chroma.similarity,
+            0.0..=1.0,
+        );
+        chroma_changed |= slider(
+            ui,
+            tr(Message::PanelSettingsChromaSmoothness),
+            &mut chroma.smoothness,
+            0.0..=1.0,
+        );
+        chroma_changed |= slider(
+            ui,
+            tr(Message::PanelSettingsSpillSuppression),
             &mut chroma.spill_suppression,
             0.0..=1.0,
         );
         ui.separator();
-        let mut luma_changed = ui.checkbox(&mut luma.enabled, "Enable Luma Key").changed();
+        let mut luma_changed = ui
+            .checkbox(&mut luma.enabled, tr(Message::PanelSettingsEnableLumaKey))
+            .changed();
         luma_changed |= slider(
             ui,
-            "Minimum",
+            tr(Message::PanelSettingsMinimum),
             &mut luma.threshold_min,
             0.0..=luma.threshold_max,
         );
         luma_changed |= slider(
             ui,
-            "Maximum",
+            tr(Message::PanelSettingsMaximum),
             &mut luma.threshold_max,
             luma.threshold_min..=1.0,
         );
-        luma_changed |= slider(ui, "Luma smoothness", &mut luma.smoothness, 0.0..=1.0);
-        luma_changed |= ui.checkbox(&mut luma.invert, "Invert Luma Key").changed();
-        if ui.button("Reset").clicked() {
+        luma_changed |= slider(
+            ui,
+            tr(Message::PanelSettingsLumaSmoothness),
+            &mut luma.smoothness,
+            0.0..=1.0,
+        );
+        luma_changed |= ui
+            .checkbox(&mut luma.invert, tr(Message::PanelSettingsInvertLumaKey))
+            .changed();
+        if ui.button(tr(Message::PanelSettingsReset)).clicked() {
             chroma = openmix_core::ChromaKeyConfig::default();
             luma = openmix_core::LumaKeyConfig::default();
             chroma_changed = true;
@@ -275,9 +381,12 @@ impl StudioApp {
         ui.horizontal_wrapped(|ui| {
             for (layout, label) in [
                 (LayerLayout::Pip, "PiP"),
-                (LayerLayout::SideBySide, "Side-by-Side"),
-                (LayerLayout::Three, "3-Up"),
-                (LayerLayout::Quad, "Quad"),
+                (
+                    LayerLayout::SideBySide,
+                    tr(Message::PanelSettingsSideBySide),
+                ),
+                (LayerLayout::Three, tr(Message::PanelSettingsThreeUp)),
+                (LayerLayout::Quad, tr(Message::PanelSettingsQuad)),
             ] {
                 if ui.button(label).clicked() {
                     self.layer_layout(snapshot, input, layout);
@@ -286,9 +395,12 @@ impl StudioApp {
         });
         for slot in LayerSlot::ALL {
             ui.push_id(slot, |ui| {
-                ui.collapsing(format!("Layer {}", slot.index() + 1), |ui| {
-                    self.layer(ui, snapshot, input, slot);
-                });
+                egui::CollapsingHeader::new(tr_format(
+                    Message::PanelSettingsLayerNumber,
+                    &[("number", &(slot.index() + 1).to_string())],
+                ))
+                .id_salt("layer settings")
+                .show(ui, |ui| self.layer(ui, snapshot, input, slot));
             });
         }
     }
@@ -303,7 +415,13 @@ impl StudioApp {
         let parent = input.id;
         let current = input.layers.get(layer_slot);
         let mut source = current.map(|layer| layer.source);
-        if input_choice(ui, "Source", snapshot, &mut source, Some(parent)) {
+        if panel_input_choice(
+            ui,
+            Message::PanelSettingsSource,
+            snapshot,
+            &mut source,
+            Some(parent),
+        ) {
             let layer = source.map(|source| {
                 current.map_or_else(
                     || LayerConfig::new(source),
@@ -323,7 +441,10 @@ impl StudioApp {
         let Some(mut layer) = current.cloned() else {
             return;
         };
-        if ui.checkbox(&mut layer.visible, "Visible").changed() {
+        if ui
+            .checkbox(&mut layer.visible, tr(Message::PanelVisible))
+            .changed()
+        {
             self.core(CoreCommand::SetLayerVisibility {
                 parent,
                 layer_slot,
@@ -344,13 +465,25 @@ impl StudioApp {
                 crop: layer.crop,
             });
         }
-        let mut changed = slider(ui, "Opacity", &mut layer.opacity, 0.0..=1.0);
-        changed |= ui.checkbox(&mut layer.border.enabled, "Border").changed();
+        let mut changed = slider(
+            ui,
+            tr(Message::PanelSettingsOpacity),
+            &mut layer.opacity,
+            0.0..=1.0,
+        );
+        changed |= ui
+            .checkbox(&mut layer.border.enabled, tr(Message::PanelSettingsBorder))
+            .changed();
         if layer.border.enabled {
-            changed |= slider(ui, "Thickness", &mut layer.border.thickness_px, 0.0..=200.0);
             changed |= slider(
                 ui,
-                "Corner radius",
+                tr(Message::PanelSettingsThickness),
+                &mut layer.border.thickness_px,
+                0.0..=200.0,
+            );
+            changed |= slider(
+                ui,
+                tr(Message::PanelSettingsCornerRadius),
                 &mut layer.border.corner_radius_px,
                 0.0..=512.0,
             );
@@ -419,14 +552,24 @@ impl StudioApp {
         let audio = &input.audio;
         let (mut gain_db, mut balance, mut delay_ms) =
             (audio.gain_db, audio.balance, audio.delay_ms);
-        if slider(ui, "Gain (dB)", &mut gain_db, -24.0..=24.0) {
+        if slider(
+            ui,
+            tr(Message::PanelSettingsGainDb),
+            &mut gain_db,
+            -24.0..=24.0,
+        ) {
             self.core(CoreCommand::SetInputGainDb { id, gain_db });
         }
-        if slider(ui, "Balance", &mut balance, -1.0..=1.0) {
+        if slider(
+            ui,
+            tr(Message::PanelSettingsBalance),
+            &mut balance,
+            -1.0..=1.0,
+        ) {
             self.core(CoreCommand::SetInputBalance { id, balance });
         }
         if ui
-            .add(egui::Slider::new(&mut delay_ms, 0..=500).text("Delay (ms)"))
+            .add(egui::Slider::new(&mut delay_ms, 0..=500).text(tr(Message::PanelSettingsDelayMs)))
             .changed()
         {
             self.core(CoreCommand::SetInputAudioDelay { id, delay_ms });
@@ -446,13 +589,74 @@ impl StudioApp {
         ui.heading(&state.name);
         let mut dsp = state.dsp;
         let mut gain_db = state.gain_db;
-        if slider(ui, "Gain (dB)", &mut gain_db, -24.0..=24.0) {
+        if slider(
+            ui,
+            tr(Message::PanelSettingsGainDb),
+            &mut gain_db,
+            -24.0..=24.0,
+        ) {
             self.core(CoreCommand::SetBusGainDb { bus, gain_db });
         }
         if dsp_fields(ui, &mut dsp) {
             self.core(CoreCommand::SetBusDsp { bus, dsp });
         }
     }
+}
+
+pub(super) fn panel_text(ui: &mut Ui, label: Message, value: &mut String) -> bool {
+    let id = ui.make_persistent_id(label);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr(label));
+        ui.add(egui::TextEdit::singleline(value).id(id)).changed()
+    })
+    .inner
+}
+
+pub(super) fn panel_input_name(snapshot: &StudioSnapshot, input: Option<InputId>) -> String {
+    input.and_then(|id| snapshot.input_by_id(id)).map_or_else(
+        || tr(Message::PanelNone).to_owned(),
+        |input| format!("#{} {}", input.slot.get(), input.title),
+    )
+}
+
+pub(super) fn panel_input_choice(
+    ui: &mut Ui,
+    label: Message,
+    snapshot: &StudioSnapshot,
+    input: &mut Option<InputId>,
+    exclude: Option<InputId>,
+) -> bool {
+    panel_choice(
+        ui,
+        label,
+        input,
+        std::iter::once(None).chain(
+            snapshot
+                .inputs
+                .iter()
+                .map(|input| Some(input.id))
+                .filter(|id| *id != exclude),
+        ),
+        |id| panel_input_name(snapshot, id),
+    )
+}
+
+pub(super) fn panel_choice<T: Copy + PartialEq, Label: Into<egui::WidgetText>>(
+    ui: &mut Ui,
+    label: Message,
+    value: &mut T,
+    choices: impl IntoIterator<Item = T>,
+    name: impl Fn(T) -> Label,
+) -> bool {
+    let previous = *value;
+    egui::ComboBox::new(label, tr(label))
+        .selected_text(name(*value))
+        .show_ui(ui, |ui| {
+            for option in choices {
+                ui.selectable_value(value, option, name(option));
+            }
+        });
+    *value != previous
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -468,10 +672,25 @@ pub(crate) fn transform_fields(
     transform: &mut Transform2D3D,
     lock_aspect: bool,
 ) -> bool {
-    let mut changed = slider(ui, "Pan X", &mut transform.pan_x, -4.0..=4.0);
-    changed |= slider(ui, "Pan Y", &mut transform.pan_y, -4.0..=4.0);
+    let mut changed = slider(
+        ui,
+        tr(Message::PanelSettingsPanX),
+        &mut transform.pan_x,
+        -4.0..=4.0,
+    );
+    changed |= slider(
+        ui,
+        tr(Message::PanelSettingsPanY),
+        &mut transform.pan_y,
+        -4.0..=4.0,
+    );
     let previous_x = transform.zoom_x;
-    if slider(ui, "Zoom X", &mut transform.zoom_x, 0.0..=10.0) {
+    if slider(
+        ui,
+        tr(Message::PanelSettingsZoomX),
+        &mut transform.zoom_x,
+        0.0..=10.0,
+    ) {
         if lock_aspect {
             transform.zoom_y = if previous_x > 0.0 {
                 (transform.zoom_y * transform.zoom_x / previous_x).clamp(0.0, 10.0)
@@ -482,23 +701,28 @@ pub(crate) fn transform_fields(
         changed = true;
     }
     if !lock_aspect {
-        changed |= slider(ui, "Zoom Y", &mut transform.zoom_y, 0.0..=10.0);
+        changed |= slider(
+            ui,
+            tr(Message::PanelSettingsZoomY),
+            &mut transform.zoom_y,
+            0.0..=10.0,
+        );
     }
     changed |= slider(
         ui,
-        "Rotation X",
+        tr(Message::PanelSettingsRotationX),
         &mut transform.rotation_x_deg,
         -360.0..=360.0,
     );
     changed |= slider(
         ui,
-        "Rotation Y",
+        tr(Message::PanelSettingsRotationY),
         &mut transform.rotation_y_deg,
         -360.0..=360.0,
     );
     changed |= slider(
         ui,
-        "Rotation Z",
+        tr(Message::PanelSettingsRotationZ),
         &mut transform.rotation_z_deg,
         -360.0..=360.0,
     );
@@ -509,25 +733,25 @@ pub(crate) fn crop_fields(ui: &mut Ui, crop: &mut CropRect) -> bool {
     let edge = CropRect::MAX_EDGE;
     let mut changed = slider(
         ui,
-        "Crop left",
+        tr(Message::PanelSettingsCropLeft),
         &mut crop.left,
         0.0..=(edge - crop.right).max(0.0),
     );
     changed |= slider(
         ui,
-        "Crop right",
+        tr(Message::PanelSettingsCropRight),
         &mut crop.right,
         0.0..=(edge - crop.left).max(0.0),
     );
     changed |= slider(
         ui,
-        "Crop top",
+        tr(Message::PanelSettingsCropTop),
         &mut crop.top,
         0.0..=(edge - crop.bottom).max(0.0),
     );
     changed |= slider(
         ui,
-        "Crop bottom",
+        tr(Message::PanelSettingsCropBottom),
         &mut crop.bottom,
         0.0..=(edge - crop.top).max(0.0),
     );
@@ -536,12 +760,12 @@ pub(crate) fn crop_fields(ui: &mut Ui, crop: &mut CropRect) -> bool {
 
 fn channel_mode(ui: &mut Ui, mode: &mut AudioChannelMode) -> bool {
     let variants = [
-        "Stereo",
-        "Mono sum",
-        "Left only",
-        "Right only",
-        "Swap L/R",
-        "Custom matrix",
+        tr(Message::PanelSettingsStereo),
+        tr(Message::PanelSettingsMonoSum),
+        tr(Message::PanelSettingsLeftOnly),
+        tr(Message::PanelSettingsRightOnly),
+        tr(Message::PanelSettingsSwapLeftRight),
+        tr(Message::PanelSettingsCustomMatrix),
     ];
     let current = match mode {
         AudioChannelMode::Stereo => 0,
@@ -552,13 +776,16 @@ fn channel_mode(ui: &mut Ui, mode: &mut AudioChannelMode) -> bool {
         AudioChannelMode::CustomMatrix(_) => 5,
     };
     let mut selected = current;
-    egui::ComboBox::from_label("Channel mode")
-        .selected_text(variants[current])
-        .show_ui(ui, |ui| {
-            for (index, label) in variants.into_iter().enumerate() {
-                ui.selectable_value(&mut selected, index, label);
-            }
-        });
+    egui::ComboBox::new(
+        Message::PanelSettingsChannelMode,
+        tr(Message::PanelSettingsChannelMode),
+    )
+    .selected_text(variants[current])
+    .show_ui(ui, |ui| {
+        for (index, label) in variants.into_iter().enumerate() {
+            ui.selectable_value(&mut selected, index, label);
+        }
+    });
     let mut changed = selected != current;
     if changed {
         *mode = match selected {
@@ -591,9 +818,9 @@ fn matrix_fields(ui: &mut Ui, matrix: &mut Vec<ChannelMatrixEntry>) -> bool {
     let mut changed = false;
     let mut remove = None;
     egui::Grid::new("audio matrix").show(ui, |ui| {
-        ui.label("Source");
-        ui.label("Destination");
-        ui.label("Gain");
+        ui.label(tr(Message::PanelSettingsSource));
+        ui.label(tr(Message::PanelSettingsDestination));
+        ui.label(tr(Message::PanelSettingsGain));
         ui.end_row();
         for (index, route) in matrix.iter_mut().enumerate() {
             let mut source = route.source_channel + 1;
@@ -602,7 +829,7 @@ fn matrix_fields(ui: &mut Ui, matrix: &mut Vec<ChannelMatrixEntry>) -> bool {
                 .add(
                     egui::DragValue::new(&mut source)
                         .range(1..=16)
-                        .prefix("Ch "),
+                        .prefix(tr(Message::PanelSettingsChannelPrefix)),
                 )
                 .changed()
             {
@@ -610,7 +837,11 @@ fn matrix_fields(ui: &mut Ui, matrix: &mut Vec<ChannelMatrixEntry>) -> bool {
                 changed = true;
             }
             if ui
-                .add(egui::DragValue::new(&mut dest).range(1..=16).prefix("Ch "))
+                .add(
+                    egui::DragValue::new(&mut dest)
+                        .range(1..=16)
+                        .prefix(tr(Message::PanelSettingsChannelPrefix)),
+                )
                 .changed()
             {
                 route.dest_channel = dest - 1;
@@ -623,7 +854,7 @@ fn matrix_fields(ui: &mut Ui, matrix: &mut Vec<ChannelMatrixEntry>) -> bool {
                         .speed(0.01),
                 )
                 .changed();
-            if ui.button("Remove").clicked() {
+            if ui.button(tr(Message::PanelSettingsRemove)).clicked() {
                 remove = Some(index);
             }
             ui.end_row();
@@ -633,7 +864,7 @@ fn matrix_fields(ui: &mut Ui, matrix: &mut Vec<ChannelMatrixEntry>) -> bool {
         matrix.remove(index);
         changed = true;
     }
-    if ui.button("Add route").clicked()
+    if ui.button(tr(Message::PanelSettingsAddRoute)).clicked()
         && let Some((source_channel, dest_channel)) = (0..16)
             .flat_map(|src| (0..16).map(move |dst| (src, dst)))
             .find(|&(src, dst)| {
@@ -655,36 +886,72 @@ fn matrix_fields(ui: &mut Ui, matrix: &mut Vec<ChannelMatrixEntry>) -> bool {
 fn dsp_fields(ui: &mut Ui, dsp: &mut AudioDspConfig) -> bool {
     ui.separator();
     let mut changed = ui
-        .checkbox(&mut dsp.hpf_enabled, "High-pass filter")
+        .checkbox(
+            &mut dsp.hpf_enabled,
+            tr(Message::PanelSettingsHighPassFilter),
+        )
         .changed();
-    changed |= slider(ui, "HPF frequency (Hz)", &mut dsp.hpf_freq_hz, 20.0..=500.0);
-    changed |= ui.checkbox(&mut dsp.eq_enabled, "Equalizer").changed();
-    changed |= slider(ui, "Low (dB)", &mut dsp.eq_low_gain_db, -18.0..=18.0);
-    changed |= slider(ui, "Mid (dB)", &mut dsp.eq_mid_gain_db, -18.0..=18.0);
-    changed |= slider(ui, "High (dB)", &mut dsp.eq_high_gain_db, -18.0..=18.0);
-    changed |= ui.checkbox(&mut dsp.gate_enabled, "Gate").changed();
     changed |= slider(
         ui,
-        "Gate threshold (dB)",
+        tr(Message::PanelSettingsHpfFrequency),
+        &mut dsp.hpf_freq_hz,
+        20.0..=500.0,
+    );
+    changed |= ui
+        .checkbox(&mut dsp.eq_enabled, tr(Message::PanelSettingsEqualizer))
+        .changed();
+    changed |= slider(
+        ui,
+        tr(Message::PanelSettingsEqLow),
+        &mut dsp.eq_low_gain_db,
+        -18.0..=18.0,
+    );
+    changed |= slider(
+        ui,
+        tr(Message::PanelSettingsEqMid),
+        &mut dsp.eq_mid_gain_db,
+        -18.0..=18.0,
+    );
+    changed |= slider(
+        ui,
+        tr(Message::PanelSettingsEqHigh),
+        &mut dsp.eq_high_gain_db,
+        -18.0..=18.0,
+    );
+    changed |= ui
+        .checkbox(&mut dsp.gate_enabled, tr(Message::PanelSettingsGate))
+        .changed();
+    changed |= slider(
+        ui,
+        tr(Message::PanelSettingsGateThreshold),
         &mut dsp.gate_threshold_db,
         -80.0..=0.0,
     );
-    changed |= ui.checkbox(&mut dsp.comp_enabled, "Compressor").changed();
+    changed |= ui
+        .checkbox(&mut dsp.comp_enabled, tr(Message::PanelSettingsCompressor))
+        .changed();
     changed |= slider(
         ui,
-        "Compressor threshold (dB)",
+        tr(Message::PanelSettingsCompressorThreshold),
         &mut dsp.comp_threshold_db,
         -60.0..=0.0,
     );
-    changed |= slider(ui, "Compressor ratio", &mut dsp.comp_ratio, 1.0..=20.0);
-    changed |= ui.checkbox(&mut dsp.limiter_enabled, "Limiter").changed();
     changed |= slider(
         ui,
-        "Limiter ceiling (dB)",
+        tr(Message::PanelSettingsCompressorRatio),
+        &mut dsp.comp_ratio,
+        1.0..=20.0,
+    );
+    changed |= ui
+        .checkbox(&mut dsp.limiter_enabled, tr(Message::PanelSettingsLimiter))
+        .changed();
+    changed |= slider(
+        ui,
+        tr(Message::PanelSettingsLimiterCeiling),
         &mut dsp.limiter_ceiling_db,
         -12.0..=0.0,
     );
-    if ui.button("Reset DSP").clicked() {
+    if ui.button(tr(Message::PanelSettingsResetDsp)).clicked() {
         *dsp = AudioDspConfig::default();
         changed = true;
     }
