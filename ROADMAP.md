@@ -77,6 +77,12 @@ OpenMix follows [Semantic Versioning](https://semver.org/):
 
 ---
 
+## Shipped — `v0.6.1` — Desktop PTZ D-Pad Telemetry & HTML Data-URL Polish
+
+- [x] Upgraded Desktop PTZ Controller direction/zoom/focus buttons (`Sense::click_and_drag()` with `160 ms` minimum tap nudge + continuous hold) with live Pan/Tilt/Zoom/Preset telemetry, automatic `#` escaping for non-base64 `data:text/html,...` browser URLs, and clean password `autocomplete` in the mobile Web Controller.
+
+---
+
 ## Shipped — `v0.6.0` — Ecosystem, Virtual Camera & Hardware Control
 
 - [x] **Virtual Camera Output:** Native virtual webcam sink (`openmix_vcam.dll` DirectShow filter with per-user HKCU registration on Windows, `v4l2loopback` on Linux, lock-free Shared Memory ring, and HTTP MJPEG preview bridge) for Zoom, Teams, Meet, and conferencing apps.

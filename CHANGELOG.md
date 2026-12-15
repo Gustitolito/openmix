@@ -4,6 +4,14 @@ All notable changes to OpenMix are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-15
+
+### Fixed & Improved
+
+- **Desktop PTZ Controller D-pad & Live Telemetry (`openmix-ui`):** Upgraded PTZ direction, zoom, and focus rocker buttons to `Sense::click_and_drag()` with a `160 ms` minimum nudge window on brief clicks/taps (while preserving continuous press-and-hold movement until pointer release) and added live ASCII status telemetry (`Connected`/`Standby`/`Moving`, `Pan`, `Tilt`, `Zoom`, `Preset`) directly inside the PTZ modal.
+- **Unencoded `#` in `data:text/html,...` Browser URLs (`openmix-video`):** Automatically percent-encode raw `#` characters inside non-base64 `data:text/html,...` payloads before CDP `Page.navigate` so inline HTML snippets containing CSS hex colors (e.g., `#e11d48`) render cleanly with transparent alpha instead of truncating at the URL fragment.
+- **Web Controller Password Field (`openmix-api`):** Added `autocomplete="current-password"` to the login secret input under the existing strict SHA-256 CSP to eliminate browser DOM autocomplete console hints.
+
 ## [0.6.0] - 2026-12-14
 
 **Ecosystem, Virtual Camera & Hardware Control** (Issues `#10`, `#11`, `#12`, `#13`, `#14`).
