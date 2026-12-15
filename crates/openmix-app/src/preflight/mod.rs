@@ -614,6 +614,21 @@ mod tests {
     }
 
     #[test]
+    fn oversized_folder_preview_fails_without_publishing_partial_matches() {
+        let temp = tempfile::tempdir().unwrap();
+        let issues = vec![issue(PathBuf::from("a".repeat(4096))); MAX_ASSETS];
+        assert!(matches!(
+            find_matches(
+                temp.path(),
+                &issues,
+                Instant::now() + PROBE_LIMIT,
+                &AtomicBool::new(false)
+            ),
+            Err(RelinkError::TimedOut)
+        ));
+    }
+
+    #[test]
     fn stale_pending_or_expired_results_cannot_report_pass() {
         let cache = Preflight::default();
         {

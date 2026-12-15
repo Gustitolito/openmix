@@ -104,7 +104,7 @@ mod tests {
                 title: "Original name".into(),
                 short_title: Some("Original".into()),
                 category: InputCategory::Blue,
-                source: source.clone(),
+                source,
                 insert_at: None,
                 auto_assign_bus: false,
             })
@@ -148,6 +148,57 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn playlist_batch_shares_one_snapshot_and_preserves_timing() {
+        let mut engine = StudioEngine::new(ProductionSettings::default());
+        let id = InputId::new();
+        let items = (0..128)
+            .map(|index| crate::PlaylistEntry {
+                title: format!("Entry {index}"),
+                path: "old.png".into(),
+                duration_ms: 1_000 + index,
+            })
+            .collect();
+        engine
+            .apply(CoreCommand::AddInput {
+                id: Some(id),
+                title: "Playlist".into(),
+                short_title: None,
+                category: InputCategory::Blue,
+                source: InputSourceConfig::Playlist {
+                    items,
+                    shuffle: true,
+                },
+                insert_at: None,
+                auto_assign_bus: false,
+            })
+            .unwrap();
+        let original = engine.state().inputs[0].clone();
+        let edits = (0..128)
+            .map(|index| RelinkEdit {
+                target: crate::preflight::MediaTarget {
+                    input: id,
+                    field: MediaField::PlaylistEntry(index),
+                },
+                expected_input: original.clone(),
+                expected_override: None,
+                replacement: format!("new-{index}.png"),
+            })
+            .collect::<Vec<_>>();
+        engine.relink_media(&edits).unwrap();
+        let InputSourceConfig::Playlist { items, shuffle } = &engine.state().inputs[0].source
+        else {
+            panic!("playlist replaced")
+        };
+        assert!(*shuffle);
+        for (index, item) in items.iter().enumerate() {
+            assert_eq!(item.path, format!("new-{index}.png"));
+            assert_eq!(item.duration_ms, 1_000 + index as u64);
+            assert_eq!(item.title, format!("Entry {index}"));
+        }
+        assert_eq!(engine.relink_media(&edits), Err(RelinkError::Stale));
     }
 
     #[test]
