@@ -1,14 +1,18 @@
 //! Source controls and a read-only view of the selected payload.
 use crate::{
     ActiveModal, FileDialogKind, StudioApp,
+    i18n::{format as translate, tr},
     palette::{BG_ELEVATED, METER_GREEN, STATUS_WARN, TEXT_MUTED, mono},
 };
-use egui::{Button, ComboBox, DragValue, Label, Sense, TextEdit, Ui, vec2};
+use egui::{Button, DragValue, Label, Sense, TextEdit, Ui, vec2};
 use openmix_core::{
-    CoreCommand, DataSourceHealth, DataSourceId, DataSourceKind as Kind, DataSourcePreset,
-    DataSourceRecord, StudioSnapshot,
+    CoreCommand, CoreError, DataSourceHealth, DataSourceId, DataSourceKind as Kind,
+    DataSourcePreset, DataSourceRecord, StudioSnapshot,
 };
-use std::{fmt, path::Path};
+use openmix_i18n::Message;
+use std::{fmt, mem::discriminant, path::Path};
+
+use super::add::combo;
 
 const REDACTED: &str = "[REDACTED]";
 
@@ -23,7 +27,12 @@ struct SourceForm {
     source: DataSourcePreset,
     headers: Vec<(String, String)>,
     request: Option<u64>,
-    error: Option<String>,
+    error: Option<FormError>,
+}
+
+enum FormError {
+    Message(Message),
+    Validation(CoreError),
 }
 
 // Never format the editable header buffers, including newly entered credentials.
@@ -87,14 +96,14 @@ impl StudioApp {
         let sources = &snapshot.data_sources;
         if let Some(editor) = &self.title_editor
             && snapshot.input_by_id(editor.id).is_some()
-            && ui.button("Back to Title Editor").clicked()
+            && ui.button(tr(Message::DlgBackToTitleEditor)).clicked()
         {
             self.state.open_modal = Some(ActiveModal::TitleEditor {
                 input_id: editor.id,
             });
         }
         if sources.is_empty() {
-            ui.weak("No data sources yet.");
+            ui.weak(tr(Message::DlgNoDataSources));
         }
         if !sources.iter().any(|s| Some(s.id) == draft.selected) {
             draft.selected = sources.first().map(|s| s.id);
@@ -121,8 +130,8 @@ impl StudioApp {
 
 fn kind_labels(kind: &Kind) -> (&'static str, &'static str) {
     match kind {
-        Kind::JsonFile { .. } => ("JSON", "JSON File"),
-        Kind::CsvFile { .. } => ("CSV", "CSV File"),
+        Kind::JsonFile { .. } => ("JSON", tr(Message::DlgJsonFile)),
+        Kind::CsvFile { .. } => ("CSV", tr(Message::DlgCsvFile)),
         Kind::HttpJson { .. } => ("HTTP", "HTTP JSON"),
         Kind::WebSocketJson { .. } => ("WS", "WebSocket JSON"),
     }
@@ -139,15 +148,18 @@ impl DataDraft {
                     .background_color(BG_ELEVATED),
             );
             let (color, label) = match &source.health {
-                DataSourceHealth::Active => (METER_GREEN, "ACTIVE".to_owned()),
-                DataSourceHealth::Idle => (TEXT_MUTED, "IDLE".to_owned()),
-                DataSourceHealth::Error(error) => (STATUS_WARN, format!("ERROR: {error}")),
+                DataSourceHealth::Active => (METER_GREEN, tr(Message::DlgStatusActive).to_owned()),
+                DataSourceHealth::Idle => (TEXT_MUTED, tr(Message::DlgStatusIdle).to_owned()),
+                DataSourceHealth::Error(error) => (
+                    STATUS_WARN,
+                    translate(Message::DlgErrorStatusDetail, &[("detail", error)]),
+                ),
             };
             let (dot, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
             ui.painter().circle_filled(dot.center(), 3.0, color);
             ui.label(mono(label).small());
             let mut enabled = source.enabled;
-            if ui.checkbox(&mut enabled, "Enabled").changed() {
+            if ui.checkbox(&mut enabled, tr(Message::DlgEnabled)).changed() {
                 let mut preset = DataSourcePreset::from(&source.redacted_for_api());
                 preset.enabled = enabled;
                 app.core(CoreCommand::UpsertDataSource { source: preset });
@@ -155,27 +167,36 @@ impl DataDraft {
         });
         ui.horizontal_wrapped(|ui| {
             let row = source.selected_row.saturating_add(1).min(source.row_count);
-            if ui.add_enabled(row > 1, Button::new("Prev")).clicked() {
+            if ui
+                .add_enabled(row > 1, Button::new(tr(Message::Prev)))
+                .clicked()
+            {
                 self.selected = Some(id);
                 app.core(CoreCommand::StepDataSourceRow { id, delta: -1 });
             }
-            ui.label(mono(format!("Row {row} / {}", source.row_count)));
+            ui.label(mono(translate(
+                Message::DlgDataSourceRow,
+                &[
+                    ("row", &row.to_string()),
+                    ("total", &source.row_count.to_string()),
+                ],
+            )));
             if ui
-                .add_enabled(row < source.row_count, Button::new("Next"))
+                .add_enabled(row < source.row_count, Button::new(tr(Message::Next)))
                 .clicked()
             {
                 self.selected = Some(id);
                 app.core(CoreCommand::StepDataSourceRow { id, delta: 1 });
             }
-            if ui.button("Refresh").clicked() {
+            if ui.button(tr(Message::Refresh)).clicked() {
                 self.selected = Some(id);
                 app.core(CoreCommand::RequestDataSourceRefresh { id });
             }
-            if ui.button("Edit").clicked() {
+            if ui.button(tr(Message::DlgEdit)).clicked() {
                 self.selected = Some(id);
                 self.form = SourceForm::edit(source);
             }
-            if ui.button("Delete").clicked()
+            if ui.button(tr(Message::DlgDelete)).clicked()
                 && app.core(CoreCommand::RemoveDataSource { id })
                 && self.form.source.id == id
             {
@@ -204,18 +225,18 @@ impl SourceForm {
     fn name_and_kind(&mut self, ui: &mut Ui) {
         ui.add_space(5.0);
         ui.strong(if self.editing {
-            "Edit Source"
+            tr(Message::DlgEditSource)
         } else {
-            "New Source"
+            tr(Message::DlgNewSource)
         });
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 TextEdit::singleline(&mut self.source.name)
-                    .hint_text("Source name")
+                    .hint_text(tr(Message::DlgSourceName))
                     .desired_width(190.0),
             );
             let active = kind_labels(&self.source.kind).1;
-            ComboBox::from_label("Type")
+            combo(Message::DlgType)
                 .selected_text(active)
                 .show_ui(ui, |ui| {
                     for kind in [
@@ -237,8 +258,8 @@ impl SourceForm {
                         Kind::WebSocketJson { url: String::new() },
                     ] {
                         let label = kind_labels(&kind).1;
-                        if ui.selectable_label(active == label, label).clicked() && active != label
-                        {
+                        let selected = discriminant(&self.source.kind) == discriminant(&kind);
+                        if ui.selectable_label(selected, label).clicked() && !selected {
                             self.source.kind = kind;
                             self.headers.clear();
                             self.request = None;
@@ -270,10 +291,10 @@ impl SourceForm {
                 ui.horizontal_wrapped(|ui| {
                     ui.add(
                         TextEdit::singleline(path)
-                            .hint_text("Local file path")
+                            .hint_text(tr(Message::DlgLocalFilePath))
                             .desired_width(300.0),
                     );
-                    if ui.button("Browse").clicked()
+                    if ui.button(tr(Message::DlgBrowse)).clicked()
                         && let Some(request) =
                             app.start_dialog(FileDialogKind::SelectDataSourceFile)
                     {
@@ -294,7 +315,7 @@ impl SourceForm {
                 header_fields(ui, &mut self.headers);
             }
             Kind::WebSocketJson { url } => {
-                url_edit(ui, url, "ws:// or wss://");
+                url_edit(ui, url, tr(Message::DlgWebSocketUrlHint));
             }
         }
         if let Kind::CsvFile {
@@ -303,7 +324,7 @@ impl SourceForm {
             ..
         } = &mut self.source.kind
         {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let label = |d: char| {
                     if d == '\t' {
                         "\\t".to_owned()
@@ -311,22 +332,22 @@ impl SourceForm {
                         d.to_string()
                     }
                 };
-                ComboBox::from_label("Delimiter")
+                combo(Message::DlgDelimiter)
                     .selected_text(label(*delimiter))
                     .show_ui(ui, |ui| {
                         for c in [',', ';', '\t', '|'] {
                             ui.selectable_value(delimiter, c, label(c));
                         }
                     });
-                ui.checkbox(has_header, "Has header row");
+                ui.checkbox(has_header, tr(Message::DlgHasHeaderRow));
             });
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .button(if self.editing {
-                    "Save Changes"
+                    tr(Message::DlgSaveChanges)
                 } else {
-                    "Add Source"
+                    tr(Message::DlgAddSource)
                 })
                 .clicked()
             {
@@ -341,16 +362,20 @@ impl SourceForm {
                     Err(error) => self.error = Some(error),
                 }
             }
-            if self.editing && ui.button("Cancel").clicked() {
+            if self.editing && ui.button(tr(Message::Cancel)).clicked() {
                 *self = Self::default();
             }
         });
         if let Some(error) = &self.error {
-            ui.colored_label(STATUS_WARN, error);
+            let message = match error {
+                FormError::Message(message) => tr(*message).to_owned(),
+                FormError::Validation(error) => validation_message(error),
+            };
+            ui.colored_label(STATUS_WARN, message);
         }
     }
 
-    fn build(&self, sources: &[DataSourceRecord]) -> Result<DataSourcePreset, String> {
+    fn build(&self, sources: &[DataSourceRecord]) -> Result<DataSourcePreset, FormError> {
         let mut source = self.source.clone();
         let previous = sources.iter().find(|s| s.id == source.id);
         if let Some(old) = previous {
@@ -363,17 +388,17 @@ impl SourceForm {
                     && !matches!(&self.source.kind,
                     Kind::HttpJson { headers: original, .. } if original.get(name).is_some_and(|v| v == REDACTED))
                 {
-                    return Err("Enter a value for the renamed header.".into());
+                    return Err(FormError::Message(Message::DlgRenamedHeaderValue));
                 }
             }
             if self.headers.iter().any(|(_, v)| v == REDACTED)
                 && !previous.is_some_and(|s| matches!(s.redacted_for_api().kind, Kind::HttpJson { url: old, .. } if old == *url)) {
-                return Err("Replace or remove masked headers before changing the URL.".into());
+                return Err(FormError::Message(Message::DlgMaskedHeaderUrl));
             }
             headers.clear();
             for (name, value) in &self.headers {
                 if headers.keys().any(|key| key.eq_ignore_ascii_case(name)) {
-                    return Err("Header names must be unique.".into());
+                    return Err(FormError::Message(Message::DlgUniqueHeaderNames));
                 }
                 headers.insert(name.clone(), value.clone());
             }
@@ -389,19 +414,20 @@ impl SourceForm {
                 (Kind::WebSocketJson { url }, Kind::WebSocketJson { .. }) => {
                     *url = "wss://redacted.invalid".into();
                 }
-                _ => return Err("Enter a name and URL.".into()),
+                _ => return Err(FormError::Message(Message::DlgEnterNameAndUrl)),
             }
-            probe.validate().map_err(|err| err.to_string())?;
+            probe.validate().map_err(FormError::Validation)?;
         } else {
-            source.validate().map_err(|err| err.to_string())?;
+            source.validate().map_err(FormError::Validation)?;
         }
         Ok(source)
     }
 }
 
 fn poll(ui: &mut Ui, ms: &mut u32, range: std::ops::RangeInclusive<u32>) {
-    ui.label("Poll interval");
-    ui.add(DragValue::new(ms).range(range).suffix(" ms"));
+    let label = ui.label(tr(Message::DlgPollInterval));
+    ui.add(DragValue::new(ms).range(range).suffix(" ms"))
+        .labelled_by(label.id);
 }
 
 fn url_edit(ui: &mut Ui, url: &mut String, hint: &str) {
@@ -415,34 +441,34 @@ fn url_edit(ui: &mut Ui, url: &mut String, hint: &str) {
 }
 
 fn header_fields(ui: &mut Ui, headers: &mut Vec<(String, String)>) {
-    ui.horizontal(|ui| {
-        ui.label("Request headers");
-        if ui.button("Add Header").clicked() {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr(Message::DlgRequestHeaders));
+        if ui.button(tr(Message::DlgAddHeader)).clicked() {
             headers.push((String::new(), String::new()));
         }
     });
     let mut remove = None;
     for (i, (key, value)) in headers.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add(
                 TextEdit::singleline(key)
-                    .hint_text("Header name")
+                    .hint_text(tr(Message::DlgHeaderName))
                     .desired_width(160.0),
             );
             if value == REDACTED {
                 ui.weak(REDACTED);
-                if ui.button("Replace").clicked() {
+                if ui.button(tr(Message::DlgReplace)).clicked() {
                     value.clear();
                 }
             } else {
                 ui.add(
                     TextEdit::singleline(value)
-                        .hint_text("Header value")
+                        .hint_text(tr(Message::DlgHeaderValue))
                         .password(true)
                         .desired_width(240.0),
                 );
             }
-            if ui.button("Remove").clicked() {
+            if ui.button(tr(Message::DlgRemove)).clicked() {
                 remove = Some(i);
             }
         });
@@ -454,27 +480,70 @@ fn header_fields(ui: &mut Ui, headers: &mut Vec<(String, String)>) {
 
 fn inspector(ui: &mut Ui, source: &DataSourceRecord) {
     ui.separator();
-    ui.strong(format!("Parsed Fields / {}", source.name));
+    ui.strong(translate(
+        Message::DlgParsedFieldsFor,
+        &[("name", &source.name)],
+    ));
     if source.preview_fields.is_empty() {
-        ui.weak("Waiting for parsed fields");
+        ui.weak(tr(Message::DlgWaitingParsedFields));
         return;
     }
     egui::ScrollArea::vertical()
         .id_salt(("preview", source.id))
         .max_height(210.0)
         .show(ui, |ui| {
+            let column_width = (ui.available_width() / 3.0).min(255.0);
             egui::Grid::new("parsed fields")
                 .striped(true)
-                .max_col_width(255.0)
+                .max_col_width(column_width)
                 .show(ui, |ui| {
                     for (key, value) in &source.preview_fields {
                         ui.add(Label::new(mono(key)).wrap());
                         ui.add(Label::new(value).wrap());
-                        if ui.small_button("Copy Selector").clicked() {
+                        if ui.small_button(tr(Message::DlgCopySelector)).clicked() {
                             ui.ctx().copy_text(key.clone());
                         }
                         ui.end_row();
                     }
                 });
         });
+}
+
+pub(super) fn validation_message(error: &CoreError) -> String {
+    let CoreError::InvalidParameter { field, detail } = error else {
+        return error.to_string();
+    };
+    let detail = match detail.as_str() {
+        "must not be blank" => tr(Message::DlgParameterBlank).to_owned(),
+        "expected a single ASCII column separator" => {
+            tr(Message::DlgInvalidCsvDelimiter).to_owned()
+        }
+        "header names and values must not contain line breaks" => {
+            tr(Message::DlgHeaderLineBreaks).to_owned()
+        }
+        "invalid or forbidden browser URL" => tr(Message::DlgInvalidBrowserUrl).to_owned(),
+        "CSS exceeds 64 KiB" => tr(Message::DlgBrowserCssLimit).to_owned(),
+        "expected http or https URL with host" => translate(
+            Message::DlgDataSourceUrlSchemes,
+            &[("first", "http"), ("second", "https")],
+        ),
+        "expected ws or wss URL with host" => translate(
+            Message::DlgDataSourceUrlSchemes,
+            &[("first", "ws"), ("second", "wss")],
+        ),
+        _ => detail
+            .split_once(" is not in ")
+            .and_then(|(value, range)| {
+                let (min, max) = range.split_once("..=")?;
+                Some(translate(
+                    Message::DlgParameterRange,
+                    &[("value", value), ("minimum", min), ("maximum", max)],
+                ))
+            })
+            .unwrap_or_else(|| detail.clone()),
+    };
+    translate(
+        Message::DlgInvalidParameter,
+        &[("field", field), ("detail", &detail)],
+    )
 }

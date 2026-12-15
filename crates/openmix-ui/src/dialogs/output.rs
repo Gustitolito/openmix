@@ -2,18 +2,19 @@ use std::path::PathBuf;
 
 use egui::Ui;
 use openmix_core::{
-    AudioBusId, CoreCommand, InputRecord, MixId, OutputRoutingSource, StreamProtocol,
+    AudioBusId, CoreCommand, InputRecord, MixId, OutputRoutingSource, StreamProtocol, StreamStatus,
     StudioSnapshot,
 };
+use openmix_i18n::Message;
 use openmix_video::{
     EncoderPreference, ExternalOutputBackendKind, OutputSinkConfig, PixelFormat, RateControlMode,
     RecordingContainer, StreamEgressProtocol, VideoCodec, VideoCommand, VideoEncodeSettings,
 };
 
-use super::text;
+use super::add::{choose, combo, protocol_name, text};
 use crate::app::StudioApp;
 use crate::backend::{ActiveModal, FileDialogKind, OutputSettingsTab};
-use crate::deck::choose;
+use crate::i18n::{format as translate, tr};
 use crate::palette::mono;
 
 const CONTAINERS: [RecordingContainer; 3] = [
@@ -31,14 +32,14 @@ impl StudioApp {
     ) {
         ui.horizontal_wrapped(|ui| {
             for (value, label) in [
-                (OutputSettingsTab::Streaming, "Streaming"),
-                (OutputSettingsTab::Recording, "Recording"),
-                (OutputSettingsTab::IsoRecord, "ISO Record"),
+                (OutputSettingsTab::Streaming, tr(Message::Stream)),
+                (OutputSettingsTab::Recording, tr(Message::Record)),
+                (OutputSettingsTab::IsoRecord, tr(Message::DlgIsoRecord)),
                 (
                     OutputSettingsTab::ExternalFullscreen,
-                    "External / Fullscreen",
+                    tr(Message::DlgExternalFullscreen),
                 ),
-                (OutputSettingsTab::Plugins, "Plugins"),
+                (OutputSettingsTab::Plugins, tr(Message::DlgPlugins)),
             ] {
                 ui.selectable_value(&mut tab, value, label);
             }
@@ -61,11 +62,13 @@ impl StudioApp {
             OutputSettingsTab::Plugins => unreachable!("plugins have separate settings"),
         }
         ui.separator();
-        ui.horizontal(|ui| {
-            if ui.button("Apply Output Settings").clicked() && self.apply_output_settings(&config) {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(tr(Message::DlgApplyOutputSettings)).clicked()
+                && self.apply_output_settings(&config)
+            {
                 self.state.open_modal = None;
             }
-            if ui.button("Reload").clicked() {
+            if ui.button(tr(Message::DlgReload)).clicked() {
                 config = self.output_settings_config(snapshot);
             }
         });
@@ -89,7 +92,7 @@ impl StudioApp {
             && !valid_camera_name(&config.external.device_or_target_name)
         {
             self.notice(crate::backend::UiNotice::FileIoError(
-                "Invalid virtual camera name".into(),
+                tr(Message::DlgInvalidCameraName).into(),
             ));
             return false;
         }
@@ -116,13 +119,27 @@ impl StudioApp {
                 continue;
             };
             ui.push_id(channel.channel, |ui| {
-                ui.collapsing(
-                    format!("Stream {} | {:?}", channel.channel, channel.status),
-                    |ui| {
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut profile.enabled, "Enabled");
+                let title = translate(
+                    Message::DlgStreamChannelStatus,
+                    &[
+                        ("channel", &channel.channel.to_string()),
+                        ("status", &stream_status_name(&channel.status)),
+                    ],
+                );
+                egui::CollapsingHeader::new(title)
+                    .id_salt("stream settings")
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(&mut profile.enabled, tr(Message::DlgEnabled));
                             let active = channel.status.is_active();
-                            if ui.button(if active { "Stop" } else { "Start" }).clicked() {
+                            if ui
+                                .button(if active {
+                                    tr(Message::PtzStop)
+                                } else {
+                                    tr(Message::DlgStart)
+                                })
+                                .clicked()
+                            {
                                 if !active {
                                     let mut config = self.output_config_for_start();
                                     let Some(current) = config.streams.get_mut(index) else {
@@ -139,10 +156,10 @@ impl StudioApp {
                                 });
                             }
                         });
-                        text(ui, "Name", &mut profile.label);
+                        text(ui, tr(Message::DlgName), &mut profile.label);
                         choose(
                             ui,
-                            "Protocol",
+                            Message::DlgProtocol,
                             &mut profile.protocol,
                             &[
                                 StreamEgressProtocol::Rtmp,
@@ -151,13 +168,15 @@ impl StudioApp {
                                 StreamEgressProtocol::SrtListener,
                                 StreamEgressProtocol::SrtRendezvous,
                             ],
+                            stream_protocol_name,
                         );
-                        text(ui, "URL", &mut profile.url);
-                        ui.horizontal(|ui| {
-                            ui.label("Stream key");
+                        text(ui, tr(Message::DlgUrl), &mut profile.url);
+                        ui.horizontal_wrapped(|ui| {
+                            let label = ui.label(tr(Message::DlgStreamKey));
                             ui.add(
                                 egui::TextEdit::singleline(&mut profile.stream_key).password(true),
-                            );
+                            )
+                            .labelled_by(label.id);
                         });
                         if matches!(
                             profile.protocol,
@@ -168,7 +187,7 @@ impl StudioApp {
                             ui.add(
                                 egui::DragValue::new(&mut profile.srt_latency_ms)
                                     .range(20..=8000)
-                                    .prefix("SRT latency ")
+                                    .prefix(tr(Message::DlgSrtLatencyPrefix))
                                     .suffix(" ms"),
                             );
                             let mut passphrase = profile.srt_passphrase.clone().unwrap_or_default();
@@ -176,7 +195,7 @@ impl StudioApp {
                                 .add(
                                     egui::TextEdit::singleline(&mut passphrase)
                                         .password(true)
-                                        .hint_text("SRT passphrase"),
+                                        .hint_text(tr(Message::DlgSrtPassphrase)),
                                 )
                                 .changed()
                             {
@@ -185,21 +204,38 @@ impl StudioApp {
                             }
                         }
                         encode_fields(ui, &mut profile.video);
-                        choose(ui, "Audio bus", &mut profile.audio_bus, &AudioBusId::ALL);
-                        route_choice(ui, "Video source", snapshot, &mut profile.video_source);
+                        choose(
+                            ui,
+                            Message::DlgAudioBus,
+                            &mut profile.audio_bus,
+                            &AudioBusId::ALL,
+                            audio_bus_name,
+                        );
+                        route_choice(
+                            ui,
+                            tr(Message::DlgVideoSource),
+                            snapshot,
+                            &mut profile.video_source,
+                        );
                         if let Some(stats) = self.backend.output_stats(channel.channel) {
-                            ui.label(mono(format!(
-                                "RTT {} | DROP {}",
-                                stats
-                                    .rtt_ms
-                                    .map_or("-".into(), |rtt| format!("{rtt:.1} ms")),
-                                stats
-                                    .frames_dropped_network
-                                    .saturating_add(stats.frames_dropped_encode)
+                            let rtt = stats.rtt_ms.map_or_else(
+                                || "-".to_owned(),
+                                |rtt| {
+                                    translate(
+                                        Message::DlgStreamRttMs,
+                                        &[("rtt", &format!("{rtt:.1}"))],
+                                    )
+                                },
+                            );
+                            let dropped = stats
+                                .frames_dropped_network
+                                .saturating_add(stats.frames_dropped_encode);
+                            ui.label(mono(translate(
+                                Message::DlgStreamStats,
+                                &[("rtt", &rtt), ("dropped", &dropped.to_string())],
                             )));
                         }
-                    },
-                );
+                    });
             });
         }
     }
@@ -213,18 +249,37 @@ impl StudioApp {
         if directory(ui, &mut recording.directory) {
             self.request_dialog(FileDialogKind::SelectRecordDirectory);
         }
-        text(ui, "Filename template", &mut recording.filename_template);
-        choose(ui, "Container", &mut recording.container, &CONTAINERS);
+        text(
+            ui,
+            tr(Message::DlgFilenameTemplate),
+            &mut recording.filename_template,
+        );
+        choose(
+            ui,
+            Message::DlgContainer,
+            &mut recording.container,
+            &CONTAINERS,
+            container_name,
+        );
         encode_fields(ui, &mut recording.video);
         choose(
             ui,
-            "Audio bus",
+            Message::DlgAudioBus,
             &mut recording.primary_audio_bus,
             &AudioBusId::ALL,
+            audio_bus_name,
         );
-        route_choice(ui, "Video source", snapshot, &mut recording.video_source);
+        route_choice(
+            ui,
+            tr(Message::DlgVideoSource),
+            snapshot,
+            &mut recording.video_source,
+        );
         if let Some(bytes) = self.backend.free_record_bytes() {
-            ui.label(mono(format!("{} MiB free", bytes / (1024 * 1024))));
+            ui.label(mono(translate(
+                Message::DlgFreeRecordingSpace,
+                &[("space", &(bytes / (1024 * 1024)).to_string())],
+            )));
         }
     }
 
@@ -233,12 +288,24 @@ impl StudioApp {
         if directory(ui, &mut iso.directory) {
             self.request_dialog(FileDialogKind::SelectIsoDirectory);
         }
-        choose(ui, "Container", &mut iso.container, &CONTAINERS);
-        ui.checkbox(&mut iso.prefer_stream_copy, "Prefer stream copy");
-        ui.checkbox(&mut iso.include_input_audio, "Record input audio");
+        choose(
+            ui,
+            Message::DlgContainer,
+            &mut iso.container,
+            &CONTAINERS,
+            container_name,
+        );
+        ui.checkbox(
+            &mut iso.prefer_stream_copy,
+            tr(Message::DlgPreferStreamCopy),
+        );
+        ui.checkbox(
+            &mut iso.include_input_audio,
+            tr(Message::DlgRecordInputAudio),
+        );
         ui.checkbox(
             &mut iso.include_master_audio_track,
-            "Record Master reference track",
+            tr(Message::DlgRecordMasterReference),
         );
         encode_fields(ui, &mut iso.video);
         ui.separator();
@@ -249,7 +316,13 @@ impl StudioApp {
             if ui
                 .checkbox(
                     &mut selected,
-                    format!("#{} {}", input.slot.get(), input.title),
+                    translate(
+                        Message::DlgInputSlotTitle,
+                        &[
+                            ("slot", &input.slot.get().to_string()),
+                            ("title", &input.title),
+                        ],
+                    ),
                 )
                 .changed()
             {
@@ -272,7 +345,7 @@ impl StudioApp {
         snapshot: &StudioSnapshot,
         external: &mut openmix_video::ExternalOutputConfig,
     ) {
-        ui.heading("Virtual Camera");
+        ui.heading(tr(Message::DlgVirtualCamera));
         let enabled = self.backend.output_config().is_none_or(|current| {
             current.external.backend == ExternalOutputBackendKind::VirtualCamera
         });
@@ -280,22 +353,40 @@ impl StudioApp {
         let active = enabled && state.active;
         if active {
             let backend = if state.active_backend.is_empty() {
-                "Starting"
+                tr(Message::DlgStarting)
             } else if cfg!(windows) {
                 "windows-shm-dshow"
             } else {
                 "linux-shm-v4l2"
             };
-            ui.label(format!("ACTIVE | {} frames | {backend}", state.frames_sent));
+            ui.label(translate(
+                Message::DlgVirtualCameraStatus,
+                &[
+                    ("frames", &state.frames_sent.to_string()),
+                    ("backend", backend),
+                ],
+            ));
             if let Some(error) = &state.last_error {
-                ui.label(error);
+                ui.label(translate(
+                    Message::DlgVirtualCameraError,
+                    &[("detail", error)],
+                ));
             }
         } else {
-            ui.label("STOPPED");
+            ui.label(tr(Message::DlgStatusStopped));
         }
-        route_choice(ui, "Source Route", snapshot, &mut external.video_source);
-        text(ui, "Friendly Name", &mut external.device_or_target_name);
-        egui::ComboBox::from_label("Pixel Format")
+        route_choice(
+            ui,
+            tr(Message::DlgSourceRoute),
+            snapshot,
+            &mut external.video_source,
+        );
+        text(
+            ui,
+            tr(Message::DlgFriendlyName),
+            &mut external.device_or_target_name,
+        );
+        combo(Message::DlgCameraPixelFormat)
             .selected_text(camera_pixel_label(external.pixel_format))
             .show_ui(ui, |ui| {
                 for format in [PixelFormat::Nv12, PixelFormat::Yuy2, PixelFormat::Bgra8] {
@@ -307,13 +398,13 @@ impl StudioApp {
                 }
             });
         if active {
-            if ui.button("Stop Virtual Camera").clicked() {
+            if ui.button(tr(Message::DlgStopVirtualCamera)).clicked() {
                 self.core(CoreCommand::SetExternalOutput { active: false });
             }
         } else if ui
             .add_enabled(
                 valid_camera_name(&external.device_or_target_name),
-                egui::Button::new("Start Virtual Camera"),
+                egui::Button::new(tr(Message::DlgStartVirtualCamera)),
             )
             .clicked()
             && self.video(VideoCommand::UpdateExternalOutputConfig {
@@ -331,17 +422,17 @@ impl StudioApp {
     #[cfg(windows)]
     fn virtual_camera_driver(&mut self, ui: &mut Ui) {
         let registered = self.backend.virtual_camera_registered();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(if registered {
-                "Driver: Registered (HKCU)"
+                tr(Message::DlgDriverRegistered)
             } else {
-                "Driver: Not registered"
+                tr(Message::DlgDriverNotRegistered)
             });
             if ui
                 .button(if registered {
-                    "Unregister Driver"
+                    tr(Message::DlgUnregisterDriver)
                 } else {
-                    "Register DirectShow Driver"
+                    tr(Message::DlgRegisterDirectShowDriver)
                 })
                 .clicked()
             {
@@ -351,7 +442,10 @@ impl StudioApp {
                     self.backend.register_virtual_camera()
                 };
                 if let Err(error) = result {
-                    self.notice(crate::backend::UiNotice::FileIoError(error));
+                    self.notice(crate::backend::UiNotice::FileIoError(translate(
+                        Message::DlgVirtualCameraDriverError,
+                        &[("detail", &error)],
+                    )));
                 }
             }
         });
@@ -361,7 +455,7 @@ impl StudioApp {
         let external = &mut config.external;
         choose(
             ui,
-            "External sink",
+            Message::DlgExternalSink,
             &mut external.backend,
             &[
                 ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Ndi),
@@ -369,26 +463,32 @@ impl StudioApp {
                 ExternalOutputBackendKind::HardwareSdiPlugin,
                 ExternalOutputBackendKind::NullMemorySink,
             ],
+            external_backend_name,
         );
         if external.backend == ExternalOutputBackendKind::VirtualCamera {
             self.virtual_camera_panel(ui, snapshot, external);
         } else {
-            text(ui, "Device or target", &mut external.device_or_target_name);
+            text(
+                ui,
+                tr(Message::DlgDeviceOrTarget),
+                &mut external.device_or_target_name,
+            );
             route_choice(
                 ui,
-                "External video source",
+                tr(Message::DlgExternalVideoSource),
                 snapshot,
                 &mut external.video_source,
             );
             choose(
                 ui,
-                "External audio bus",
+                Message::DlgExternalAudioBus,
                 &mut external.audio_bus,
                 &AudioBusId::ALL,
+                audio_bus_name,
             );
             choose(
                 ui,
-                "Pixel format",
+                Message::DlgPixelFormat,
                 &mut external.pixel_format,
                 &[
                     PixelFormat::Nv12,
@@ -396,16 +496,24 @@ impl StudioApp {
                     PixelFormat::Rgba8,
                     PixelFormat::Bgra8,
                 ],
+                |format| format!("{format:?}"),
             );
         }
         let fullscreen = &snapshot.outputs.fullscreen;
         for (output_index, active) in [(1, fullscreen.active), (2, fullscreen.output_2_active)] {
             ui.push_id(output_index, |ui| {
                 ui.separator();
-                ui.horizontal(|ui| {
-                    ui.heading(format!("Fullscreen Display {output_index}"));
+                ui.horizontal_wrapped(|ui| {
+                    ui.heading(translate(
+                        Message::DlgFullscreenDisplay,
+                        &[("number", &output_index.to_string())],
+                    ));
                     if ui
-                        .button(if active { "Deactivate" } else { "Activate" })
+                        .button(if active {
+                            tr(Message::DlgDeactivate)
+                        } else {
+                            tr(Message::DlgActivate)
+                        })
                         .clicked()
                     {
                         self.core(CoreCommand::SetFullscreen {
@@ -429,22 +537,22 @@ fn camera_pixel_label(format: PixelFormat) -> &'static str {
         PixelFormat::Nv12 => "NV12",
         PixelFormat::Yuy2 => "YUY2",
         PixelFormat::Bgra8 => "BGRA8",
-        _ => "Select Pixel Format",
+        _ => tr(Message::DlgSelectPixelFormat),
     }
 }
 
 fn directory(ui: &mut Ui, directory: &mut PathBuf) -> bool {
     let mut value = directory.to_string_lossy().into_owned();
-    if text(ui, "Directory", &mut value) {
+    if text(ui, tr(Message::DlgDirectory), &mut value) {
         *directory = value.into();
     }
-    ui.button("Browse directory...").clicked()
+    ui.button(tr(Message::DlgBrowseDirectory)).clicked()
 }
 
 fn encode_fields(ui: &mut Ui, video: &mut VideoEncodeSettings) {
     choose(
         ui,
-        "Encoder",
+        Message::DlgEncoder,
         &mut video.encoder,
         &[
             EncoderPreference::AutoHw,
@@ -454,10 +562,11 @@ fn encode_fields(ui: &mut Ui, video: &mut VideoEncodeSettings) {
             EncoderPreference::Vaapi,
             EncoderPreference::Software,
         ],
+        encoder_name,
     );
     choose(
         ui,
-        "Codec",
+        Message::DlgCodec,
         &mut video.codec,
         &[
             VideoCodec::H264,
@@ -465,15 +574,19 @@ fn encode_fields(ui: &mut Ui, video: &mut VideoEncodeSettings) {
             VideoCodec::Av1,
             VideoCodec::ProRes422,
         ],
+        |codec| format!("{codec:?}"),
     );
     ui.add(
         egui::DragValue::new(&mut video.bitrate_kbps)
             .range(200..=250_000)
-            .prefix("Bitrate ")
+            .prefix(tr(Message::DlgBitratePrefix))
             .suffix(" kbps"),
     );
     let mut quality = matches!(video.rate_control, RateControlMode::Crf { .. });
-    if ui.checkbox(&mut quality, "Constant quality").changed() {
+    if ui
+        .checkbox(&mut quality, tr(Message::DlgConstantQuality))
+        .changed()
+    {
         video.rate_control = if quality {
             RateControlMode::Crf { crf: 23 }
         } else {
@@ -492,18 +605,18 @@ pub(crate) fn route_choice(
     source: &mut OutputRoutingSource,
 ) -> bool {
     let original = *source;
-    egui::ComboBox::from_label(label)
+    egui::ComboBox::new("output route", label)
         .selected_text(route_name(snapshot, *source))
         .show_ui(ui, |ui| {
-            for (route, name) in [
-                (OutputRoutingSource::Program, "Program"),
-                (OutputRoutingSource::Preview, "Preview"),
-                (OutputRoutingSource::Multiview, "Multiview"),
-                (OutputRoutingSource::Mix(MixId::Mix2), "Mix 2"),
-                (OutputRoutingSource::Mix(MixId::Mix3), "Mix 3"),
-                (OutputRoutingSource::Mix(MixId::Mix4), "Mix 4"),
+            for route in [
+                OutputRoutingSource::Program,
+                OutputRoutingSource::Preview,
+                OutputRoutingSource::Multiview,
+                OutputRoutingSource::Mix(MixId::Mix2),
+                OutputRoutingSource::Mix(MixId::Mix3),
+                OutputRoutingSource::Mix(MixId::Mix4),
             ] {
-                ui.selectable_value(source, route, name);
+                ui.selectable_value(source, route, route_name(snapshot, route));
             }
             for input in &snapshot.inputs {
                 ui.selectable_value(
@@ -520,12 +633,86 @@ pub(crate) fn route_name(snapshot: &StudioSnapshot, source: OutputRoutingSource)
     match source {
         OutputRoutingSource::Input(id) => snapshot
             .input_by_id(id)
-            .map_or_else(|| "None".into(), input_route_name),
-        OutputRoutingSource::Mix(mix) => format!("Mix {}", mix.index() + 1),
-        _ => format!("{source:?}"),
+            .map_or_else(|| tr(Message::DlgNone).into(), input_route_name),
+        OutputRoutingSource::Mix(mix) => mix_name(mix),
+        OutputRoutingSource::Program => tr(Message::Program).to_owned(),
+        OutputRoutingSource::Preview => tr(Message::Preview).to_owned(),
+        OutputRoutingSource::Multiview => tr(Message::DlgMultiview).to_owned(),
     }
 }
 
 fn input_route_name(input: &InputRecord) -> String {
-    format!("Input #{} {}", input.slot.get(), input.title)
+    translate(
+        Message::DlgInputRoute,
+        &[
+            ("slot", &input.slot.get().to_string()),
+            ("title", &input.title),
+        ],
+    )
+}
+
+pub(super) fn mix_name(mix: MixId) -> String {
+    translate(
+        Message::DlgMixNumber,
+        &[("number", &(mix.index() + 1).to_string())],
+    )
+}
+
+fn stream_status_name(status: &StreamStatus) -> String {
+    match status {
+        StreamStatus::Stopped => tr(Message::DlgStreamStopped).to_owned(),
+        StreamStatus::Connecting => tr(Message::DlgStreamConnecting).to_owned(),
+        StreamStatus::Live => tr(Message::ReplayLive).to_owned(),
+        StreamStatus::Reconnecting { attempt } => translate(
+            Message::DlgStreamReconnecting,
+            &[("attempt", &attempt.to_string())],
+        ),
+        StreamStatus::Error(detail) => translate(Message::DlgStreamError, &[("detail", detail)]),
+    }
+}
+
+fn stream_protocol_name(protocol: StreamEgressProtocol) -> &'static str {
+    match protocol {
+        StreamEgressProtocol::Rtmp => "Rtmp",
+        StreamEgressProtocol::Rtmps => "Rtmps",
+        StreamEgressProtocol::SrtCaller => tr(Message::DlgSrtCaller),
+        StreamEgressProtocol::SrtListener => tr(Message::DlgSrtListener),
+        StreamEgressProtocol::SrtRendezvous => tr(Message::DlgSrtRendezvous),
+    }
+}
+
+fn container_name(container: RecordingContainer) -> String {
+    match container {
+        RecordingContainer::FragmentedMp4 => tr(Message::DlgFragmentedMp4).to_owned(),
+        _ => format!("{container:?}"),
+    }
+}
+
+fn encoder_name(encoder: EncoderPreference) -> String {
+    match encoder {
+        EncoderPreference::AutoHw => tr(Message::DlgAutoHardwareEncoder).to_owned(),
+        EncoderPreference::Software => tr(Message::DlgSoftwareEncoder).to_owned(),
+        _ => format!("{encoder:?}"),
+    }
+}
+
+fn audio_bus_name(bus: AudioBusId) -> String {
+    match bus {
+        AudioBusId::Master => tr(Message::DlgMasterBus).to_owned(),
+        _ => translate(Message::DlgAudioBusChoice, &[("bus", bus.wire_token())]),
+    }
+}
+
+fn external_backend_name(backend: ExternalOutputBackendKind) -> String {
+    match backend {
+        ExternalOutputBackendKind::VirtualCamera => tr(Message::DlgVirtualCameraBackend).to_owned(),
+        ExternalOutputBackendKind::HardwareSdiPlugin => {
+            tr(Message::DlgHardwareSdiBackend).to_owned()
+        }
+        ExternalOutputBackendKind::NetworkPlugin(protocol) => translate(
+            Message::DlgNetworkPluginBackend,
+            &[("protocol", protocol_name(protocol))],
+        ),
+        ExternalOutputBackendKind::NullMemorySink => tr(Message::DlgNullMemorySink).to_owned(),
+    }
 }

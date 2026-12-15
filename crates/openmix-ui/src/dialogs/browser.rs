@@ -4,9 +4,11 @@ use openmix_core::{
     BrowserKeyEvent, BrowserMouseButton, BrowserMouseEvent, CoreCommand, InputId,
     InputSourceConfig, StudioSnapshot, WebBrowserConfig,
 };
+use openmix_i18n::Message;
 use openmix_video::VideoCommand;
 
-use crate::{app::StudioApp, backend::UiNotice};
+use super::data::validation_message;
+use crate::{app::StudioApp, backend::UiNotice, i18n::tr};
 
 #[derive(Debug)]
 pub(crate) struct BrowserDraft {
@@ -20,7 +22,7 @@ impl StudioApp {
         let Some(InputSourceConfig::WebBrowser(saved)) =
             snapshot.input_by_id(id).map(|record| &record.source)
         else {
-            ui.label("Browser input is unavailable");
+            ui.label(tr(Message::DlgBrowserUnavailable));
             return;
         };
         let mut draft = self
@@ -32,13 +34,15 @@ impl StudioApp {
                 config: saved.clone(),
                 text: String::new(),
             });
-        ui.horizontal(|ui| {
-            ui.label("URL");
-            let address = ui.add(
-                egui::TextEdit::singleline(&mut draft.config.url)
-                    .desired_width((ui.available_width() - 100.).max(80.)),
-            );
-            if ui.button("Go").clicked()
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label(tr(Message::DlgUrl));
+            let address = ui
+                .add(
+                    egui::TextEdit::singleline(&mut draft.config.url)
+                        .desired_width(ui.available_width().min(380.0)),
+                )
+                .labelled_by(label.id);
+            if ui.button(tr(Message::DlgBrowserGo)).clicked()
                 || (address.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)))
             {
                 self.apply_browser(
@@ -49,15 +53,15 @@ impl StudioApp {
                     },
                 );
             }
-            if ui.button("Reload").clicked() {
+            if ui.button(tr(Message::DlgReload)).clicked() {
                 self.video(VideoCommand::BrowserReload { id });
             }
         });
         self.browser_preview(ui, id);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let field = ui.text_edit_singleline(&mut draft.text);
             let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            if (ui.button("Send Text").clicked() || enter)
+            if (ui.button(tr(Message::DlgSendText)).clicked() || enter)
                 && !draft.text.is_empty()
                 && self.video(VideoCommand::BrowserKey {
                     id,
@@ -71,7 +75,7 @@ impl StudioApp {
             }
         });
         browser_options(ui, &mut draft.config);
-        if ui.button("Apply").clicked() {
+        if ui.button(tr(Message::Apply)).clicked() {
             self.apply_browser(id, draft.config.clone());
         }
         self.browser = Some(draft);
@@ -82,7 +86,7 @@ impl StudioApp {
             Ok(()) => {
                 self.core(CoreCommand::UpdateWebBrowserConfig { id, config });
             }
-            Err(error) => self.notice(UiNotice::FileIoError(error.to_string())),
+            Err(error) => self.notice(UiNotice::FileIoError(validation_message(&error))),
         }
     }
 
@@ -91,7 +95,7 @@ impl StudioApp {
         let Some(surface) = self.surfaces.get(target) else {
             let (rect, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 180.), Sense::hover());
-            self.paint_surface(ui, rect, target, "No browser preview");
+            self.paint_surface(ui, rect, target, tr(Message::DlgNoBrowserPreview));
             return;
         };
         let width = f32::from(u16::try_from(surface.width).unwrap_or(u16::MAX));
@@ -105,7 +109,7 @@ impl StudioApp {
             ui.scope_id().with(("browser-preview", id)),
             Sense::click(),
         );
-        self.paint_surface(ui, image, target, "No browser preview");
+        self.paint_surface(ui, image, target, tr(Message::DlgNoBrowserPreview));
         let Some(pos) = ui
             .input(|input| input.pointer.hover_pos())
             .filter(|pos| image.contains(*pos))
@@ -163,16 +167,23 @@ impl StudioApp {
 
 pub(super) fn browser_options(ui: &mut Ui, config: &mut WebBrowserConfig) {
     ui.add(egui::Slider::new(&mut config.fps, 1..=60).text("FPS"));
-    ui.checkbox(&mut config.transparent_background, "Transparent Alpha");
-    ui.checkbox(&mut config.refresh_on_program, "Refresh on Program");
+    ui.checkbox(
+        &mut config.transparent_background,
+        tr(Message::DlgTransparentAlpha),
+    );
+    ui.checkbox(
+        &mut config.refresh_on_program,
+        tr(Message::DlgRefreshOnProgram),
+    );
     ui.checkbox(
         &mut config.shutdown_when_not_visible,
-        "Shutdown when Hidden",
+        tr(Message::DlgShutdownWhenHidden),
     );
-    ui.label("Custom CSS");
+    let label = ui.label(tr(Message::DlgCustomCss));
     ui.add(
         egui::TextEdit::multiline(&mut config.custom_css)
             .desired_rows(4)
             .desired_width(f32::INFINITY),
-    );
+    )
+    .labelled_by(label.id);
 }

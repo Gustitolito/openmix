@@ -6,12 +6,15 @@ use openmix_core::{
     CallVideoPreset, CoreCommand, InputId, InputSourceConfig, MixId, OutputRoutingSource,
     StudioSnapshot,
 };
+use openmix_i18n::Message;
 use openmix_video::{CallServerConfig, VideoCommand};
 
-use super::text;
+use super::add::{combo, text};
+use super::output::mix_name;
 use crate::{
     app::StudioApp,
     backend::ActiveModal,
+    i18n::{format as translate, tr},
     palette::{BORDER_FOCUS, METER_GREEN, STATUS_WARN, TALLY_PROGRAM, TEXT_MUTED, mono},
 };
 
@@ -28,7 +31,7 @@ impl StudioApp {
         call_status(ui, status);
         ui.horizontal_wrapped(|ui| {
             self.copy_call_link(ui, id, status.join_url.as_ref());
-            if ui.button("Call").clicked() {
+            if ui.button(tr(Message::DlgCall)).clicked() {
                 self.call_server_draft = self.call_server.clone();
                 if self.call_server_draft.server_url.is_empty() {
                     self.call_server_draft
@@ -57,7 +60,10 @@ impl StudioApp {
         ui.horizontal_wrapped(|ui| {
             self.copy_call_link(ui, id, status.join_url.as_ref());
             if ui
-                .add_enabled(status.join_url.is_some(), Button::new("Rotate Link"))
+                .add_enabled(
+                    status.join_url.is_some(),
+                    Button::new(tr(Message::DlgRotateLink)),
+                )
                 .clicked()
             {
                 self.video(VideoCommand::RotateCallInvite { id });
@@ -65,18 +71,20 @@ impl StudioApp {
             if ui
                 .add_enabled(
                     status.guest_display_name.is_some(),
-                    Button::new("Kick Guest"),
+                    Button::new(tr(Message::DlgKickGuest)),
                 )
                 .clicked()
             {
                 self.video(VideoCommand::KickCallGuest { id });
             }
         });
-        text(ui, "Director Cue", &mut self.call_cue);
+        text(ui, tr(Message::DlgDirectorCue), &mut self.call_cue);
         let can_send = status.guest_display_name.is_some()
             && !self.call_cue.trim().is_empty()
             && self.call_cue.chars().count() <= 240;
-        if ui.add_enabled(can_send, Button::new("Send Cue")).clicked()
+        if ui
+            .add_enabled(can_send, Button::new(tr(Message::DlgSendCue)))
+            .clicked()
             && self.video(VideoCommand::SendCallCue {
                 id,
                 text: self.call_cue.clone(),
@@ -115,13 +123,13 @@ impl StudioApp {
 
         ui.separator();
         let draft = &mut self.call_server_draft;
-        text(ui, "Call Server URL", &mut draft.server_url);
+        text(ui, tr(Message::DlgCallServerUrl), &mut draft.server_url);
         draft.server_url.trim().clone_into(&mut updated.server_url);
         let update = ui
-            .horizontal(|ui| {
+            .horizontal_wrapped(|ui| {
                 host_key_field(ui, &mut draft.host_api_key);
                 let valid = updated.validate().is_ok() && !draft.host_api_key.trim().is_empty();
-                ui.add_enabled(valid, Button::new("Update Call Server"))
+                ui.add_enabled(valid, Button::new(tr(Message::DlgUpdateCallServer)))
                     .clicked()
             })
             .inner;
@@ -158,9 +166,9 @@ impl StudioApp {
         let label = if remaining > 0.0 {
             ui.ctx()
                 .request_repaint_after(Duration::from_secs_f64(remaining));
-            "Copied!"
+            tr(Message::DlgCopied)
         } else {
-            "Copy Link"
+            tr(Message::DlgCopyLink)
         };
         if ui.add_enabled(url.is_some(), Button::new(label)).clicked()
             && let Some(url) = url
@@ -174,31 +182,41 @@ impl StudioApp {
 
 fn call_status(ui: &mut Ui, status: &CallRuntimeStatus) {
     let (label, color) = match &status.state {
-        CallConnectionState::Idle => ("IDLE", TEXT_MUTED),
-        CallConnectionState::ConnectingSignaling => ("SIGNALLING", BORDER_FOCUS),
-        CallConnectionState::WaitingForGuest => ("WAITING", BORDER_FOCUS),
-        CallConnectionState::Negotiating => ("NEGOTIATING", STATUS_WARN),
-        CallConnectionState::Connected => ("LIVE", METER_GREEN),
-        CallConnectionState::Reconnecting { .. } => ("RECONNECT", STATUS_WARN),
-        CallConnectionState::Error(_) => ("ERROR", TALLY_PROGRAM),
+        CallConnectionState::Idle => (tr(Message::DlgStatusIdle), TEXT_MUTED),
+        CallConnectionState::ConnectingSignaling => (tr(Message::DlgCallSignalling), BORDER_FOCUS),
+        CallConnectionState::WaitingForGuest => (tr(Message::DlgCallWaiting), BORDER_FOCUS),
+        CallConnectionState::Negotiating => (tr(Message::DlgCallNegotiating), STATUS_WARN),
+        CallConnectionState::Connected => (tr(Message::Live), METER_GREEN),
+        CallConnectionState::Reconnecting { .. } => (tr(Message::DlgCallReconnect), STATUS_WARN),
+        CallConnectionState::Error(_) => (tr(Message::DlgStatusError), TALLY_PROGRAM),
     };
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let (dot, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
         ui.painter().circle_filled(dot.center(), 3.0, color);
         ui.label(mono(label).strong());
     });
     if let Some(name) = &status.guest_display_name {
-        ui.add(egui::Label::new(name).truncate());
+        ui.add(egui::Label::new(name).truncate())
+            .on_hover_text(name);
     }
     let mut telemetry = Vec::new();
     if let Some(rtt) = status.rtt_ms {
-        telemetry.push(format!("RTT {rtt:.0}ms"));
+        telemetry.push(translate(
+            Message::DlgCallRtt,
+            &[("rtt", &format!("{rtt:.0}"))],
+        ));
     }
     if let Some(loss) = status.packet_loss_pct {
-        telemetry.push(format!("Loss {loss:.1}%"));
+        telemetry.push(translate(
+            Message::DlgCallLoss,
+            &[("loss", &format!("{loss:.1}"))],
+        ));
     }
     if let Some(bitrate) = status.rx_bitrate_kbps {
-        telemetry.push(format!("{:.1} Mbps", f64::from(bitrate) / 1000.0));
+        telemetry.push(translate(
+            Message::DlgCallBitrate,
+            &[("bitrate", &format!("{:.1}", f64::from(bitrate) / 1000.0))],
+        ));
     }
     if !telemetry.is_empty() {
         ui.label(mono(telemetry.join(" | ")));
@@ -206,27 +224,28 @@ fn call_status(ui: &mut Ui, status: &CallRuntimeStatus) {
     if status.guest_audio_muted || status.guest_video_muted {
         ui.horizontal_wrapped(|ui| {
             if status.guest_audio_muted {
-                ui.label("MIC OFF");
+                ui.label(tr(Message::DlgMicOff));
             }
             if status.guest_video_muted {
-                ui.label("CAM OFF");
+                ui.label(tr(Message::DlgCamOff));
             }
         });
     }
 }
 
 pub(super) fn server_fields(ui: &mut Ui, config: &mut CallServerConfig) {
-    text(ui, "Call Server URL", &mut config.server_url);
-    ui.horizontal(|ui| host_key_field(ui, &mut config.host_api_key));
+    text(ui, tr(Message::DlgCallServerUrl), &mut config.server_url);
+    ui.horizontal_wrapped(|ui| host_key_field(ui, &mut config.host_api_key));
 }
 
 fn host_key_field(ui: &mut Ui, key: &mut String) {
-    ui.label("Host API Key");
+    let label = ui.label(tr(Message::DlgHostApiKey));
     ui.add(
         TextEdit::singleline(key)
             .password(true)
             .desired_width(180.0),
-    );
+    )
+    .labelled_by(label.id);
 }
 
 pub(super) fn return_fields(ui: &mut Ui, call: &mut CallSourceConfig) {
@@ -238,14 +257,14 @@ pub(super) fn return_fields(ui: &mut Ui, call: &mut CallSourceConfig) {
         Mix(MixId::Mix3),
         Mix(MixId::Mix4),
     ];
-    egui::ComboBox::from_label("Return Video")
+    combo(Message::DlgReturnVideo)
         .selected_text(video_label(call.return_video))
         .show_ui(ui, |ui| {
             for route in routes {
                 ui.selectable_value(&mut call.return_video, route, video_label(route));
             }
         });
-    egui::ComboBox::from_label("Return Audio")
+    combo(Message::DlgReturnAudio)
         .selected_text(audio_label(call.return_audio))
         .show_ui(ui, |ui| {
             for audio in AudioBusId::ALL
@@ -257,7 +276,7 @@ pub(super) fn return_fields(ui: &mut Ui, call: &mut CallSourceConfig) {
                 ui.selectable_value(&mut call.return_audio, audio, audio_label(audio));
             }
         });
-    egui::ComboBox::from_label("Return Quality")
+    combo(Message::DlgReturnQuality)
         .selected_text(quality_label(call.return_video_preset))
         .show_ui(ui, |ui| {
             for preset in [
@@ -268,31 +287,37 @@ pub(super) fn return_fields(ui: &mut Ui, call: &mut CallSourceConfig) {
                 ui.selectable_value(&mut call.return_video_preset, preset, quality_label(preset));
             }
         });
-    ui.checkbox(&mut call.relay_only, "Force TURN Relay (Hide Studio IP)");
+    ui.checkbox(&mut call.relay_only, tr(Message::DlgForceTurnRelay));
 }
 
-const fn video_label(route: OutputRoutingSource) -> &'static str {
+fn video_label(route: OutputRoutingSource) -> String {
     match route {
-        OutputRoutingSource::Program | OutputRoutingSource::Mix(MixId::Main) => "Program",
-        OutputRoutingSource::Preview => "Preview",
-        OutputRoutingSource::Mix(MixId::Mix2) => "Mix 2",
-        OutputRoutingSource::Mix(MixId::Mix3) => "Mix 3",
-        OutputRoutingSource::Mix(MixId::Mix4) => "Mix 4",
-        OutputRoutingSource::Multiview => "Multiview",
-        OutputRoutingSource::Input(_) => "Input",
+        OutputRoutingSource::Program | OutputRoutingSource::Mix(MixId::Main) => {
+            tr(Message::Program)
+        }
+        OutputRoutingSource::Preview => tr(Message::Preview),
+        OutputRoutingSource::Mix(mix) => return mix_name(mix),
+        OutputRoutingSource::Multiview => tr(Message::DlgMultiview),
+        OutputRoutingSource::Input(_) => tr(Message::DlgInput),
     }
+    .to_owned()
 }
 
 fn audio_label(audio: CallReturnAudio) -> String {
-    let (mode, bus) = match audio {
-        CallReturnAudio::MixMinus { bus } => ("Mix-Minus", bus),
-        CallReturnAudio::Bus { bus } => ("Bus", bus),
-        CallReturnAudio::Muted => return "Muted".into(),
-    };
-    match (audio, bus) {
-        (_, AudioBusId::Master) => format!("{mode} (Master)"),
-        (CallReturnAudio::MixMinus { .. }, _) => format!("{mode} (Bus {})", bus.wire_token()),
-        _ => format!("{mode} ({})", bus.wire_token()),
+    match audio {
+        CallReturnAudio::MixMinus {
+            bus: AudioBusId::Master,
+        } => tr(Message::DlgCallMixMinusMaster).to_owned(),
+        CallReturnAudio::Bus {
+            bus: AudioBusId::Master,
+        } => tr(Message::DlgCallMasterBus).to_owned(),
+        CallReturnAudio::MixMinus { bus } => {
+            translate(Message::DlgCallMixMinusBus, &[("bus", bus.wire_token())])
+        }
+        CallReturnAudio::Bus { bus } => {
+            translate(Message::DlgCallBus, &[("bus", bus.wire_token())])
+        }
+        CallReturnAudio::Muted => tr(Message::DlgMuted).to_owned(),
     }
 }
 

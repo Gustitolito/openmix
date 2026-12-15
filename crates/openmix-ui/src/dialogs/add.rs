@@ -1,21 +1,21 @@
 use std::path::Path;
 
-use egui::Ui;
+use egui::{ComboBox, Ui, WidgetText};
 use openmix_core::{
     AppAudioTarget, CallReturnAudio, CallSourceConfig, CallVideoPreset, CoreCommand, FrameRate,
     InputCategory, InputId, InputSourceConfig, MixId, OutputRoutingSource, PlaylistEntry,
     ReplayChannel, ReplayInputConfig, ScreenCaptureTarget, StreamProtocol, StudioSnapshot,
     TestPatternKind, TitleAnimationKind, TitleConfig, title::BUILTIN_TITLE_TEMPLATE_CATALOG,
 };
+use openmix_i18n::Message;
 use openmix_video::{CallServerConfig, TitleTemplateSchema, VideoCommand};
 
 use super::call::{return_fields, server_fields};
-use super::replay::{channel_label, replay_input, replay_title};
-use super::title::{Template, animation_picker, template_name};
-use super::{input_choice, text};
+use super::replay::{replay_input, replay_title};
+use super::title::Template;
 use crate::app::StudioApp;
 use crate::backend::{CaptureDeviceOption, FileDialogKind};
-use crate::deck::choose;
+use crate::i18n::{format as translate, tr};
 use crate::palette::CATEGORIES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,19 +35,19 @@ enum SourceGroup {
 }
 
 impl SourceGroup {
-    const ALL: [(Self, &'static str); 12] = [
-        (Self::Pattern, "Color / Test Pattern"),
-        (Self::Media, "Video / Media File"),
-        (Self::Image, "Image / Sequence"),
-        (Self::Audio, "Audio Input"),
-        (Self::Browser, "Web Browser"),
-        (Self::Capture, "Capture Device"),
-        (Self::Screen, "Screen / Window"),
-        (Self::Network, "Network / Plugin"),
-        (Self::Call, "OpenMix Call"),
-        (Self::Replay, "Replay"),
-        (Self::Title, "Title / Graphic"),
-        (Self::Virtual, "Virtual / Mix"),
+    const ALL: [(Self, Message); 12] = [
+        (Self::Pattern, Message::DlgSourceGroupPattern),
+        (Self::Media, Message::DlgSourceGroupMedia),
+        (Self::Image, Message::DlgSourceGroupImage),
+        (Self::Audio, Message::DlgSourceGroupAudio),
+        (Self::Browser, Message::DlgWebBrowser),
+        (Self::Capture, Message::DlgCaptureDevice),
+        (Self::Screen, Message::DlgSourceGroupScreen),
+        (Self::Network, Message::DlgSourceGroupNetwork),
+        (Self::Call, Message::DlgOpenMixCall),
+        (Self::Replay, Message::Replay),
+        (Self::Title, Message::DlgSourceGroupTitle),
+        (Self::Virtual, Message::DlgSourceGroupVirtual),
     ];
     const fn modes(self) -> &'static [SourceMode] {
         use SourceMode::{
@@ -251,7 +251,7 @@ impl StudioApp {
                 ui.set_width(174.0);
                 for (group, label) in SourceGroup::ALL {
                     if ui
-                        .selectable_label(self.added.group == group, label)
+                        .selectable_label(self.added.group == group, tr(label))
                         .clicked()
                         && self.added.group != group
                     {
@@ -270,7 +270,13 @@ impl StudioApp {
                 if self.added.group == SourceGroup::Audio {
                     audio_mode(ui, &mut mode);
                 } else if self.added.group.modes().len() > 1 {
-                    choose(ui, "Source type", &mut mode, self.added.group.modes());
+                    choose(
+                        ui,
+                        Message::DlgSourceType,
+                        &mut mode,
+                        self.added.group.modes(),
+                        source_mode_name,
+                    );
                 }
                 if mode != self.added.mode {
                     self.added.change_mode(mode);
@@ -281,13 +287,19 @@ impl StudioApp {
                 if let InputSourceConfig::Replay(config) = &mut self.added.source {
                     replay_source_form(ui, snapshot, config, &mut self.added.title);
                 } else {
-                    text(ui, "Title", &mut self.added.title);
+                    text(ui, tr(Message::DlgTitle), &mut self.added.title);
                 }
                 let categories = [InputCategory::None]
                     .into_iter()
                     .chain(CATEGORIES)
                     .collect::<Vec<_>>();
-                choose(ui, "Category color", &mut self.added.category, &categories);
+                choose(
+                    ui,
+                    Message::DlgCategoryColor,
+                    &mut self.added.category,
+                    &categories,
+                    category_name,
+                );
                 let (browse, enumerate) = self.add_source_fields(ui, snapshot);
                 picker = browse;
                 refresh |= enumerate;
@@ -306,8 +318,8 @@ impl StudioApp {
             }
         }
         ui.separator();
-        ui.horizontal(|ui| {
-            if ui.button("Cancel").clicked() {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(tr(Message::Cancel)).clicked() {
                 self.state.open_modal = None;
             }
             let source = self.added.source(&self.call_server_draft).filter(|source| {
@@ -318,7 +330,10 @@ impl StudioApp {
                 )
             });
             if ui
-                .add_enabled(source.is_some(), egui::Button::new("Add Input"))
+                .add_enabled(
+                    source.is_some(),
+                    egui::Button::new(tr(Message::DlgAddInput)),
+                )
                 .clicked()
                 && let Some(source) = source
                 && self.submit_add(source)
@@ -343,7 +358,7 @@ impl StudioApp {
         };
         let (browse, enumerate) = if let InputSourceConfig::Call(call) = &mut self.added.source {
             server_fields(ui, &mut self.call_server_draft);
-            text(ui, "Guest Label", &mut call.label);
+            text(ui, tr(Message::DlgGuestLabel), &mut call.label);
             return_fields(ui, call);
             (None, false)
         } else if let InputSourceConfig::AudioDevice {
@@ -524,11 +539,11 @@ fn default_source(mode: SourceMode) -> InputSourceConfig {
 
 fn audio_mode(ui: &mut Ui, mode: &mut SourceMode) {
     let name = |mode| match mode {
-        SourceMode::AppAudio => "Application Audio (Process Loopback)",
-        SourceMode::AudioFile => "Audio File",
-        _ => "Hardware / System Loopback",
+        SourceMode::AppAudio => tr(Message::DlgAppAudioMode),
+        SourceMode::AudioFile => tr(Message::DlgAudioFileMode),
+        _ => tr(Message::DlgHardwareLoopback),
     };
-    egui::ComboBox::from_label("Mode")
+    combo(Message::DlgMode)
         .selected_text(name(*mode))
         .show_ui(ui, |ui| {
             for value in [
@@ -542,7 +557,7 @@ fn audio_mode(ui: &mut Ui, mode: &mut SourceMode) {
 }
 
 fn application_form(ui: &mut Ui, backend: &dyn crate::UiBackend, target: &mut AppAudioTarget) {
-    if ui.button("Refresh Apps").clicked() {
+    if ui.button(tr(Message::DlgRefreshApps)).clicked() {
         backend.refresh_audio_applications();
     }
     let apps = backend.audio_applications();
@@ -551,16 +566,28 @@ fn application_form(ui: &mut Ui, backend: &dyn crate::UiBackend, target: &mut Ap
         .max_height(165.)
         .show(ui, |ui| {
             if apps.is_empty() {
-                ui.label("No audio applications found");
+                ui.label(tr(Message::DlgNoAudioApplications));
             }
             for app in apps {
                 let title = app.window_title.as_deref().unwrap_or("");
-                let active = if app.has_active_audio_session {
-                    " [ACTIVE]"
+                let pid = app.pid.to_string();
+                let status = if app.has_active_audio_session {
+                    translate(
+                        Message::DlgActiveAudioApp,
+                        &[("status", tr(Message::DlgStatusActive))],
+                    )
                 } else {
-                    ""
+                    String::new()
                 };
-                let label = format!("{} [{}] - {title}{active}", app.process_name, app.pid);
+                let label = translate(
+                    Message::DlgAudioApp,
+                    &[
+                        ("process", &app.process_name),
+                        ("pid", &pid),
+                        ("title", title),
+                        ("status", &status),
+                    ],
+                );
                 if ui
                     .selectable_label(target.pid == Some(app.pid), label)
                     .clicked()
@@ -571,7 +598,10 @@ fn application_form(ui: &mut Ui, backend: &dyn crate::UiBackend, target: &mut Ap
                 }
             }
         });
-    ui.checkbox(&mut target.exclude_target, "Exclude target process tree");
+    ui.checkbox(
+        &mut target.exclude_target,
+        tr(Message::DlgExcludeTargetProcess),
+    );
 }
 
 fn browser_form(
@@ -581,10 +611,10 @@ fn browser_form(
     custom: &mut bool,
 ) {
     const SIZES: [(u32, u32); 3] = [(1920, 1080), (1280, 720), (800, 600)];
-    text(ui, "URL", &mut config.url);
-    egui::ComboBox::from_label("Resolution")
+    text(ui, tr(Message::DlgUrl), &mut config.url);
+    combo(Message::DlgResolution)
         .selected_text(if *custom {
-            "Custom".into()
+            tr(Message::DlgCustom).into()
         } else {
             format!("{}x{}", config.width, config.height)
         })
@@ -602,29 +632,37 @@ fn browser_form(
                     *custom = false;
                 }
             }
-            if ui.selectable_label(*custom, "Custom").clicked() {
+            if ui
+                .selectable_label(*custom, tr(Message::DlgCustom))
+                .clicked()
+            {
                 *custom = true;
             }
         });
     if *custom {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::DragValue::new(&mut config.width)
                     .range(64..=3840)
-                    .prefix("Width "),
+                    .prefix(tr(Message::DlgWidthPrefix)),
             );
             ui.add(
                 egui::DragValue::new(&mut config.height)
                     .range(64..=2160)
-                    .prefix("Height "),
+                    .prefix(tr(Message::DlgHeightPrefix)),
             );
         });
     }
-    ui.checkbox(&mut config.mute_audio, "Mute Audio");
+    ui.checkbox(&mut config.mute_audio, tr(Message::DlgMuteAudio));
     super::browser::browser_options(ui, config);
     ui.label(binary.map_or_else(
-        || "Browser: not found (set OPENMIX_BROWSER_PATH)".into(),
-        |name| format!("Browser: {name}"),
+        || {
+            translate(
+                Message::DlgBrowserBinaryMissing,
+                &[("variable", "OPENMIX_BROWSER_PATH")],
+            )
+        },
+        |name| translate(Message::DlgBrowserBinary, &[("name", &name)]),
     ));
 }
 
@@ -635,14 +673,14 @@ fn plugin_sources(
     protocol: &mut StreamProtocol,
     url: &mut String,
 ) {
-    if ui.button("Discover Sources").clicked() {
+    if ui.button(tr(Message::DlgDiscoverSources)).clicked() {
         let _ = backend.dispatch_video(VideoCommand::RescanPlugins);
         *show = true;
     }
     if *show {
         let status = backend.plugin_status();
         if status.sources.is_empty() {
-            ui.label("No plugin sources discovered");
+            ui.label(tr(Message::DlgNoPluginSources));
         }
         egui::ScrollArea::vertical()
             .id_salt("plugin discovery")
@@ -650,7 +688,13 @@ fn plugin_sources(
             .show(ui, |ui| {
                 for source in status.sources {
                     if ui
-                        .button(format!("{} ({:?})", source.name, source.protocol))
+                        .button(translate(
+                            Message::DlgPluginSource,
+                            &[
+                                ("name", &source.name),
+                                ("protocol", protocol_name(source.protocol)),
+                            ],
+                        ))
                         .clicked()
                     {
                         *protocol = source.protocol;
@@ -667,20 +711,28 @@ fn replay_source_form(
     config: &mut ReplayInputConfig,
     title: &mut String,
 ) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for channel in ReplayChannel::ALL {
-            let assigned = replay_input(snapshot, channel).is_some();
-            let label = if assigned {
-                format!("{} (Assigned)", channel_label(channel))
+            let identifier = match channel {
+                ReplayChannel::A => "A",
+                ReplayChannel::B => "B",
+            };
+            let channel_name = translate(Message::DlgReplayChannel, &[("channel", identifier)]);
+            let label = if replay_input(snapshot, channel).is_some() {
+                translate(
+                    Message::DlgReplayChannelAssigned,
+                    &[("channel", &channel_name)],
+                )
             } else {
-                channel_label(channel).to_owned()
+                channel_name
             };
             ui.selectable_value(&mut config.channel, channel, label);
         }
     });
-    ui.horizontal(|ui| {
-        ui.label("Title");
-        ui.add(egui::TextEdit::singleline(title).hint_text(replay_title(config.channel)));
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label(tr(Message::DlgTitle));
+        ui.add(egui::TextEdit::singleline(title).hint_text(replay_title(config.channel)))
+            .labelled_by(label.id);
     });
 }
 
@@ -695,7 +747,7 @@ fn source_form(
     let mut browse = None;
     let mut refresh = false;
     if draft.mode == SourceMode::Virtual {
-        input_choice(ui, "Source input", snapshot, &mut draft.virtual_input, None);
+        virtual_input_choice(ui, snapshot, &mut draft.virtual_input);
         return (None, false);
     }
     match &mut draft.source {
@@ -705,13 +757,13 @@ fn source_form(
         | InputSourceConfig::Replay(_)
         | InputSourceConfig::Call(_) => {}
         InputSourceConfig::Color { rgba } => {
-            ui.label("Solid color");
+            ui.label(tr(Message::DlgSolidColor));
             rgba_editor(ui, rgba);
         }
         InputSourceConfig::TestPattern { pattern, animated } => {
             choose(
                 ui,
-                "Pattern",
+                Message::DlgPattern,
                 pattern,
                 &[
                     TestPatternKind::SmpteBars,
@@ -720,26 +772,42 @@ fn source_form(
                     TestPatternKind::MovingSweep,
                     TestPatternKind::Grid,
                 ],
+                pattern_name,
             );
-            ui.checkbox(animated, "Animated");
+            ui.checkbox(animated, tr(Message::DlgAnimated));
         }
         InputSourceConfig::VideoFile { path } => {
-            browse = path_field(ui, "Media file", path, FileDialogKind::SelectMediaFile);
+            browse = path_field(
+                ui,
+                tr(Message::DlgMediaFile),
+                path,
+                FileDialogKind::SelectMediaFile,
+            );
         }
         InputSourceConfig::Image { path } => {
-            browse = path_field(ui, "Image file", path, FileDialogKind::SelectImageOrFolder);
+            browse = path_field(
+                ui,
+                tr(Message::DlgImageFile),
+                path,
+                FileDialogKind::SelectImageOrFolder,
+            );
         }
         InputSourceConfig::ImageSequence { directory, fps } => {
             browse = path_field(
                 ui,
-                "Sequence folder",
+                tr(Message::DlgSequenceFolder),
                 directory,
                 FileDialogKind::SelectImageFolder,
             );
             frame_rate(ui, fps);
         }
         InputSourceConfig::AudioFile { path } => {
-            browse = path_field(ui, "Audio file", path, FileDialogKind::SelectAudioFile);
+            browse = path_field(
+                ui,
+                tr(Message::DlgAudioFile),
+                path,
+                FileDialogKind::SelectAudioFile,
+            );
         }
         InputSourceConfig::AudioDevice {
             device_id,
@@ -749,9 +817,14 @@ fn source_form(
             ..
         } => {
             refresh = device_field(ui, devices, device_id, true);
-            ui.add(egui::Slider::new(channels, 1..=16).text("Channels"));
-            optional_number(ui, "Sample rate (Hz)", sample_rate_hz, 8_000..=192_000);
-            ui.checkbox(loopback, "Loopback");
+            ui.add(egui::Slider::new(channels, 1..=16).text(tr(Message::DlgChannels)));
+            optional_number(
+                ui,
+                tr(Message::DlgSampleRate),
+                sample_rate_hz,
+                8_000..=192_000,
+            );
+            ui.checkbox(loopback, tr(Message::DlgLoopback));
         }
         InputSourceConfig::CaptureDevice {
             device_id,
@@ -776,20 +849,33 @@ fn source_form(
                         && pixel_format.as_ref() == Some(&f.wire_encoding)
                 });
                 let label = |f: &openmix_video::CaptureFormatDescriptor| {
-                    format!(
-                        "{} x {} @ {}/{} fps ({})",
-                        f.width, f.height, f.fps.num, f.fps.den, f.wire_encoding
+                    translate(
+                        Message::DlgCaptureFormat,
+                        &[
+                            ("width", &f.width.to_string()),
+                            ("height", &f.height.to_string()),
+                            ("numerator", &f.fps.num.to_string()),
+                            ("denominator", &f.fps.den.to_string()),
+                            ("encoding", &f.wire_encoding),
+                        ],
                     )
                 };
                 let auto =
                     width.is_none() && height.is_none() && fps.is_none() && pixel_format.is_none();
-                egui::ComboBox::from_label("Format")
+                combo(Message::DlgFormat)
                     .selected_text(selected.map_or_else(
-                        || if auto { "Auto" } else { "Custom" }.into(),
+                        || {
+                            if auto {
+                                tr(Message::DlgAuto)
+                            } else {
+                                tr(Message::DlgCustom)
+                            }
+                            .into()
+                        },
                         |i| label(&device.formats[i]),
                     ))
                     .show_ui(ui, |ui| {
-                        if ui.selectable_label(auto, "Auto").clicked() {
+                        if ui.selectable_label(auto, tr(Message::DlgAuto)).clicked() {
                             (*width, *height, *fps, *pixel_format) = (None, None, None, None);
                         }
                         for (i, mode) in device.formats.iter().enumerate() {
@@ -807,17 +893,20 @@ fn source_form(
                         }
                     });
             }
-            optional_number(ui, "Width", width, 1..=7680);
-            optional_number(ui, "Height", height, 1..=4320);
+            optional_number(ui, tr(Message::DlgWidth), width, 1..=7680);
+            optional_number(ui, tr(Message::DlgHeight), height, 1..=4320);
             let mut custom = fps.is_some();
-            if ui.checkbox(&mut custom, "Custom frame rate").changed() {
+            if ui
+                .checkbox(&mut custom, tr(Message::DlgCustomFrameRate))
+                .changed()
+            {
                 *fps = custom.then(|| FrameRate::new(30, 1));
             }
             if let Some(fps) = fps {
                 frame_rate(ui, fps);
             }
             let mut format = pixel_format.clone().unwrap_or_default();
-            if text(ui, "Pixel format", &mut format) {
+            if text(ui, tr(Message::DlgPixelFormat), &mut format) {
                 *pixel_format = (!format.is_empty()).then_some(format);
             }
         }
@@ -826,7 +915,10 @@ fn source_form(
             capture_cursor,
         } => {
             let mut window = matches!(target, ScreenCaptureTarget::Window { .. });
-            if ui.checkbox(&mut window, "Capture window").changed() {
+            if ui
+                .checkbox(&mut window, tr(Message::DlgCaptureWindow))
+                .changed()
+            {
                 *target = if window {
                     ScreenCaptureTarget::Window {
                         title_hint: String::new(),
@@ -839,40 +931,45 @@ fn source_form(
             match target {
                 ScreenCaptureTarget::Display(index) => {
                     if !screens.displays.is_empty() {
-                        egui::ComboBox::from_label("Display source")
+                        combo(Message::DlgDisplaySource)
                             .selected_text(
                                 screens
                                     .displays
                                     .iter()
                                     .find(|d| d.index == *index)
-                                    .map_or("Select display", |d| d.name.as_str()),
+                                    .map_or(tr(Message::DlgSelectDisplay), |d| d.name.as_str()),
                             )
                             .show_ui(ui, |ui| {
                                 for d in &screens.displays {
                                     ui.selectable_value(
                                         index,
                                         d.index,
-                                        format!(
-                                            "{} | {}x{}{}",
-                                            d.name,
-                                            d.width,
-                                            d.height,
-                                            if d.is_primary { " (Primary)" } else { "" }
+                                        translate(
+                                            if d.is_primary {
+                                                Message::DlgPrimaryDisplayChoice
+                                            } else {
+                                                Message::DlgDisplayChoice
+                                            },
+                                            &[
+                                                ("name", &d.name),
+                                                ("width", &d.width.to_string()),
+                                                ("height", &d.height.to_string()),
+                                            ],
                                         ),
                                     );
                                 }
                             });
                     }
-                    ui.add(egui::DragValue::new(index).prefix("Display "));
+                    ui.add(egui::DragValue::new(index).prefix(tr(Message::DlgDisplayPrefix)));
                 }
                 ScreenCaptureTarget::Window {
                     title_hint,
                     handle_hint,
                 } => {
                     if !screens.windows.is_empty() {
-                        egui::ComboBox::from_label("Window source")
+                        combo(Message::DlgWindowSource)
                             .selected_text(if title_hint.is_empty() {
-                                "Select window"
+                                tr(Message::DlgSelectWindow)
                             } else {
                                 title_hint.as_str()
                             })
@@ -888,13 +985,13 @@ fn source_form(
                                 }
                             });
                     }
-                    if text(ui, "Window title", title_hint) {
+                    if text(ui, tr(Message::DlgWindowTitle), title_hint) {
                         *handle_hint = None;
                     }
                 }
             }
-            refresh = ui.button("Refresh sources").clicked();
-            ui.checkbox(capture_cursor, "Capture cursor");
+            refresh = ui.button(tr(Message::DlgRefreshSources)).clicked();
+            ui.checkbox(capture_cursor, tr(Message::DlgCaptureCursor));
         }
         InputSourceConfig::NetworkStream {
             protocol,
@@ -903,7 +1000,7 @@ fn source_form(
         } => {
             choose(
                 ui,
-                "Protocol",
+                Message::DlgProtocol,
                 protocol,
                 &[
                     StreamProtocol::Srt,
@@ -915,12 +1012,13 @@ fn source_form(
                     StreamProtocol::Sdi,
                     StreamProtocol::Custom,
                 ],
+                protocol_name,
             );
-            text(ui, "URL and port", url);
+            text(ui, tr(Message::DlgUrlAndPort), url);
             ui.add(
                 egui::DragValue::new(latency_ms)
                     .range(0..=30_000)
-                    .prefix("Latency ")
+                    .prefix(tr(Message::DlgLatencyPrefix))
                     .suffix(" ms"),
             );
         }
@@ -937,14 +1035,14 @@ fn source_form(
             let mut remove = None;
             for (index, entry) in items.iter_mut().enumerate() {
                 ui.push_id(index, |ui| {
-                    text(ui, "Path", &mut entry.path);
-                    text(ui, "Title", &mut entry.title);
+                    text(ui, tr(Message::DlgPath), &mut entry.path);
+                    text(ui, tr(Message::DlgTitle), &mut entry.title);
                     ui.add(
                         egui::DragValue::new(&mut entry.duration_ms)
-                            .prefix("Duration ")
+                            .prefix(tr(Message::DlgDurationPrefix))
                             .suffix(" ms"),
                     );
-                    if ui.button("Remove item").clicked() {
+                    if ui.button(tr(Message::DlgRemoveItem)).clicked() {
                         remove = Some(index);
                     }
                 });
@@ -952,25 +1050,40 @@ fn source_form(
             if let Some(index) = remove {
                 items.remove(index);
             }
-            if ui.button("Browse for playlist item...").clicked() {
+            if ui.button(tr(Message::DlgBrowsePlaylistItem)).clicked() {
                 browse = Some(FileDialogKind::SelectMediaFile);
             }
-            if ui.button("Add playlist item").clicked() {
+            if ui.button(tr(Message::DlgAddPlaylistItem)).clicked() {
                 items.push(PlaylistEntry {
                     path: String::new(),
                     title: String::new(),
                     duration_ms: 0,
                 });
             }
-            ui.checkbox(shuffle, "Shuffle");
+            ui.checkbox(shuffle, tr(Message::DlgShuffle));
         }
         InputSourceConfig::Mix { mix } => {
-            choose(ui, "Auxiliary mix", mix, &MixId::ALL[1..]);
+            choose(
+                ui,
+                Message::DlgAuxiliaryMix,
+                mix,
+                &MixId::ALL[1..],
+                |mix: MixId| {
+                    if mix == MixId::Main {
+                        format!("{mix:?}")
+                    } else {
+                        translate(
+                            Message::DlgAuxMixChoice,
+                            &[("number", &(mix.index() + 1).to_string())],
+                        )
+                    }
+                },
+            );
         }
     }
     if draft.source.kind().is_time_based() && draft.mode != SourceMode::Replay {
-        ui.checkbox(&mut draft.loop_enabled, "Loop");
-        ui.checkbox(&mut draft.auto_play, "Auto-play on transition");
+        ui.checkbox(&mut draft.loop_enabled, tr(Message::DlgLoop));
+        ui.checkbox(&mut draft.auto_play, tr(Message::DlgAutoPlayOnTransition));
     }
     (browse, refresh)
 }
@@ -982,15 +1095,21 @@ fn title_form(
     initial: &mut TitleTemplateSchema,
     intro: &mut TitleAnimationKind,
 ) -> Option<FileDialogKind> {
-    egui::ComboBox::from_label("Template")
-        .selected_text(template_name(path))
+    combo(Message::DlgTemplate)
+        .selected_text(tr(
+            template_messages(path).map_or(Message::DlgCustomSvg, |(name, _)| name)
+        ))
         .show_ui(ui, |ui| {
             for item in BUILTIN_TITLE_TEMPLATE_CATALOG {
-                ui.selectable_value(path, item.id.to_owned(), template_name(item.id))
-                    .on_hover_text(item.description);
+                let (name, description) = template_messages(item.id).map_or(
+                    (tr(Message::DlgCustomSvg), item.description),
+                    |(name, description)| (tr(name), tr(description)),
+                );
+                ui.selectable_value(path, item.id.to_owned(), name)
+                    .on_hover_text(description);
             }
             if ui
-                .selectable_label(!path.starts_with("builtin://"), "Custom SVG")
+                .selectable_label(!path.starts_with("builtin://"), tr(Message::DlgCustomSvg))
                 .clicked()
             {
                 path.clear();
@@ -998,15 +1117,15 @@ fn title_form(
         });
     let mut browse = None;
     let mut typing = false;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         typing = ui
             .add(
                 egui::TextEdit::singleline(path)
-                    .hint_text("Local .svg path")
-                    .desired_width(220.0),
+                    .hint_text(tr(Message::DlgLocalSvgPath))
+                    .desired_width(ui.available_width().min(220.0)),
             )
             .has_focus();
-        if ui.button("Browse").clicked() {
+        if ui.button(tr(Message::DlgBrowse)).clicked() {
             browse = Some(FileDialogKind::SelectTitleTemplate);
         }
     });
@@ -1016,11 +1135,30 @@ fn title_form(
     }
     if !template.valid_for(path) {
         if !typing && let Some(error) = &template.error {
-            ui.colored_label(crate::palette::STATUS_WARN, error);
+            ui.colored_label(
+                crate::palette::STATUS_WARN,
+                translate(Message::DlgTitleValidation, &[("detail", error)]),
+            );
         }
         return browse;
     }
-    animation_picker(ui, "Intro Animation", intro);
+    choose(
+        ui,
+        Message::DlgIntroAnimation,
+        intro,
+        &[
+            TitleAnimationKind::None,
+            TitleAnimationKind::Fade,
+            TitleAnimationKind::SlideLeft,
+            TitleAnimationKind::SlideRight,
+            TitleAnimationKind::SlideUp,
+            TitleAnimationKind::SlideDown,
+            TitleAnimationKind::ScalePop,
+            TitleAnimationKind::WipeLeft,
+            TitleAnimationKind::WipeRight,
+        ],
+        animation_name,
+    );
     ui.separator();
     egui::Grid::new("initial title fields").show(ui, |ui| {
         for (name, value) in &mut initial.text_fields {
@@ -1051,7 +1189,9 @@ fn path_field(
     kind: FileDialogKind,
 ) -> Option<FileDialogKind> {
     text(ui, label, path);
-    ui.button("Browse...").clicked().then_some(kind)
+    ui.button(tr(Message::DlgBrowseEllipsis))
+        .clicked()
+        .then_some(kind)
 }
 
 fn device_field(
@@ -1063,21 +1203,21 @@ fn device_field(
     let selected = devices
         .iter()
         .find(|device| device.audio == audio && device.id == *id)
-        .map_or("Select device", |device| &device.label);
-    egui::ComboBox::from_label("Devices")
+        .map_or(tr(Message::DlgSelectDevice), |device| &device.label);
+    combo(Message::DlgDevices)
         .selected_text(selected)
         .show_ui(ui, |ui| {
             for device in devices.iter().filter(|device| device.audio == audio) {
                 ui.selectable_value(id, device.id.clone(), &device.label);
             }
         });
-    text(ui, "Device ID", id);
-    ui.button("Refresh devices").clicked()
+    text(ui, tr(Message::DlgDeviceId), id);
+    ui.button(tr(Message::DlgRefreshDevices)).clicked()
 }
 
 fn frame_rate(ui: &mut Ui, fps: &mut FrameRate) {
-    ui.horizontal(|ui| {
-        ui.label("Frame rate");
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr(Message::DlgFrameRate));
         ui.add(egui::DragValue::new(&mut fps.num).range(1..=u32::MAX));
         ui.label("/");
         ui.add(egui::DragValue::new(&mut fps.den).range(1..=u32::MAX));
@@ -1095,11 +1235,158 @@ fn optional_number(
         .add(
             egui::DragValue::new(&mut number)
                 .range(0..=*range.end())
-                .prefix(format!("{label} ")),
+                .prefix(translate(Message::DlgTextPrefix, &[("label", label)])),
         )
-        .on_hover_text("0 uses the device default")
+        .on_hover_text(tr(Message::DlgUsesDeviceDefault))
         .changed()
     {
         *value = (number != 0).then(|| number.max(*range.start()));
     }
+}
+
+pub(super) fn combo(label: Message) -> ComboBox {
+    ComboBox::new(label, tr(label))
+}
+
+pub(super) fn choose<T: Copy + PartialEq, N: Into<WidgetText>>(
+    ui: &mut Ui,
+    label: Message,
+    value: &mut T,
+    options: &[T],
+    name: impl Fn(T) -> N,
+) {
+    combo(label).selected_text(name(*value)).show_ui(ui, |ui| {
+        for &option in options {
+            ui.selectable_value(value, option, name(option));
+        }
+    });
+}
+
+pub(super) fn text(ui: &mut Ui, label: &str, value: &mut String) -> bool {
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label(label);
+        ui.text_edit_singleline(value)
+            .labelled_by(label.id)
+            .changed()
+    })
+    .inner
+}
+
+fn source_mode_name(mode: SourceMode) -> &'static str {
+    tr(match mode {
+        SourceMode::Color => Message::DlgSourceColor,
+        SourceMode::Pattern => Message::DlgSourcePattern,
+        SourceMode::Blank => Message::DlgSourceBlank,
+        SourceMode::Video => Message::DlgSourceVideo,
+        SourceMode::Playlist => Message::DlgSourcePlaylist,
+        SourceMode::Image => Message::DlgSourceImage,
+        SourceMode::Sequence => Message::DlgSourceSequence,
+        SourceMode::Virtual => Message::DlgSourceVirtual,
+        SourceMode::Mix => Message::DlgSourceMix,
+        _ => unreachable!("other source modes have their own controls"),
+    })
+}
+
+fn category_name(category: InputCategory) -> &'static str {
+    tr(match category {
+        InputCategory::None => Message::DlgNone,
+        InputCategory::Red => Message::DlgCategoryRed,
+        InputCategory::Orange => Message::DlgCategoryOrange,
+        InputCategory::Yellow => Message::DlgCategoryYellow,
+        InputCategory::Green => Message::DlgCategoryGreen,
+        InputCategory::Cyan => Message::DlgCategoryCyan,
+        InputCategory::Blue => Message::DlgCategoryBlue,
+        InputCategory::Purple => Message::DlgCategoryPurple,
+        InputCategory::Pink => Message::DlgCategoryPink,
+    })
+}
+
+fn pattern_name(pattern: TestPatternKind) -> &'static str {
+    match pattern {
+        TestPatternKind::SmpteBars => "SmpteBars",
+        TestPatternKind::ColorBars75 => tr(Message::DlgColorBars75),
+        TestPatternKind::Checkerboard => tr(Message::DlgCheckerboard),
+        TestPatternKind::MovingSweep => tr(Message::DlgMovingSweep),
+        TestPatternKind::Grid => tr(Message::DlgGrid),
+    }
+}
+
+pub(super) fn protocol_name(protocol: StreamProtocol) -> &'static str {
+    match protocol {
+        StreamProtocol::Srt => "Srt",
+        StreamProtocol::Rtmp => "Rtmp",
+        StreamProtocol::Rtsp => "Rtsp",
+        StreamProtocol::HttpHls => "HttpHls",
+        StreamProtocol::Ndi => "Ndi",
+        StreamProtocol::WebRtc => "WebRtc",
+        StreamProtocol::Sdi => "Sdi",
+        StreamProtocol::Custom => tr(Message::DlgCustom),
+    }
+}
+
+fn virtual_input_choice(ui: &mut Ui, snapshot: &StudioSnapshot, source: &mut Option<InputId>) {
+    let name = |input: &openmix_core::InputRecord| {
+        translate(
+            Message::DlgInputSlotTitle,
+            &[
+                ("slot", &input.slot.get().to_string()),
+                ("title", &input.title),
+            ],
+        )
+    };
+    let selected = source
+        .and_then(|id| snapshot.input_by_id(id))
+        .map_or_else(|| tr(Message::DlgNone).to_owned(), name);
+    combo(Message::DlgSourceInput)
+        .selected_text(selected)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(source, None, tr(Message::DlgNone));
+            for input in &snapshot.inputs {
+                ui.selectable_value(source, Some(input.id), name(input));
+            }
+        });
+}
+
+fn template_messages(path: &str) -> Option<(Message, Message)> {
+    Some(match path {
+        "builtin://lower-third-clean" => (
+            Message::DlgTemplateLowerThirdClean,
+            Message::DlgTemplateLowerThirdCleanHelp,
+        ),
+        "builtin://lower-third-accent" => (
+            Message::DlgTemplateLowerThirdAccent,
+            Message::DlgTemplateLowerThirdAccentHelp,
+        ),
+        "builtin://scoreboard" => (
+            Message::DlgTemplateScoreboard,
+            Message::DlgTemplateScoreboardHelp,
+        ),
+        "builtin://breaking-ticker" => (
+            Message::DlgTemplateBreakingTicker,
+            Message::DlgTemplateBreakingTickerHelp,
+        ),
+        "builtin://corner-bug" => (
+            Message::DlgTemplateCornerBug,
+            Message::DlgTemplateCornerBugHelp,
+        ),
+        "builtin://full-slate" => (
+            Message::DlgTemplateFullSlate,
+            Message::DlgTemplateFullSlateHelp,
+        ),
+        _ => return None,
+    })
+}
+
+fn animation_name(animation: TitleAnimationKind) -> &'static str {
+    tr(match animation {
+        TitleAnimationKind::None => Message::DlgNone,
+        TitleAnimationKind::Fade => Message::EffectFade,
+        TitleAnimationKind::SlideLeft => Message::DlgSlideLeft,
+        TitleAnimationKind::SlideRight => Message::DlgSlideRight,
+        TitleAnimationKind::SlideUp => Message::DlgSlideUp,
+        TitleAnimationKind::SlideDown => Message::DlgSlideDown,
+        TitleAnimationKind::ScalePop => Message::DlgScalePop,
+        TitleAnimationKind::WipeLeft => Message::DlgWipeLeft,
+        TitleAnimationKind::WipeRight => Message::DlgWipeRight,
+    })
 }
