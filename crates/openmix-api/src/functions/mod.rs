@@ -245,6 +245,10 @@ impl ApiDispatcher {
 
     fn start_fade(&self, id: InputId, from: f32, to: f32, duration_ms: u32) {
         let token = self.shutdown.child_token();
+        // Tokio tasks do not inherit task locals. Keep spawned fade steps on
+        // the originating production, including a fade initiated by a shortcut.
+        let session = crate::engine::trigger_session()
+            .unwrap_or_else(|| self.sink.snapshot().session_revision);
         let dispatcher = self.clone();
         let fades = self.fades.clone();
         let generation = Uuid::new_v4();
@@ -280,7 +284,7 @@ impl ApiDispatcher {
                 tokio::select! {
                     biased;
                     () = token.cancelled() => break,
-                    result = dispatcher.execute_core(command) => match result {
+                    result = crate::engine::TRIGGER_SESSION.scope(session, dispatcher.execute_core(command)) => match result {
                         Ok(_) if elapsed == duration => break,
                         Ok(_) | Err(ApiError::Dispatch(crate::ApiDispatchError::QueueFull)) => {},
                         Err(_) => break,
