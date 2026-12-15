@@ -4,6 +4,21 @@ All notable changes to OpenMix are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-15
+
+### Added
+
+- Desktop and Web Controller language selection in English, Brazilian Portuguese and Spanish, with per-client preferences and shared catalogs. Desktop bundles Latin fonts under the SIL Open Font License.
+- Live output confirmations for session replacement and exit. Remote requests that could interrupt a show or remove a routed input return a conflict.
+- Background recovery copies of unsaved work. Operators can restore an interrupted session with its outputs off and save it to a new file.
+- Preflight checks for media, capture devices, recording destinations and encoder availability. Desktop can preview folder matches and relink selected files. Authenticated diagnostics expose the cached results.
+- Optional checks for stable GitHub releases. Checks are off by default and suppressed while outputs are active.
+
+### Changed
+
+- Release packaging checks the complete binary inventory and its SHA-256 checksums. WiX debug symbols stay out of public downloads.
+- Preset schema v1 and API contract 1.0 remain in use.
+
 ## [1.0.0] - 2026-12-15
 
 **Production Broadcast Milestone** — Frozen v1 Contracts, macOS Apple Silicon, Native Multi-OS Installers with Bundled LGPL FFmpeg, and 4+ Hour Continuous Broadcast Soak Certification (Issues `#15`, `#16`, `#17`, `#18`).

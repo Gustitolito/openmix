@@ -39,6 +39,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.1.0" date="2026-12-15">
+      <description>
+        <p>Choose English, Brazilian Portuguese or Spanish. Check media and devices before going live, confirm interruptions and recover unsaved sessions with outputs off.</p>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-15">
       <description>
         <p>Production broadcast studio release with native multi-OS installers.</p>

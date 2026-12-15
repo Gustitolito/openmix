@@ -12,7 +12,7 @@ OpenMix is a 100% open-source (**Apache-2.0**), clean-room Rust live video produ
 
 ---
 
-## Workspace Crate Architecture (10 Crates)
+## Workspace Crate Architecture (11 Crates)
 
 ```text
 +---------------------------------------------------------------------------+
@@ -52,6 +52,7 @@ OpenMix is a 100% open-source (**Apache-2.0**), clean-room Rust live video produ
                              +-------------------+
 
 Shared, companion and platform crates
+- openmix-recovery    : Per-session, redacted recovery snapshots and atomic publication
 - openmix-i18n        : Typed, build-validated message catalogs for en, pt-BR and es
 - openmix-call-server : Standalone self-hosted WebRTC signaling & guest web app (OpenMix Call)
 - openmix-vcam-win    : Clean-room Windows DirectShow Virtual Camera DLL (HKCU, no Admin)
@@ -61,7 +62,11 @@ Shared, companion and platform crates
 
 ## Presentation languages
 
-The [catalogs](../crates/openmix-i18n/locales/) use stable message keys. The build checks key parity and named arguments across languages. Rust clients use typed messages. The Web Controller embeds the same catalogs in the served document and computes its CSP hashes after rendering. Language preferences stay local to the client. Wire identifiers and user-authored text remain unchanged. See [SPEC-15](specs/15-v110-i18n-ux-safety-recovery-preflight.md) for the Desktop rollout and acceptance criteria.
+The [catalogs](../crates/openmix-i18n/locales/) use stable message keys. The build checks key parity and named arguments across languages. Rust clients use typed messages. The Web Controller embeds the same catalogs in the served document and computes its CSP hashes after rendering. Language preferences stay local to the client. Wire identifiers and user-authored text remain unchanged. See [SPEC-15](specs/15-v110-i18n-ux-safety-recovery-preflight.md) for the acceptance criteria.
+
+The control actor checks a session revision and output activity stamp before it consumes a local confirmation. It waits for output finalization before replacing a session. The same route checks protect input removal and media relinking. The preflight worker publishes a cached assessment. Its local file paths remain separate from the public diagnostic types.
+
+The recovery worker receives immutable snapshots after persistent edits. It coalesces changes for 750 ms, with a five-second maximum scheduling delay during continuous editing. It sanitizes and validates a copy before publication. Recovery uses a private session directory under `.openmix-recovery-v1` in the user's local application data directory on Windows or home directory on Linux and macOS. Keep the API file sandbox separate from that directory.
 
 ## Key Subsystems & Platform Backends
 

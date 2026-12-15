@@ -19,6 +19,14 @@ OpenMix is licensed under **Apache-2.0** and developed using a strict two-room c
 
 ---
 
+## Operating a show with OpenMix 1.1
+
+- Choose a language in **Settings** on Desktop or in the Web Controller selector. Each client remembers its choice. The system setting follows the OS on Desktop and browser preferences on Web.
+- Open **Preflight** before a show and refresh the checks after changing inputs. Choose a replacement file or review folder matches. Reroute affected inputs before relinking. Unknown encoder headroom means capacity still needs a test with the intended outputs.
+- Cancel a session change to keep the current show running. Accepting an interruption can stop live outputs and finalize recordings. Saving a preset alone never confirms an interruption.
+- After an unexpected exit, check the recovery time and source before choosing **Restore** or **Discard**. Save a restored session to a new file, reconfigure private connections and explicitly start each required output.
+- Enable optional GitHub release checks in **About**. OpenMix suppresses checks during a show and leaves installation to the operator.
+
 ## Verified Broadcast Certification & Benchmarks (`v1.0.0`)
 
 Measured on Windows 11 with NVIDIA RTX 3080 (`h264_nvenc` + AAC 48 kHz, Direct3D 12):
