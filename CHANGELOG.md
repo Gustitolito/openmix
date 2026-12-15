@@ -4,6 +4,35 @@ All notable changes to OpenMix are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-15
+
+**Production Broadcast Milestone** — Frozen v1 Contracts, macOS Apple Silicon, Native Multi-OS Installers with Bundled LGPL FFmpeg, and 4+ Hour Continuous Broadcast Soak Certification (Issues `#15`, `#16`, `#17`, `#18`).
+
+### Added
+
+- **Frozen Preset Schema v1 & Migration Pipeline (`openmix-core`, `docs/contracts/` — `#15`):**
+  - Formally froze `openmix-preset` `schema_version = 1` across JSON and TOML with a deterministic versioned migration pipeline (`StudioPreset::load_json_migrated`, `StudioPreset::load_toml_migrated`, `PresetMigrationReport`, `LoadedPreset`), rejecting version `0` and versions above `PRESET_SCHEMA_VERSION` before decoding.
+  - Added 8 golden backward-compatibility fixtures covering shipped `v0.1`–`v0.6` release eras and published the machine-readable JSON Schema ([docs/contracts/preset-v1.schema.json](docs/contracts/preset-v1.schema.json)), verified automatically against serialized `StudioPreset` structures.
+- **Frozen Control API v1 Contracts (`openmix-api`, `docs/contracts/` — `#15`):**
+  - Published [docs/contracts/api-v1.md](docs/contracts/api-v1.md) locking HTTP JSON v1, Legacy XML (`/api`), WebSocket (`/api/v1/ws`), TCP Tally/Activators (`:8099`), and the 296-function v1 shortcut catalog.
+  - Added authenticated `GET /api/v1/version` (advertising contract/protocol versions and capabilities), authenticated `GET /api/v1/diagnostics` (monotonic uptime and live runtime telemetry), additive contract version fields on `GET /api/v1/health`, and `X-OpenMix-Api-Version: 1` response header across all `/api/v1/*` routes.
+- **macOS Apple Silicon Support (`aarch64-apple-darwin` — `#16`):**
+  - Native **Metal** GPU compositor and desktop UI (`wgpu::Backends::METAL`), native **CoreAudio** runtime output (`cpal-backend` with automatic headless `NullAudioDriver` fallback), **VideoToolbox** hardware encode/decode (`h264_videotoolbox`, `hevc_videotoolbox`, `prores_videotoolbox` with `-allow_sw 1` and automatic `< 128x128` software cascade), **AVFoundation** camera/screen capture parser and adapter, macOS `.app` Chromium/Chrome/Edge/Brave browser discovery, `.dylib` media plugin loader + `~/Library/Application Support/OpenMix/plugins` search path, and full automated `macos-15` Apple Silicon CI.
+- **Native Multi-OS Installers & Bundled LGPL FFmpeg (`packaging/`, `.github/workflows/release.yml`, `INSTALAR.md` — `#17`):**
+  - **Bundled LGPL FFmpeg & FFprobe:** All release archives and native installers now embed checksum-verified LGPL builds of `ffmpeg` and `ffprobe` (with full LGPL attribution & provenance notices) inside `ffmpeg/`, automatically discovered by OpenMix with zero manual FFmpeg setup required.
+  - **Windows (`x86_64-pc-windows-msvc`):** Native WiX v5 `.msi` installer (Studio + Call Server + `openmix_vcam.dll` + bundled LGPL v3.0 FFmpeg + Start Menu shortcut + HKCU virtual-camera uninstall cleanup), portable `.zip`, and reproducible `winget` v1.6 manifest generator (`packaging/winget/`).
+  - **Linux (`x86_64-unknown-linux-gnu`):** Debian/Ubuntu `.deb` (`/opt/openmix/` + `/usr/bin/` symlinks), portable `AppImage`, `.tar.gz`, multi-arch (`x86_64` / `aarch64`) `Flatpak` manifest, Freedesktop `.desktop`, AppStream metainfo, and original Apache-2.0 SVG icon (`packaging/icons/openmix.svg`).
+  - **macOS Apple Silicon (`aarch64-apple-darwin`):** Ad-hoc signed `OpenMix.app` bundle in compressed `.dmg` disk image (with camera/mic/screen/local-network usage descriptions and bundled LGPL v2.1 + OpenSSL FFmpeg) plus portable `.tar.gz`.
+- **4+ Hour Continuous Broadcast Soak Certification (`tools/soak_certify.ps1`, `docs/SOAK_CERTIFICATION_v1.0.0.md` — `#18`):**
+  - Added repeatable headless broadcast soak certification harness (`tools/soak_certify.ps1`) and `--stream-url` CLI flag for headless RTMP/SRT Channel 1 egress.
+  - Completed continuous **4h 01m (`14,460 s`) RTX 3080 1080p60 certification soak** (`940` live switches, `940` live JSON scoreboard updates, `318` Instant Replay cycles, `119` OpenMix Call invite rotations, Virtual Camera active, outbound SRT Channel 1 Live + mid-soak reconnect verified with `256` decoded frames, `100%` `479/479` API `200 OK`, `5.57 MiB/hr` post-warmup Private Working Set slope, clean `CTRL_C_EVENT` exit `0`, `0` orphaned processes, `0` `.omxr` leftovers; `9.21 GiB` of Program + 2× ISO MKVs audited frame-by-frame with **`0` decode errors**, **`60.000 fps`**, and **`21.0 ms` A/V delta over 4+ hours**), plus `4K60` (`3840x2160 @ 60.000 fps`, `21.0 ms` A/V delta, `0` decode errors) verification.
+
+### Fixed & Improved
+
+- **100% LGPL FFmpeg Encoder Compatibility (`openmix-video`):** Eliminated all mandatory `libx264` assumptions across recording, streaming, OpenMix Call return video (dynamic Annex-B H.264 encoder probing across `libx264`, NVENC, VideoToolbox, MediaFoundation, QSV, AMF, VAAPI, and `libopenh264`), HW decoder probes, and test fixtures — verified live against pinned LGPL FFmpeg builds.
+- **FFmpeg 9+ Compatibility & Diagnostics (`openmix-video`):** Removed deprecated input-side `-thread_queue_size` flags rejected by FFmpeg 9+ and surfaced bounded FFmpeg `stderr` context in media output encoder errors.
+- **High-Throughput ISO Pipe Buffering (`openmix-video`):** Wrapped strided pooled-frame writes to FFmpeg `stdin` in a `1 MiB` `BufWriter`, collapsing thousands of row-by-row pipe syscalls per frame and raising simultaneous 1080p60 ISO recording throughput to sustained `60.000 fps` (`100%` 4h coverage).
+
 ## [0.6.1] - 2026-12-15
 
 ### Fixed & Improved

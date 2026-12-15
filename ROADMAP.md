@@ -93,11 +93,11 @@ OpenMix follows [Semantic Versioning](https://semver.org/):
 
 ---
 
-## `v1.0.0` — Production Broadcast Milestone
+## Shipped — `v1.0.0` — Production Broadcast Milestone
 
-- [ ] **4+ Hour Continuous Soak Certification:** Verified multi-hour stability under simultaneous 1080p60/4K60 switching, recording, ISO capture, streaming, and remote guests.
-- [ ] **Frozen Preset & API v1 Contracts:** Backward-compatible preset migrations and versioned HTTP/TCP/WebSocket guarantees.
-- [ ] **Native Installers & macOS Support:** Windows installer (`.msi` / `winget`), Linux packages (AppImage/Flatpak/deb), and macOS Apple Silicon (Metal + CoreAudio) release artifacts.
+- [x] **4+ Hour Continuous Soak Certification:** Verified `14,460 s` (4h 01m) continuous RTX 3080 broadcast soak (`1080p60` switching, NVENC MKV + 2× ISO recording at `60.000 fps` with `21.0 ms` A/V delta and `0` decode errors, SRT egress + mid-soak reconnect, 4-cam `.omxr` Instant Replay, live animated scoreboard data, Virtual Camera, OpenMix Call, `5.57 MiB/hr` post-warmup Private WS slope, clean exit `0`, `0` orphans) plus `4K60` verification ([docs/SOAK_CERTIFICATION_v1.0.0.md](docs/SOAK_CERTIFICATION_v1.0.0.md)).
+- [x] **Frozen Preset & API v1 Contracts:** Formalized `schema_version = 1` JSON/TOML preset persistence with deterministic migration pipeline, 8 golden backward-compatibility fixtures (`v0.1`–`v0.6`), JSON Schema (`docs/contracts/preset-v1.schema.json`), `GET /api/v1/version`, `GET /api/v1/diagnostics`, `X-OpenMix-Api-Version: 1` header, frozen wire docs (`docs/contracts/api-v1.md`), and full HTTP/XML/WebSocket/TCP contract tests.
+- [x] **Native Installers, Bundled LGPL FFmpeg & macOS Apple Silicon Support:** Native Windows WiX `.msi` installer + `winget` manifests, Linux `.deb` + `AppImage` + multi-arch `Flatpak` manifest, and macOS Apple Silicon (`aarch64-apple-darwin`, Metal + CoreAudio + VideoToolbox + AVFoundation + `macos-15` CI) `.dmg` / `.tar.gz` bundles — all shipping pinned, checksum-verified LGPL FFmpeg & FFprobe in `ffmpeg/` with 100% LGPL encoder compatibility.
 
 ---
 

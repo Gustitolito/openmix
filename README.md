@@ -9,7 +9,7 @@
 
 OpenMix is licensed under **Apache-2.0** and developed using a strict two-room clean-room process. See [docs/CLEAN_ROOM_POLICY.md](docs/CLEAN_ROOM_POLICY.md).
 
-**Download and install:** extract the Windows ZIP and open `openmix.exe`, or extract the Linux x86-64 tarball and run `./openmix`. Install FFmpeg for media and video calls. Both archives contain Studio and the optional Call Server. [Downloads](https://github.com/Gustitolito/openmix/releases/latest) · [Guia de instalação em português](INSTALAR.md)
+**Download and install:** grab the native installer for your platform — Windows `.msi` (or portable `.zip`), Linux `.deb` / `AppImage` (or `.tar.gz`), or macOS Apple Silicon `.dmg` (or `.tar.gz`). Every package bundles **OpenMix Studio**, the optional **OpenMix Call Server**, and a checksum-verified **LGPL FFmpeg + FFprobe** build inside `ffmpeg/` so it works out of the box with no manual FFmpeg setup. [Downloads](https://github.com/Gustitolito/openmix/releases/latest) · [Guia de instalação em português](INSTALAR.md)
 
 ![OpenMix Studio — Preview, Program with Overlay 1, Input Rack, and Multibus Audio Mixer](docs/assets/01-studio-main.png)
 
@@ -19,40 +19,39 @@ OpenMix is licensed under **Apache-2.0** and developed using a strict two-room c
 
 ---
 
-## Verified 1080p60 Broadcast Benchmarks (`v0.1.0`)
+## Verified Broadcast Certification & Benchmarks (`v1.0.0`)
 
-Measured on Windows 11 with NVIDIA RTX 3080 (`h264_nvenc` + AAC 48 kHz, 1920×1080 @ 60 fps):
+Measured on Windows 11 with NVIDIA RTX 3080 (`h264_nvenc` + AAC 48 kHz, Direct3D 12):
 
 | Scenario | Result | Measured Metrics |
 | --- | --- | --- |
-| **20-Min External Soak (MKV + Remote VPS MediaMTX SRT)** | **Pass** | REC `1,200.533 s` → MKV `1,200.588 s` (**+55 ms** over 20 min), 40 switches, **`0.91 s`** SRT reconnect recovery, **`6.35%`** avg CPU, flat RSS **`375.9–377.4 MiB`** (zero leak across 608 samples) |
-| **CFR Mixed Load (3 min)** *(MKV + live SRT + looping MP4 + 60 Cut/Fade switches)* | **Pass** | REC `180.216 s` → MKV `180.221 s` (**+5 ms**), SRT `180.055 s`, max track delta `0.183 s`, flat RAM `364–367 MiB` (peak `393.6 MiB`) |
-| **ISO Recorder (3 simultaneous inputs, 30 s)** | **Pass** | Counter `30.133 s` → all 3 MKVs `30.155 s`, max video/audio delta **`0.032 s`**, native source geometry preserved |
+| **4+ Hour Continuous Certification Soak (`v1.0.0`, 1080p60)** *(Program MKV + 2× ISO MKV + SRT egress & reconnect + 4-cam `.omxr` Replay + Live Data Scoreboard + Virtual Cam + OpenMix Call + 940 live switches)* | **Certified Pass** | **`14,460.0 s` (4h 01m)** continuous, Program `14,465.58 s` vid / `14,465.61 s` aud (**`21.0 ms` A/V delta**), both ISOs `14,465.85 s` (**`60.000 fps`**, **`0` decode errors** across `9.21 GiB`), mid-soak SRT reconnect verified (`256` frames), `5.57 MiB/hr` post-warmup Private WS slope (plateau `861.7 MiB`), `479/479 (100%)` API `200 OK`, clean exit `0`, `0` orphans ([full report](docs/SOAK_CERTIFICATION_v1.0.0.md)) |
+| **4K60 Multi-Output Verification (`v1.0.0`, 3840×2160 @ 60 fps)** | **Pass** | Program MKV **`3840×2160 @ 60.000 fps`**, **`21.0 ms` A/V delta**, **`0` decode errors**, 4K60 SRT reconnect verified (`281` frames), clean exit `0`, `0` orphans |
+| **20-Min External VPS Soak (`v0.1.1`, MKV + Remote MediaMTX SRT)** | **Pass** | REC `1,200.533 s` → MKV `1,200.588 s` (**+55 ms** over 20 min), 40 switches, **`0.91 s`** SRT reconnect recovery, **`6.35%`** avg CPU, flat RSS **`375.9–377.4 MiB`** |
 | **A/V Lip-Sync (90 s clapper test)** | **Pass** | MKV `90.138 s`, **`90 / 90` flashes paired (100%)**, `0.00 ms` start-to-end median delta, `−0.33 ms` linear trend over 90 s |
-| **Native MP4 Loop & T-Bar UI** | **Pass** | 3 consecutive loops with zero pauses `>= 0.25 s`, mouse T-Bar partial reversal (`0% → 74% → 30% → 0%`) & commit, zero orphaned FFmpeg processes on exit |
 
 ---
 
-## Feature Status (`v0.5.0` vs Roadmap to `v1.0.0`)
+## Feature Overview (`v1.0.0`)
 
-| Area | Shipped in `v0.5.0` | Planned ([ROADMAP.md](ROADMAP.md)) |
-| --- | --- | --- |
-| **Switching, Graphics & Compositor** | Preview/Program, Mix 2–4, 4 Overlays, 19 transitions, T-Bar, Stingers, 10-layer MultiView/PiP, Chroma/Luma Key, 3-way grading, 8 Multiview HUDs, GPU NV12 readback, two independently routed fullscreen outputs, animated SVG Titles/Lower Thirds, scrolling ticker, Live Data Sources (JSON/CSV/HTTP/WS), and built-in Title Editor with Safe Margins | Web Browser input (`v0.6`) |
-| **Video I/O, Replay & Outputs** | **Instant Replay (4-camera synchronized RAM/Disk `.omxr` rolling buffer, dual A/B channels, `0.10x`–`1.00x` blended slow motion, 8 highlight banks, Stinger auto-return, MP4/MKV/MOV clip export)**, MKV/fMP4/MOV recording, 3-ch RTMP/SRT streaming, multi-input ISO Recorder, seamless `-stream_loop -1` MP4 playback, native Windows display/window capture, Linux portal/PipeWire and X11 capture, HW encoder probe/fallback | Virtual Camera (`v0.6`) |
-| **Audio Mixer** | Lock-free Master + Buses A–G + Headphones (PFL/AFL), automatic lock-free Mix-Minus taps (up to 16 callers, `< -120 dBFS`), multi-consumer ISO + Replay audio taps, 5-band RBJ EQ, Gate, Compressor, 4× True-Peak Limiter, EBU R128 LUFS, AFV, 0–500 ms delay, WASAPI/CPAL/null | Per-application audio capture (`v0.6`) |
-| **Remote Guests & Control** | **OpenMix Call** (self-hosted WebRTC guests + embedded browser UI + `coturn` Docker stack + live Tally + Mix-Minus), HTTP/XML, JSON v1 (`/api/v1/calls*`, `/api/v1/titles*`, `/api/v1/data-sources*`, `/api/v1/replay*`), TCP Tally/Activators (`:8099`), WebSocket (`/api/v1/ws`), Shortcuts/Triggers (including 27 Replay functions), MIDI/OSC, JSON/TOML presets, bilingual touch Web Controller with Switcher, Audio, Titles & Replay tabs | PTZ control (`v0.6`) |
+| Area | Shipped in `v1.0.0` |
+| --- | --- |
+| **Switching, Graphics & Compositor** | Preview/Program, Mix 2–4, 4 Overlays, 19 transitions, T-Bar, Stingers, 10-layer MultiView/PiP, Chroma/Luma Key, 3-way grading, 8 Multiview HUDs, GPU NV12 readback (Direct3D 12 / Vulkan / Metal), two independently routed fullscreen outputs, animated SVG Titles/Lower Thirds, scrolling ticker, Live Data Sources (JSON/CSV/HTTP/WS), built-in Title Editor with Safe Margins, and transparent-alpha Chromium/Edge **Web Browser** inputs |
+| **Video I/O, Replay & Ecosystem** | **Instant Replay** (4-camera synchronized RAM/Disk `.omxr` rolling buffer, dual A/B channels, `0.10x`–`1.00x` blended slow motion, 8 highlight banks, Stinger auto-return, MP4/MKV/MOV clip export), MKV/fMP4/MOV recording, 3-ch RTMP/SRT streaming, multi-input ISO Recorder, **Virtual Camera** output (`openmix_vcam.dll` HKCU DirectShow / Linux `v4l2loopback` / HTTP MJPEG), native WGC/DXGI, PipeWire/Portal, and AVFoundation capture, **PTZ Camera Control** (VISCA-over-IP, ONVIF + WS-Discovery, Virtual PTZ), C ABI v1 media plugins (`.dll`/`.so`/`.dylib`), and NVENC/QSV/AMF/VAAPI/VideoToolbox/LGPL software encoding |
+| **Audio Mixer** | Lock-free Master + Buses A–G + Headphones (PFL/AFL), automatic lock-free Mix-Minus taps (up to 16 callers, `< -120 dBFS`), per-application audio capture (Windows WASAPI process loopback & Linux PipeWire), multi-consumer ISO + Replay audio taps, 5-band RBJ EQ, Gate, Compressor, 4× True-Peak Limiter, EBU R128 LUFS, AFV, 0–500 ms delay, WASAPI / CoreAudio / CPAL / null backends |
+| **Remote Guests, Contracts & Packaging** | **OpenMix Call** (self-hosted WebRTC guests + embedded browser UI + `coturn` Docker stack + live Tally + Mix-Minus), frozen **Preset Schema v1** ([preset-v1.schema.json](docs/contracts/preset-v1.schema.json)) and **Control API v1** ([api-v1.md](docs/contracts/api-v1.md)) covering HTTP JSON v1, Legacy XML, TCP Tally (`:8099`), WebSocket (`/api/v1/ws`), Shortcuts/Triggers, MIDI/OSC, bilingual touch **Web Controller** (`/controller`), and native Windows (`.msi`/`.zip`/`winget`), Linux (`.deb`/`AppImage`/`.tar.gz`/`Flatpak`), and macOS Apple Silicon (`.dmg`/`.tar.gz`) packages with bundled LGPL FFmpeg |
 
-See the full milestone plan in [ROADMAP.md](ROADMAP.md).
+See the full milestone history in [ROADMAP.md](ROADMAP.md).
 
 ---
 
 ## Downloads & Releases
 
-Prebuilt binaries for **Windows (`x86_64-pc-windows-msvc`)** and **Linux (`x86_64-unknown-linux-gnu`)** with `SHA256SUMS.txt` are published on the [GitHub Releases](https://github.com/Gustitolito/openmix/releases) page. See [CHANGELOG.md](CHANGELOG.md) for release notes.
+Native installers and portable archives for **Windows (`x86_64`)**, **Linux (`x86_64`)**, and **macOS Apple Silicon (`aarch64`)** — all bundling LGPL `ffmpeg` and `ffprobe` in `ffmpeg/` with unified `SHA256SUMS.txt` verification — are published on the [GitHub Releases](https://github.com/Gustitolito/openmix/releases) page. See [CHANGELOG.md](CHANGELOG.md) for release notes and [INSTALAR.md](INSTALAR.md) for step-by-step installation instructions.
 
 **Runtime prerequisites:**
-- A `wgpu`-compatible GPU adapter (Direct3D 12 / Vulkan / Metal).
-- `ffmpeg` and `ffprobe` available on `PATH` for media ingest, recording, ISO capture, and RTMP/SRT streaming.
+- A `wgpu`-compatible GPU adapter (Direct3D 12 on Windows, Vulkan on Linux, Metal on macOS Apple Silicon).
+- `ffmpeg` and `ffprobe` are bundled inside `ffmpeg/` in all official release packages (or override via `OPENMIX_FFMPEG_PATH` / `OPENMIX_FFPROBE_PATH`).
 
 ---
 
@@ -76,6 +75,7 @@ The studio boots with SMPTE color bars on Program and an animated sweep test pat
 | `--audio-null` | Use the wall-clock null audio driver |
 | `--no-default-inputs` | Start with an empty input rack when no preset is supplied |
 | `--call-server-url <URL>` | Default OpenMix Call signaling server URL (API key read from `OPENMIX_CALL_API_KEY`) |
+| `--stream-url <URL>` | Default Stream Channel 1 destination URL (`srt://`, `rtmp://`, `rtmps://`; fallback `OPENMIX_STREAM_URL`) |
 | `--log-level <FILTER>` | Override `RUST_LOG` tracing filter |
 
 For self-hosting remote WebRTC guests, see [deploy/openmix-call/README.md](deploy/openmix-call/README.md).
