@@ -299,11 +299,19 @@ impl EncodeJob {
             return Ok(());
         };
         crate::clock::validate_rate(self.options.fps)?;
+        let geometry = first.geometry();
+        let out_w = self.options.video.width.unwrap_or(geometry.0) & !1;
+        let out_h = self.options.video.height.unwrap_or(geometry.1) & !1;
         let selected = HwAccelProbe::open_encoder(
             self.options.video.encoder,
             self.options.video.codec,
             "output",
             |kind| {
+                if kind == EncoderPreference::VideoToolbox && (out_w < 128 || out_h < 128) {
+                    return Err(encoder_error(
+                        "VideoToolbox requires encoded dimensions of at least 128x128",
+                    ));
+                }
                 let probe = HwAccelProbe::new(self.backend.clone());
                 probe
                     .verify_encoder(kind, self.options.video.codec, &self.cancel)
@@ -323,7 +331,6 @@ impl EncodeJob {
             .map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| encoder_error("could not bind audio pipe"))?;
-        let geometry = first.geometry();
         let mut cmd = self.command(geometry, selected, &listeners)?;
         let mut child = cmd
             .spawn()
