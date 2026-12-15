@@ -16,6 +16,7 @@ const MAX_DIRECTORY_ENTRIES: usize = 4096;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     Video,
+    Playlist,
     Audio,
     Image,
     Sequence,
@@ -85,7 +86,7 @@ pub(super) fn assets(snapshot: &StudioSnapshot, stop: &AtomicBool) -> Vec<Asset>
                         input,
                         MediaField::PlaylistEntry(index),
                         &entry.path,
-                        Kind::Video,
+                        Kind::Playlist,
                         CheckTarget::PlaylistEntry,
                     );
                     asset.channel = u32::try_from(index + 1).ok();
@@ -267,7 +268,10 @@ fn probe_path(
         return io_code(&error);
     }
     let result = match kind {
-        Kind::Video | Kind::Audio if ffprobe => {
+        Kind::Playlist if openmix_video::preflight::is_still(path) => {
+            openmix_video::preflight::image_media(path, false)
+        }
+        Kind::Video | Kind::Audio | Kind::Playlist if ffprobe => {
             // Give FFprobe an absolute path so relative filenames cannot be parsed
             // as an input protocol. Reject symlinks that resolve off the local disk.
             let Ok(path) = path.canonicalize() else {
@@ -276,14 +280,14 @@ fn probe_path(
             if !local_path(&path) {
                 return C::MediaUnsupported;
             }
-            openmix_video::preflight::local_media(
-                backend,
-                &windows_path(path),
-                kind == Kind::Audio,
-                stop,
-            )
+            let path = windows_path(path);
+            if kind == Kind::Playlist {
+                openmix_video::preflight::playlist_media(backend, &path, stop)
+            } else {
+                openmix_video::preflight::local_media(backend, &path, kind == Kind::Audio, stop)
+            }
         }
-        Kind::Video | Kind::Audio => LocalProbe::Unknown,
+        Kind::Video | Kind::Audio | Kind::Playlist => LocalProbe::Unknown,
         Kind::Image | Kind::TitleImage => {
             if kind == Kind::TitleImage && metadata.len() > 16 * 1024 * 1024 {
                 return C::MediaUnsupported;
@@ -318,13 +322,7 @@ fn sequence(path: &Path, stop: &AtomicBool) -> C {
             Err(error) => return io_code(&error),
         };
         let path = entry.path();
-        if matches!(
-            path.extension()
-                .and_then(|ext| ext.to_str())
-                .map(str::to_ascii_lowercase)
-                .as_deref(),
-            Some("png" | "jpg" | "jpeg" | "webp" | "bmp" | "tiff" | "tif")
-        ) {
+        if openmix_video::preflight::is_still(&path) {
             let metadata = match fs::metadata(&path) {
                 Ok(metadata) => metadata,
                 Err(error) => return io_code(&error),
@@ -432,6 +430,10 @@ mod tests {
         );
         let malformed = directory.path().join("malformed.png");
         fs::write(&malformed, b"not a PNG").unwrap();
+        assert_eq!(
+            probe_path(&malformed, Kind::Playlist, &backend, false, &stop),
+            C::MediaUnsupported
+        );
         assert_eq!(
             probe_path(&malformed, Kind::Image, &backend, false, &stop),
             C::MediaUnsupported

@@ -6,7 +6,7 @@ use openmix_core::preflight::ToolOrigin;
 
 use crate::{EncoderPreference, FfmpegCliBackend, HwAccelProbe, VideoCodec, ffmpeg, hardware};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalProbe {
     Readable,
     Unsupported,
@@ -136,32 +136,54 @@ pub fn local_media(
 
 #[must_use]
 pub fn image_media(path: &Path, title: bool) -> LocalProbe {
-    let format = image::ImageReader::open(path).and_then(image::ImageReader::with_guessed_format);
-    let Ok(reader) = format else {
+    let Ok(mut reader) = image::ImageReader::open(path) else {
         return LocalProbe::Unknown;
     };
+    // Stills and sequences use image::open, which selects by extension.
+    // The title binder instead inspects the bytes before embedding the image.
+    if title {
+        let Ok(guessed) = reader.with_guessed_format() else {
+            return LocalProbe::Unknown;
+        };
+        reader = guessed;
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
     let supported = if title {
         matches!(
             reader.format(),
             Some(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP)
         )
     } else {
-        matches!(
-            reader.format(),
-            Some(
-                image::ImageFormat::Png
-                    | image::ImageFormat::Jpeg
-                    | image::ImageFormat::WebP
-                    | image::ImageFormat::Bmp
-                    | image::ImageFormat::Tiff
-            )
-        )
+        crate::visual::is_image(path)
     };
-    if supported && reader.into_dimensions().is_ok() {
+    if supported && reader.decode().is_ok() {
         LocalProbe::Readable
     } else {
         LocalProbe::Unsupported
     }
+}
+
+/// Match the playlist and image sequence source dispatch exactly.
+#[must_use]
+pub fn is_still(path: &Path) -> bool {
+    crate::visual::is_image(path)
+}
+
+#[must_use]
+pub fn playlist_media(
+    backend: &FfmpegCliBackend,
+    path: &Path,
+    cancelled: &AtomicBool,
+) -> LocalProbe {
+    let video = local_media(backend, path, false, cancelled);
+    if video == LocalProbe::Unsupported && !cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+        return local_media(backend, path, true, cancelled);
+    }
+    video
 }
 
 /// Discover identifiers without activating cameras or changing capture modes.
@@ -225,6 +247,43 @@ pub(crate) fn avfoundation_listing(backend: &FfmpegCliBackend) -> Option<Vec<u8>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stills_require_decodable_pixels_and_the_playback_extension() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("frame.png");
+        image::RgbaImage::new(32, 32).save(&path).unwrap();
+        assert!(is_still(&path));
+        assert_eq!(image_media(&path, false), LocalProbe::Readable);
+        let bytes = std::fs::read(&path).unwrap();
+        let renamed = path.with_extension("jpg");
+        std::fs::write(&renamed, &bytes).unwrap();
+        assert_eq!(image_media(&renamed, false), LocalProbe::Unsupported);
+        assert_eq!(image_media(&renamed, true), LocalProbe::Readable);
+        std::fs::write(&path, &bytes[..41]).unwrap();
+        assert_eq!(image_media(&path, false), LocalProbe::Unsupported);
+        assert_eq!(image_media(&path, true), LocalProbe::Unsupported);
+    }
+
+    #[test]
+    fn playlist_accepts_audio_only_entries() {
+        let Some(backend) = crate::tests::ffmpeg() else {
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("audio.wav");
+        let stop = AtomicBool::new(false);
+        let mut command = backend.ffmpeg();
+        command
+            .args(["-v", "error", "-f", "lavfi", "-i", "anullsrc", "-t", "0.1"])
+            .arg(&path);
+        ffmpeg::capture(&mut command, Duration::from_secs(5), &stop).unwrap();
+        assert_eq!(
+            local_media(&backend, &path, false, &stop),
+            LocalProbe::Unsupported
+        );
+        assert_eq!(playlist_media(&backend, &path, &stop), LocalProbe::Readable);
+    }
 
     #[test]
     fn missing_tools_have_no_encoder_evidence() {
