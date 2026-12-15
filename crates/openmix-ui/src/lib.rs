@@ -7,6 +7,7 @@ mod backend;
 mod deck;
 mod dialogs;
 mod fullscreen;
+pub mod i18n;
 mod inputs;
 mod mixer;
 mod palette;

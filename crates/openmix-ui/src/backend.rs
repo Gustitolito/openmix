@@ -278,6 +278,8 @@ pub enum ToastSeverity {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToastMessage {
+    /// Original notification, retained so visible notices can change language in place.
+    pub(crate) notice: UiNotice,
     pub severity: ToastSeverity,
     pub text: String,
     pub remaining_ms: u32,

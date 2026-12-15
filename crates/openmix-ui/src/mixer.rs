@@ -1,15 +1,17 @@
+use crate::i18n::{decimal, format, tr};
 use egui::{Color32, Rect, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 use openmix_audio::{AudioCommand, AudioTarget};
 use openmix_core::{
     AudioBusId, AudioBusRouting, CoreCommand, InputRecord, StereoMeterReading, fader_to_amplitude,
 };
+use openmix_i18n::Message;
 
 use crate::app::{FrameData, StudioApp};
 use crate::backend::{ActiveModal, InputSettingsTab, MixerFilter};
 use crate::palette::{
     BG_CANVAS, BG_CARD, BG_ELEVATED, BG_PANEL, BORDER_FOCUS, BORDER_SUBTLE, METER_CLIP,
-    METER_GREEN, METER_RED, METER_YELLOW, RESET_LABEL, SEND_TO_MASTER_LABEL, SETTINGS_LABEL,
-    TALLY_PREVIEW, TALLY_PROGRAM, TEXT_PRIMARY, TEXT_SECONDARY, icon, mono,
+    METER_GREEN, METER_RED, METER_YELLOW, TALLY_PREVIEW, TALLY_PROGRAM, TEXT_PRIMARY,
+    TEXT_SECONDARY, icon, mono,
 };
 
 const STRIP_CHROME_HEIGHT: f32 = 200.0;
@@ -33,30 +35,67 @@ impl StudioApp {
         ui.painter().rect_filled(ui.max_rect(), 4.0, BG_PANEL);
         let mut collapse = false;
         ui.horizontal_wrapped(|ui| {
-            ui.heading("Audio Mixer");
-            ui.label(mono(format!(
-                "{:.1} LUFS",
-                frame.meters.master_loudness.short_term_lufs
+            ui.heading(tr(Message::Audio));
+            ui.label(mono(format(
+                Message::DesktopLoudness,
+                &[(
+                    "value",
+                    &decimal(frame.meters.master_loudness.short_term_lufs, 1),
+                )],
             )))
-            .on_hover_text(format!(
-                "Momentary {:.1} LUFS",
-                frame.meters.master_loudness.momentary_lufs
+            .on_hover_text(format(
+                Message::DesktopMomentary,
+                &[(
+                    "value",
+                    &decimal(frame.meters.master_loudness.momentary_lufs, 1),
+                )],
             ));
-            if icon(ui, RESET_LABEL, "Reset master loudness measurement").clicked() {
+            if icon(
+                ui,
+                tr(Message::DesktopResetShort),
+                tr(Message::DesktopResetLoudness),
+            )
+            .clicked()
+            {
                 self.audio(AudioCommand::ResetLoudness);
             }
-            collapse = icon(ui, ">", "Collapse audio mixer").clicked();
+            collapse = icon(ui, ">", tr(Message::DesktopCollapseMixer)).clicked();
         });
         ui.horizontal_wrapped(|ui| {
             for (filter, label) in [
-                (MixerFilter::All, "All"),
-                (MixerFilter::ActiveOnly, "Active"),
-                (MixerFilter::BusesOnly, "Buses"),
+                (MixerFilter::All, tr(Message::DesktopAll)),
+                (MixerFilter::ActiveOnly, tr(Message::Active)),
+                (MixerFilter::BusesOnly, tr(Message::DesktopBuses)),
             ] {
                 ui.selectable_value(&mut self.state.mixer_filter, filter, label);
             }
-            ui.checkbox(&mut self.state.show_unused_buses, "Unused buses");
+            ui.checkbox(
+                &mut self.state.show_unused_buses,
+                tr(Message::DesktopUnusedBuses),
+            );
         });
+        // Account for translated compact controls without changing the fader's drag range.
+        let controls = [
+            Message::DesktopMuteShort,
+            Message::DesktopSoloShort,
+            Message::DesktopConfigShort,
+        ];
+        let width = controls
+            .iter()
+            .map(|&key| {
+                ui.painter()
+                    .layout_no_wrap(
+                        tr(key).into(),
+                        egui::TextStyle::Button.resolve(ui.style()),
+                        TEXT_PRIMARY,
+                    )
+                    .size()
+                    .x
+                    + 2.0 * ui.spacing().button_padding.x
+            })
+            .sum::<f32>();
+        let strip_width = (width + 18.0).max(88.0);
+
         let tallies = frame.snapshot.tally_string().into_bytes();
         let meter_height = (ui.available_height() - STRIP_CHROME_HEIGHT).clamp(32.0, 170.0);
         egui::ScrollArea::both()
@@ -77,13 +116,19 @@ impl StudioApp {
                         {
                             continue;
                         }
+                        let title = if bus.name == bus.id.default_name() {
+                            bus_name(bus.id)
+                        } else {
+                            bus.name.clone()
+                        };
                         self.strip(
                             ui,
                             meter_height,
+                            strip_width,
                             &Strip {
                                 target: AudioTarget::Bus(bus.id),
                                 input: None,
-                                title: &bus.name,
+                                title: &title,
                                 volume: bus.volume,
                                 muted: bus.muted,
                                 solo: bus.solo,
@@ -105,6 +150,7 @@ impl StudioApp {
                             self.strip(
                                 ui,
                                 meter_height,
+                                strip_width,
                                 &Strip {
                                     target: AudioTarget::Input(input.id),
                                     input: Some(input),
@@ -130,12 +176,10 @@ impl StudioApp {
         collapse
     }
 
-    fn strip(&mut self, ui: &mut Ui, meter_height: f32, strip: &Strip<'_>) {
-        const STRIP_WIDTH: f32 = 88.0;
-
+    fn strip(&mut self, ui: &mut Ui, meter_height: f32, strip_width: f32, strip: &Strip<'_>) {
         let target = strip.target;
         self.track_clip(target, strip.meter.clip);
-        let (_, rect) = ui.allocate_space(vec2(STRIP_WIDTH, meter_height + STRIP_CHROME_HEIGHT));
+        let (_, rect) = ui.allocate_space(vec2(strip_width, meter_height + STRIP_CHROME_HEIGHT));
         if !ui.is_rect_visible(rect) {
             return;
         }
@@ -150,21 +194,33 @@ impl StudioApp {
             .corner_radius(4)
             .inner_margin(4)
             .show(&mut column, |ui| {
-                ui.set_width(STRIP_WIDTH - 8.0);
+                ui.set_width(strip_width - 8.0);
                 let title = match target {
-                    AudioTarget::Bus(bus) => {
-                        format!("{} {}", bus.wire_token(), strip.title)
-                    }
-                    AudioTarget::Input(_) => format!(
-                        "#{} {}",
-                        strip.input.map_or(0, |input| input.slot.get()),
-                        strip.title
+                    AudioTarget::Bus(bus) => format(
+                        Message::DesktopBusTitle,
+                        &[("token", bus.wire_token()), ("title", strip.title)],
+                    ),
+                    AudioTarget::Input(_) => format(
+                        Message::DesktopInputName,
+                        &[
+                            (
+                                "slot",
+                                &strip.input.map_or(0, |input| input.slot.get()).to_string(),
+                            ),
+                            ("title", strip.title),
+                        ],
                     ),
                     AudioTarget::Headphones => strip.title.to_owned(),
                 };
                 let text = match strip.tally {
-                    b'1' => format!("PGM {title}"),
-                    b'2' => format!("PRV {title}"),
+                    b'1' => format(
+                        Message::DesktopTallyTitle,
+                        &[("tally", tr(Message::DesktopPgm)), ("title", &title)],
+                    ),
+                    b'2' => format(
+                        Message::DesktopTallyTitle,
+                        &[("tally", tr(Message::Prv)), ("title", &title)],
+                    ),
                     _ => title.clone(),
                 };
                 ui.add(
@@ -184,9 +240,12 @@ impl StudioApp {
                         ui.allocate_exact_size(vec2(36.0, meter_height), Sense::hover());
                     draw_meter(ui, rect, strip.meter, true);
                 });
-                ui.label(mono(format!(
-                    "{:.1} dB",
-                    20.0 * fader_to_amplitude(strip.volume).log10()
+                ui.label(mono(format(
+                    Message::DesktopDecibels,
+                    &[(
+                        "value",
+                        &decimal(20.0 * fader_to_amplitude(strip.volume).log10(), 1),
+                    )],
                 )));
                 self.strip_controls(ui, strip);
             });
@@ -198,17 +257,12 @@ impl StudioApp {
             for row in AudioBusId::ALL.chunks(4) {
                 ui.horizontal(|ui| {
                     for &bus in row {
-                        let token = if bus == AudioBusId::Master {
-                            "M"
-                        } else {
-                            bus.wire_token()
-                        };
+                        let token = bus.wire_token();
                         if ui
                             .add(egui::Button::new(token).selected(strip.sends.routes_to(bus)))
-                            .on_hover_text(format!(
-                                "Route {} to {}",
-                                strip.title,
-                                bus.default_name()
+                            .on_hover_text(format(
+                                Message::DesktopRouteAudio,
+                                &[("input", strip.title), ("bus", &bus_name(bus))],
                             ))
                             .clicked()
                         {
@@ -222,8 +276,8 @@ impl StudioApp {
                 && bus != AudioBusId::Master
             {
                 if ui
-                    .selectable_label(strip.send_to_master, SEND_TO_MASTER_LABEL)
-                    .on_hover_text("Send bus to Master")
+                    .selectable_label(strip.send_to_master, tr(Message::DesktopSendMasterShort))
+                    .on_hover_text(tr(Message::DesktopSendMaster))
                     .clicked()
                 {
                     self.core(CoreCommand::SetBusSendToMaster {
@@ -256,14 +310,15 @@ impl StudioApp {
             .get(&target)
             .copied()
             .unwrap_or(false);
-        let button = egui::Button::new(if latched { "CLIP" } else { "Clip" }).fill(if latched {
-            METER_CLIP
+        let button = egui::Button::new(if latched {
+            tr(Message::DesktopClipActive)
         } else {
-            BG_ELEVATED
-        });
+            tr(Message::DesktopClip)
+        })
+        .fill(if latched { METER_CLIP } else { BG_ELEVATED });
         if ui
             .add_sized([68.0, 22.0], button)
-            .on_hover_text("Clear peak clip indicator")
+            .on_hover_text(tr(Message::DesktopClearPeak))
             .clicked()
             && self.audio(AudioCommand::ClearClip {
                 target: Some(target),
@@ -294,11 +349,10 @@ impl StudioApp {
             WidgetInfo::slider(
                 true,
                 f64::from(strip.volume),
-                format!("{} volume", strip.title),
+                format(Message::DesktopChannelVolume, &[("channel", strip.title)]),
             )
         });
-        let response = response
-            .on_hover_text("Volume | Double-click for unity | Shift-drag for fine adjustment");
+        let response = response.on_hover_text(tr(Message::DesktopVolumeHint));
         let volume = if response.double_clicked() {
             Some(100.0)
         } else if response.dragged() {
@@ -339,14 +393,19 @@ impl StudioApp {
     fn strip_controls(&mut self, ui: &mut Ui, strip: &Strip<'_>) {
         ui.horizontal(|ui| {
             let mute = ui
-                .selectable_label(strip.muted, "M")
-                .on_hover_text("Mute channel")
+                .selectable_label(strip.muted, tr(Message::DesktopMuteShort))
+                .on_hover_text(tr(Message::DesktopMuteChannel))
                 .clicked();
             let solo = ui
-                .selectable_label(strip.solo, "S")
-                .on_hover_text("Solo to headphones")
+                .selectable_label(strip.solo, tr(Message::DesktopSoloShort))
+                .on_hover_text(tr(Message::DesktopHeadphoneSolo))
                 .clicked();
-            let settings = icon(ui, SETTINGS_LABEL, "Channel DSP settings").clicked();
+            let settings = icon(
+                ui,
+                tr(Message::DesktopConfigShort),
+                tr(Message::DesktopDspSettings),
+            )
+            .clicked();
             match strip.target {
                 AudioTarget::Bus(bus) => {
                     if mute {
@@ -380,13 +439,24 @@ impl StudioApp {
             }
         });
         if let Some(input) = strip.input
-            && ui.selectable_label(input.audio.auto_mix, "AFV").clicked()
+            && ui
+                .selectable_label(input.audio.auto_mix, tr(Message::DesktopAfvShort))
+                .on_hover_text(tr(Message::Afv))
+                .clicked()
         {
             self.core(CoreCommand::SetInputAutoMix {
                 id: input.id,
                 enabled: !input.audio.auto_mix,
             });
         }
+    }
+}
+
+pub(crate) fn bus_name(bus: AudioBusId) -> String {
+    if bus == AudioBusId::Master {
+        tr(Message::DesktopMaster).into()
+    } else {
+        format(Message::DesktopBus, &[("bus", bus.wire_token())])
     }
 }
 

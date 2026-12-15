@@ -1,17 +1,19 @@
+use crate::i18n::{decimal, format, shortcut_hint, tr};
 use egui::{Color32, Rect, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use openmix_compositor::SurfaceTarget;
 use openmix_core::{
     AudioBusId, CoreCommand, InputKind, InputRecord, MixId, OverlayChannel, OverlayState,
     StudioSnapshot, TBarState, TransitionKind, TransitionSlotIndex,
 };
+use openmix_i18n::Message;
 
 use crate::app::{FrameData, StudioApp, timecode};
 use crate::backend::{ActiveModal, InputSettingsTab, OutputSettingsTab};
 use crate::mixer::amplitude_dbfs;
 use crate::palette::{
     BG_CANVAS, BG_CARD, BG_ELEVATED, BG_PANEL, BORDER_FOCUS, BORDER_SUBTLE, MENU_LABEL, OVERLAY_4,
-    SETTINGS_LABEL, STATUS_FTB, STATUS_WARN, TALLY_PREVIEW, TALLY_PROGRAM, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, icon, mono, overlay_color,
+    STATUS_FTB, STATUS_WARN, TALLY_PREVIEW, TALLY_PROGRAM, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, icon, mono, overlay_color,
 };
 use crate::texture::paint_aspect_fitted;
 
@@ -23,6 +25,27 @@ impl StudioApp {
         } else {
             204.0
         };
+        // Reserve both action rows before splitting the remaining space between monitors.
+        let button_width = |key| {
+            ui.painter()
+                .layout_no_wrap(
+                    tr(key).into(),
+                    egui::TextStyle::Button.resolve(ui.style()),
+                    TEXT_PRIMARY,
+                )
+                .size()
+                .x
+                + 2.0 * ui.spacing().button_padding.x
+                + 2.0
+        };
+        let gap = ui.spacing().item_spacing.x;
+        let deck_width = deck_width
+            .max(
+                button_width(Message::Cut).max(60.0)
+                    + gap
+                    + button_width(Message::DesktopQuickPlay).max(96.0),
+            )
+            .max(button_width(Message::DesktopMainFtb) + 4.0 * (22.0 + gap));
         let middle = Rect::from_center_size(
             rect.center(),
             vec2(deck_width.min(rect.width() * 0.45), rect.height()),
@@ -41,6 +64,7 @@ impl StudioApp {
             });
         }
         ui.scope_builder(egui::UiBuilder::new().max_rect(middle), |ui| {
+            ui.set_clip_rect(middle.intersect(ui.clip_rect()));
             self.transitions(ui, &frame.snapshot);
         });
     }
@@ -70,7 +94,11 @@ impl StudioApp {
             ui,
             fitted,
             target,
-            if on_air { "Program" } else { "Preview" },
+            if on_air {
+                tr(Message::Program)
+            } else {
+                tr(Message::Preview)
+            },
         );
         let stroke = if on_air {
             Stroke::new(3.0, TALLY_PROGRAM)
@@ -103,7 +131,7 @@ impl StudioApp {
             ui.painter().text(
                 fitted.center(),
                 egui::Align2::CENTER_CENTER,
-                "FTB",
+                tr(Message::DesktopFtb),
                 egui::FontId::proportional(24.0),
                 TEXT_PRIMARY,
             );
@@ -121,21 +149,35 @@ impl StudioApp {
         let snapshot = &frame.snapshot;
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                RichText::new(if on_air { "PGM | ON AIR" } else { "PRV" })
-                    .strong()
-                    .background_color(if on_air { TALLY_PROGRAM } else { TALLY_PREVIEW }),
+                RichText::new(if on_air {
+                    tr(Message::DesktopOnAir)
+                } else {
+                    tr(Message::Prv)
+                })
+                .strong()
+                .background_color(if on_air {
+                    TALLY_PROGRAM
+                } else {
+                    TALLY_PREVIEW
+                }),
             );
             if mix != MixId::Main {
-                ui.label(mono(format!("MIX {}", mix.index() + 1)));
+                ui.label(mono(format(
+                    Message::DesktopMixNumber,
+                    &[("number", &(mix.index() + 1).to_string())],
+                )));
             }
             if let Some(input) = input {
-                ui.label(mono(format!("#{}", input.slot.get())));
+                ui.label(mono(format(
+                    Message::DesktopSlot,
+                    &[("slot", &input.slot.get().to_string())],
+                )));
                 ui.add(egui::Label::new(&input.title).truncate())
                     .on_hover_text(&input.title);
             } else {
-                ui.label("Unassigned");
+                ui.label(tr(Message::DesktopUnassigned));
             }
-            if icon(ui, "+", "Toggle monitor safe guides").clicked() {
+            if icon(ui, "+", tr(Message::DesktopSafeGuides)).clicked() {
                 self.state.show_safe_guides = !self.state.show_safe_guides;
             }
             if on_air {
@@ -147,31 +189,49 @@ impl StudioApp {
                     ui.label(mono(timecode(elapsed)));
                 }
                 let meter = frame.meters.buses[AudioBusId::Master.index()];
-                ui.label(mono(format!(
-                    "M {:.1} dBFS",
-                    amplitude_dbfs(meter.peak_left).max(amplitude_dbfs(meter.peak_right))
+                ui.label(mono(format(
+                    Message::DesktopMasterLevel,
+                    &[(
+                        "level",
+                        &decimal(
+                            amplitude_dbfs(meter.peak_left).max(amplitude_dbfs(meter.peak_right)),
+                            1,
+                        ),
+                    )],
                 )));
             } else {
                 if let Some(input) = input {
                     let id = input.id;
                     let active = input.audio.solo && input.audio.solo_pfl;
                     if ui
-                        .add_sized([36.0, 22.0], egui::Button::new("PFL").selected(active))
-                        .on_hover_text("Cue preview input to headphones")
+                        .add(
+                            egui::Button::new(tr(Message::DesktopPfl))
+                                .min_size(vec2(36.0, 22.0))
+                                .selected(active),
+                        )
+                        .on_hover_text(tr(Message::DesktopCuePreview))
                         .clicked()
                         && (active || self.core(CoreCommand::SetInputSoloPfl { id, pfl: true }))
                     {
                         self.core(CoreCommand::SetInputSolo { id, solo: !active });
                     }
-                    if icon(ui, SETTINGS_LABEL, "Preview input settings").clicked() {
+                    if icon(
+                        ui,
+                        tr(Message::DesktopConfigShort),
+                        tr(Message::DesktopPreviewSettings),
+                    )
+                    .clicked()
+                    {
                         self.settings(input.id, InputSettingsTab::General);
                     }
                 }
-                ui.label(mono(format!(
-                    "{}x{} | {:.2}",
-                    snapshot.production.width,
-                    snapshot.production.height,
-                    snapshot.production.frame_rate.as_f64()
+                ui.label(mono(format(
+                    Message::DesktopProduction,
+                    &[
+                        ("width", &snapshot.production.width.to_string()),
+                        ("height", &snapshot.production.height.to_string()),
+                        ("fps", &decimal(snapshot.production.frame_rate.as_f64(), 2)),
+                    ],
                 )));
             }
         });
@@ -203,8 +263,8 @@ impl StudioApp {
         let mix = self.state.active_mix;
         ui.horizontal(|ui| {
             if ui
-                .add_sized([60.0, 32.0], egui::Button::new("CUT"))
-                .on_hover_text("Space")
+                .add(egui::Button::new(tr(Message::Cut)).min_size(vec2(60.0, 32.0)))
+                .on_hover_text(tr(Message::DesktopSpace))
                 .clicked()
             {
                 self.core(CoreCommand::Cut { mix });
@@ -213,7 +273,7 @@ impl StudioApp {
             if ui
                 .add_enabled(
                     preview.is_some(),
-                    egui::Button::new("QUICK PLAY").min_size(vec2(96.0, 32.0)),
+                    egui::Button::new(tr(Message::DesktopQuickPlay)).min_size(vec2(96.0, 32.0)),
                 )
                 .clicked()
                 && let Some(input) = preview
@@ -242,11 +302,11 @@ impl StudioApp {
             };
             if ui
                 .add(
-                    egui::Button::new("MAIN FTB")
+                    egui::Button::new(tr(Message::DesktopMainFtb))
                         .fill(color)
                         .min_size(vec2(0.0, 32.0)),
                 )
-                .on_hover_text("Fade Main to black (F9)")
+                .on_hover_text(tr(Message::DesktopFadeMain))
                 .clicked()
             {
                 self.core(CoreCommand::ToggleFadeToBlack);
@@ -268,11 +328,21 @@ impl StudioApp {
         ui.push_id(slot, |ui| {
             ui.horizontal(|ui| {
                 let number = slot.index() + 1;
-                let label = format!("T{number} | {:?} {}ms", config.effect, config.duration_ms);
+                let label = format(
+                    Message::DesktopTransition,
+                    &[
+                        ("number", &number.to_string()),
+                        ("effect", &effect_name(config.effect)),
+                        ("duration", &config.duration_ms.to_string()),
+                    ],
+                );
                 let width = (ui.available_width() - 29.0).max(60.0);
                 let response = ui
-                    .add_sized([width, 32.0], egui::Button::new(label).truncate())
-                    .on_hover_text(format!("Trigger transition (F{number})"));
+                    .add_sized([width, 32.0], egui::Button::new(label.as_str()).truncate())
+                    .on_hover_text(format(
+                        Message::TransitionShortcut,
+                        &[("transition", &label), ("shortcut", &format!("F{number}"))],
+                    ));
                 if let Some((trigger_mix, trigger_slot, revision)) = self.transition_slot
                     && trigger_mix == mix
                     && trigger_slot == slot
@@ -290,12 +360,17 @@ impl StudioApp {
                     self.trigger_slot(slot, snapshot);
                 }
                 ui.menu_button(MENU_LABEL, |ui| {
-                    let changed = choose(ui, "Effect", &mut config.effect, &TransitionKind::ALL);
+                    let changed = choose(
+                        ui,
+                        tr(Message::DesktopEffect),
+                        &mut config.effect,
+                        &TransitionKind::ALL,
+                    );
                     if ui
                         .add(
                             egui::DragValue::new(&mut config.duration_ms)
                                 .range(0..=30_000)
-                                .suffix(" ms"),
+                                .suffix(tr(Message::DesktopMillisecondsSuffix)),
                         )
                         .changed()
                         || changed
@@ -304,7 +379,7 @@ impl StudioApp {
                     }
                 })
                 .response
-                .on_hover_text("Configure transition");
+                .on_hover_text(tr(Message::DesktopConfigureTransition));
             })
         });
     }
@@ -323,10 +398,14 @@ impl StudioApp {
         let name = overlay
             .input
             .and_then(|id| snapshot.input_by_id(id))
-            .map_or("Unassigned", |input| &input.title);
-        let label = format!(
-            "Overlay {number} | {:?} | {name} | Shift+{number}",
-            overlay.state
+            .map_or(tr(Message::DesktopUnassigned), |input| &input.title);
+        let label = format(
+            Message::DesktopOverlayStatus,
+            &[
+                ("number", &number.to_string()),
+                ("state", overlay_state(overlay.state)),
+                ("name", name),
+            ],
         );
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
         let response = response.on_hover_text(label);
@@ -345,16 +424,24 @@ impl StudioApp {
             let mut duration_ms = overlay.duration_ms;
             let mut layout = overlay.layout;
             let mut auto_off = overlay.auto_off_ms.unwrap_or(0);
-            let mut changed = choose(ui, "Overlay effect", &mut effect, &TransitionKind::ALL);
+            let mut changed = choose(
+                ui,
+                tr(Message::DesktopOverlayEffect),
+                &mut effect,
+                &TransitionKind::ALL,
+            );
             changed |= ui
                 .add(
                     egui::DragValue::new(&mut duration_ms)
                         .range(0..=30_000)
-                        .suffix(" ms"),
+                        .suffix(tr(Message::DesktopMillisecondsSuffix)),
                 )
                 .changed();
             changed |= ui
-                .checkbox(&mut layout.full_screen, "Fullscreen overlay")
+                .checkbox(
+                    &mut layout.full_screen,
+                    tr(Message::DesktopFullscreenOverlay),
+                )
                 .changed();
             if !layout.full_screen {
                 changed |= crate::dialogs::transform_fields(ui, &mut layout.transform, false);
@@ -363,8 +450,8 @@ impl StudioApp {
             changed |= ui
                 .add(
                     egui::DragValue::new(&mut auto_off)
-                        .prefix("Auto-off ")
-                        .suffix(" ms")
+                        .prefix(tr(Message::DesktopAutoOff))
+                        .suffix(tr(Message::DesktopMillisecondsSuffix))
                         .range(0..=u32::MAX),
                 )
                 .changed();
@@ -387,7 +474,9 @@ impl StudioApp {
             let (rect, response) =
                 ui.allocate_exact_size(vec2(41.0, 125.0), Sense::click_and_drag());
             let travel = rect.shrink2(vec2(0.0, 7.0));
-            response.widget_info(|| WidgetInfo::slider(true, f64::from(tbar.position), "T-Bar"));
+            response.widget_info(|| {
+                WidgetInfo::slider(true, f64::from(tbar.position), tr(Message::DesktopTbar))
+            });
             let response = response.on_hover_cursor(egui::CursorIcon::ResizeVertical);
             let raw = tbar.raw_to_logical(tbar.position);
             let y = egui::lerp(travel.y_range(), raw);
@@ -428,7 +517,10 @@ impl StudioApp {
             {
                 self.apply_tbar(tbar, raw, true);
             }
-            ui.label(mono(format!("{:.0}%", tbar.position * 100.0)));
+            ui.label(mono(format(
+                Message::DesktopPercent,
+                &[("value", &decimal(tbar.position * 100.0, 0))],
+            )));
         });
     }
 
@@ -475,9 +567,9 @@ impl StudioApp {
                 .channels
                 .iter()
                 .any(|channel| channel.status == openmix_core::StreamStatus::Live);
-            for (title, active, elapsed, color, tab, cmd) in [
+            for (action, active, elapsed, color, tab, cmd) in [
                 (
-                    "REC",
+                    Message::DesktopRecordShort,
                     output.recording.active,
                     Some(output.recording.elapsed_ms),
                     TALLY_PROGRAM,
@@ -487,7 +579,7 @@ impl StudioApp {
                     },
                 ),
                 (
-                    "STREAM",
+                    Message::DesktopStreamShort,
                     streaming,
                     Some(stream_elapsed),
                     if live { TALLY_PROGRAM } else { STATUS_WARN },
@@ -498,7 +590,7 @@ impl StudioApp {
                     },
                 ),
                 (
-                    "ISO",
+                    Message::DesktopIsoShort,
                     output.iso_recorder.active,
                     Some(output.iso_recorder.elapsed_ms),
                     TALLY_PROGRAM,
@@ -508,7 +600,7 @@ impl StudioApp {
                     },
                 ),
                 (
-                    "EXT",
+                    Message::DesktopExternalShort,
                     output.external.active,
                     Some(output.external.elapsed_ms),
                     TALLY_PROGRAM,
@@ -518,7 +610,7 @@ impl StudioApp {
                     },
                 ),
                 (
-                    "FS",
+                    Message::DesktopFullscreenShort,
                     output.fullscreen.active,
                     None,
                     TALLY_PROGRAM,
@@ -529,7 +621,7 @@ impl StudioApp {
                     },
                 ),
                 (
-                    "PLAYLIST",
+                    Message::DesktopPlaylistShort,
                     output.playlist.active,
                     None,
                     TALLY_PROGRAM,
@@ -541,10 +633,16 @@ impl StudioApp {
                 ),
             ] {
                 ui.horizontal(|ui| {
+                    let title = tr(action);
                     let text = if active {
                         elapsed.map_or_else(
-                            || format!("{title} ON"),
-                            |ms| format!("{title} {}", timecode(ms)),
+                            || format(Message::DesktopOutputOn, &[("output", title)]),
+                            |ms| {
+                                format(
+                                    Message::DesktopOutputTime,
+                                    &[("output", title), ("time", &timecode(ms))],
+                                )
+                            },
                         )
                     } else {
                         title.into()
@@ -558,17 +656,23 @@ impl StudioApp {
                     if response.clicked() {
                         self.core(cmd);
                     }
-                    if title == "STREAM" {
+                    if action == Message::DesktopStreamShort {
                         stream_health(ui, &response, &output.streaming);
                     }
-                    if title == "FS" {
+                    if action == Message::DesktopFullscreenShort {
                         response
                             .on_hover_text(self.fullscreen_tooltip(&frame.snapshot))
                             .context_menu(|ui| {
                                 self.fullscreen_route_controls(ui, &frame.snapshot, 1);
                             });
                     }
-                    if icon(ui, SETTINGS_LABEL, &format!("{title} settings")).clicked() {
+                    if icon(
+                        ui,
+                        tr(Message::DesktopConfigShort),
+                        &format(Message::DesktopOutputConfig, &[("output", title)]),
+                    )
+                    .clicked()
+                    {
                         self.state.open_modal = Some(ActiveModal::OutputSettings(tab));
                     }
                 });
@@ -580,35 +684,46 @@ impl StudioApp {
     }
 
     fn quick_add(&mut self, ui: &mut Ui) {
-        if ui.button("+ Add Input").on_hover_text("Ctrl+I").clicked() {
+        if ui
+            .button(tr(Message::DesktopAddButton))
+            .on_hover_text(shortcut_hint(Message::DesktopAddInput, "Ctrl+I"))
+            .clicked()
+        {
             self.open_add();
         }
         ui.menu_button(MENU_LABEL, |ui| {
-            for (title, source) in [
-                ("Blank", openmix_core::InputSourceConfig::Blank),
+            for (message, source) in [
                 (
-                    "Color",
+                    Message::DesktopBlank,
+                    openmix_core::InputSourceConfig::Blank,
+                ),
+                (
+                    Message::DesktopColor,
                     openmix_core::InputSourceConfig::Color {
                         rgba: [0, 0, 0, 255],
                     },
                 ),
                 (
-                    "Test Pattern",
+                    Message::DesktopTestPattern,
                     openmix_core::InputSourceConfig::TestPattern {
                         pattern: openmix_core::TestPatternKind::SmpteBars,
                         animated: false,
                     },
                 ),
             ] {
-                if ui.button(title).clicked()
-                    && self.add(title.into(), openmix_core::InputCategory::None, source)
+                if ui.button(tr(message)).clicked()
+                    && self.add(
+                        openmix_i18n::Locale::En.text(message).into(),
+                        openmix_core::InputCategory::None,
+                        source,
+                    )
                 {
                     ui.close();
                 }
             }
         })
         .response
-        .on_hover_text("Quick add input");
+        .on_hover_text(tr(Message::DesktopQuickAdd));
     }
 }
 
@@ -616,7 +731,7 @@ fn stream_health(ui: &mut Ui, response: &egui::Response, streaming: &openmix_cor
     let health = streaming
         .channels
         .iter()
-        .map(|channel| format!("{} {:?}", channel.channel, channel.status))
+        .map(stream_label)
         .collect::<Vec<_>>()
         .join("\n");
     response.clone().on_hover_text(health);
@@ -642,7 +757,7 @@ fn stream_health(ui: &mut Ui, response: &egui::Response, streaming: &openmix_cor
                 painter.circle_stroke(center, 3.5, Stroke::new(1.2, TEXT_MUTED));
             }
         }
-        response.on_hover_text(format!("Stream {} | {:?}", channel.channel, channel.status));
+        response.on_hover_text(stream_label(channel));
     }
 }
 
@@ -716,21 +831,206 @@ pub(crate) fn status_pill(
     response
 }
 
-pub(crate) fn choose<T: Copy + PartialEq + std::fmt::Debug>(
+fn stream_label(channel: &openmix_core::StreamChannelState) -> String {
+    use openmix_core::StreamStatus;
+    let status = match &channel.status {
+        StreamStatus::Stopped => tr(Message::DesktopStopped).to_owned(),
+        StreamStatus::Connecting => tr(Message::DesktopConnecting).to_owned(),
+        StreamStatus::Live => tr(Message::Live).to_owned(),
+        StreamStatus::Reconnecting { attempt } => format(
+            Message::DesktopReconnecting,
+            &[("attempt", &attempt.to_string())],
+        ),
+        StreamStatus::Error(reason) => format(Message::DesktopErrorDetail, &[("reason", reason)]),
+    };
+    format(
+        Message::DesktopStreamLabel,
+        &[
+            ("channel", &channel.channel.to_string()),
+            ("status", &status),
+        ],
+    )
+}
+
+fn overlay_state(state: OverlayState) -> &'static str {
+    tr(match state {
+        OverlayState::Off => Message::Off,
+        OverlayState::Previewing => Message::Preview,
+        OverlayState::OnAir => Message::Air,
+        OverlayState::TransitionIn => Message::DesktopTransitionIn,
+        OverlayState::TransitionOut => Message::DesktopTransitionOut,
+    })
+}
+
+pub(crate) fn effect_name(effect: TransitionKind) -> String {
+    use TransitionKind as T;
+    let message = match effect {
+        T::Cut => Message::Cut,
+        T::Fade => Message::EffectFade,
+        T::Zoom => Message::EffectZoom,
+        T::Wipe => Message::EffectWipe,
+        T::Slide => Message::EffectSlide,
+        T::Fly => Message::EffectFly,
+        T::CrossZoom => Message::EffectCrossZoom,
+        T::FlyRotate => Message::EffectFlyRotate,
+        T::Cube => Message::EffectCube,
+        T::CubeZoom => Message::EffectCubeZoom,
+        T::VerticalWipe => Message::EffectVerticalWipe,
+        T::VerticalSlide => Message::EffectVerticalSlide,
+        T::Merge => Message::EffectMerge,
+        T::WipeReverse => Message::EffectWipeReverse,
+        T::SlideReverse => Message::EffectSlideReverse,
+        T::Stinger1 | T::Stinger2 | T::Stinger3 | T::Stinger4 => {
+            let slot = effect.stinger_slot().expect("stinger variant");
+            return format(
+                Message::DesktopStinger,
+                &[
+                    ("effect", tr(Message::EffectStinger)),
+                    ("number", &slot.number().to_string()),
+                ],
+            );
+        }
+    };
+    tr(message).to_owned()
+}
+
+#[track_caller]
+pub(crate) fn choose<T: Copy + PartialEq + std::fmt::Debug + 'static>(
     ui: &mut Ui,
     label: &str,
     value: &mut T,
     options: &[T],
 ) -> bool {
     let previous = *value;
-    egui::ComboBox::from_label(label)
-        .selected_text(format!("{value:?}"))
+    // The calling field and parent scope identify this control across locale changes.
+    egui::ComboBox::new(std::panic::Location::caller(), label)
+        .selected_text(choice_name(*value))
         .show_ui(ui, |ui| {
             for &option in options {
-                ui.selectable_value(value, option, format!("{option:?}"));
+                ui.selectable_value(value, option, choice_name(option));
             }
         });
     *value != previous
+}
+
+// This picker is also used by the dialog modules. Keep technical identifiers intact.
+fn choice_name<T: std::fmt::Debug + 'static>(value: T) -> String {
+    use crate::ActivatorEvent;
+    use openmix_core::{AspectFitMode, InputCategory, StreamProtocol, TestPatternKind};
+    use openmix_video::{
+        EncoderPreference, ExternalOutputBackendKind, RecordingContainer, StreamEgressProtocol,
+    };
+    let option = &value as &dyn std::any::Any;
+    if let Some(&effect) = option.downcast_ref::<TransitionKind>() {
+        return effect_name(effect);
+    }
+    if let Some(&category) = option.downcast_ref::<InputCategory>() {
+        return crate::palette::category_name(category).into();
+    }
+    if let Some(&bus) = option.downcast_ref::<AudioBusId>() {
+        return crate::mixer::bus_name(bus);
+    }
+    if let Some(&mix) = option.downcast_ref::<MixId>() {
+        return if mix == MixId::Main {
+            tr(Message::DesktopMainMix).into()
+        } else {
+            format(
+                Message::DesktopMixOption,
+                &[("number", &(mix.index() + 1).to_string())],
+            )
+        };
+    }
+    if let Some(&choice) = option.downcast_ref::<TestPatternKind>() {
+        return tr(match choice {
+            TestPatternKind::SmpteBars => Message::DesktopSmpteBars,
+            TestPatternKind::ColorBars75 => Message::DesktopColorBars75,
+            TestPatternKind::Checkerboard => Message::DesktopCheckerboard,
+            TestPatternKind::MovingSweep => Message::DesktopMovingSweep,
+            TestPatternKind::Grid => Message::DesktopGrid,
+        })
+        .into();
+    }
+    if let Some(&choice) = option.downcast_ref::<AspectFitMode>() {
+        return tr(match choice {
+            AspectFitMode::Letterbox => Message::DesktopLetterbox,
+            AspectFitMode::Cover => Message::DesktopCover,
+            AspectFitMode::Stretch => Message::DesktopStretch,
+            AspectFitMode::PixelExact => Message::DesktopPixelExact,
+        })
+        .into();
+    }
+    if let Some(&choice) = option.downcast_ref::<ActivatorEvent>() {
+        return tr(match choice {
+            ActivatorEvent::OnTransitionIn => Message::DesktopTransitionIn,
+            ActivatorEvent::OnTransitionOut => Message::DesktopTransitionOut,
+            ActivatorEvent::OnCompletion => Message::DesktopOnCompletion,
+            ActivatorEvent::OnOverlayIn => Message::DesktopOnOverlayIn,
+            ActivatorEvent::OnOverlayOut => Message::DesktopOnOverlayOut,
+        })
+        .into();
+    }
+    if let Some(choice) = option.downcast_ref::<ExternalOutputBackendKind>() {
+        return match choice {
+            ExternalOutputBackendKind::NetworkPlugin(protocol) => format(
+                Message::DesktopNetworkPlugin,
+                &[("protocol", &choice_name(*protocol))],
+            ),
+            ExternalOutputBackendKind::VirtualCamera => tr(Message::VirtualCam).into(),
+            ExternalOutputBackendKind::HardwareSdiPlugin => {
+                tr(Message::DesktopHardwareSdiPlugin).into()
+            }
+            ExternalOutputBackendKind::NullMemorySink => tr(Message::DesktopNullMemorySink).into(),
+        };
+    }
+    if let Some(choice) = option.downcast_ref::<StreamEgressProtocol>() {
+        return match choice {
+            StreamEgressProtocol::SrtCaller => tr(Message::DesktopSrtCaller).into(),
+            StreamEgressProtocol::SrtListener => tr(Message::DesktopSrtListener).into(),
+            StreamEgressProtocol::SrtRendezvous => tr(Message::DesktopSrtRendezvous).into(),
+            StreamEgressProtocol::Rtmp | StreamEgressProtocol::Rtmps => format!("{choice:?}"),
+        };
+    }
+    if let Some(choice) = option.downcast_ref::<EncoderPreference>() {
+        return match choice {
+            EncoderPreference::AutoHw => tr(Message::DesktopAutoHw).into(),
+            EncoderPreference::Software => tr(Message::DesktopSoftware).into(),
+            _ => format!("{choice:?}"),
+        };
+    }
+    if option.downcast_ref::<StreamProtocol>() == Some(&StreamProtocol::Custom) {
+        return tr(Message::DesktopCustom).into();
+    }
+    if option.downcast_ref::<RecordingContainer>() == Some(&RecordingContainer::FragmentedMp4) {
+        return tr(Message::DesktopFragmentedMp4).into();
+    }
+    source_or_token(format!("{value:?}"))
+}
+
+// SourceMode is private to the add dialog. Its fieldless variants have fixed names.
+fn source_or_token(token: String) -> String {
+    let message = match token.as_str() {
+        "Color" => Message::DesktopColor,
+        "Pattern" => Message::DesktopTestPattern,
+        "Blank" => Message::DesktopBlank,
+        "Video" => Message::DesktopVideo,
+        "Playlist" => Message::DesktopPlaylist,
+        "Image" => Message::DesktopImage,
+        "Sequence" => Message::DesktopSequence,
+        "AudioFile" => Message::DesktopAudioFile,
+        "AudioDevice" => Message::DesktopAudioDevice,
+        "AppAudio" => Message::DesktopAppAudio,
+        "Browser" => Message::DesktopBrowser,
+        "Capture" => Message::DesktopCapture,
+        "Screen" => Message::DesktopScreen,
+        "Network" => Message::DesktopNetwork,
+        "Call" => Message::DesktopCall,
+        "Replay" => Message::Replay,
+        "Title" => Message::DesktopTitle,
+        "Virtual" => Message::DesktopVirtual,
+        "Mix" => Message::DesktopMix,
+        _ => return token,
+    };
+    tr(message).into()
 }
 
 pub(crate) fn telemetry(ui: &mut Ui, frame: &FrameData) {
@@ -745,7 +1045,13 @@ pub(crate) fn telemetry(ui: &mut Ui, frame: &FrameData) {
         .saturating_add(values.dropped_encoder);
     for (text, color) in [
         (
-            format!("{:.2}/{:.0} FPS", values.fps_actual, values.fps_target),
+            format(
+                Message::DesktopFps,
+                &[
+                    ("actual", &decimal(values.fps_actual, 2)),
+                    ("target", &decimal(values.fps_target, 0)),
+                ],
+            ),
             if fps_ratio < 0.85 {
                 TALLY_PROGRAM
             } else if fps_ratio < 0.95 {
@@ -755,7 +1061,10 @@ pub(crate) fn telemetry(ui: &mut Ui, frame: &FrameData) {
             },
         ),
         (
-            format!("{:.1} ms", values.render_ms),
+            format(
+                Message::DesktopRenderTime,
+                &[("value", &decimal(values.render_ms, 1))],
+            ),
             if values.render_ms > 16.6 {
                 TALLY_PROGRAM
             } else if values.render_ms > 12.0 {
@@ -765,11 +1074,17 @@ pub(crate) fn telemetry(ui: &mut Ui, frame: &FrameData) {
             },
         ),
         (
-            format!("CPU {:.0}% | GPU {:.0}%", values.cpu_pct, values.gpu_pct),
+            format(
+                Message::DesktopLoad,
+                &[
+                    ("cpu", &decimal(values.cpu_pct, 0)),
+                    ("gpu", &decimal(values.gpu_pct, 0)),
+                ],
+            ),
             TEXT_SECONDARY,
         ),
         (
-            format!("DROP {dropped}"),
+            format(Message::DesktopDropped, &[("count", &dropped.to_string())]),
             if dropped > 0 {
                 STATUS_WARN
             } else {
@@ -777,7 +1092,13 @@ pub(crate) fn telemetry(ui: &mut Ui, frame: &FrameData) {
             },
         ),
         (
-            format!("{:.1} LUFS", frame.meters.master_loudness.short_term_lufs),
+            format(
+                Message::DesktopLoudness,
+                &[(
+                    "value",
+                    &decimal(frame.meters.master_loudness.short_term_lufs, 1),
+                )],
+            ),
             TEXT_SECONDARY,
         ),
     ] {

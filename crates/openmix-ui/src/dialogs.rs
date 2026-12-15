@@ -21,9 +21,11 @@ pub(crate) use title::TitleDraft;
 
 use egui::{Context, Ui};
 use openmix_core::{CoreCommand, InputId, StudioSnapshot};
+use openmix_i18n::Message;
 
 use crate::app::StudioApp;
 use crate::backend::ActiveModal;
+use crate::i18n::{format, tr};
 
 impl StudioApp {
     pub(crate) fn modals(&mut self, ctx: &Context, snapshot: &StudioSnapshot) {
@@ -31,24 +33,24 @@ impl StudioApp {
             return;
         };
         let title = match modal {
-            ActiveModal::AddInput => "Add Input",
-            ActiveModal::Ptz { .. } => "PTZ Controller",
-            ActiveModal::Browser { .. } => "Web Browser Controls",
-            ActiveModal::TitleEditor { .. } => "Title Editor",
-            ActiveModal::DataSources => "Data Sources",
-            ActiveModal::ReplayController => "Replay Controller",
-            ActiveModal::CallManager { .. } => "Call Manager",
-            ActiveModal::InputSettings { .. } => "Input Settings",
-            ActiveModal::BusDsp { .. } => "Bus DSP",
-            ActiveModal::OutputSettings(_) => "Output Settings",
-            ActiveModal::ShortcutsAndTriggers => "Shortcuts & Triggers",
-            ActiveModal::ConfirmDirtyPreset => "Unsaved Preset",
-            ActiveModal::ConfirmRemoveOnAir { .. } => "Remove Live Input",
-            ActiveModal::About => "About OpenMix",
+            ActiveModal::AddInput => Message::DesktopAddInput,
+            ActiveModal::Ptz { .. } => Message::DesktopPtzController,
+            ActiveModal::Browser { .. } => Message::DesktopBrowserControls,
+            ActiveModal::TitleEditor { .. } => Message::DesktopTitleEditor,
+            ActiveModal::DataSources => Message::Sources,
+            ActiveModal::ReplayController => Message::DesktopReplayController,
+            ActiveModal::CallManager { .. } => Message::DesktopCallManager,
+            ActiveModal::InputSettings { .. } => Message::DesktopInputSettings,
+            ActiveModal::BusDsp { .. } => Message::DesktopBusDsp,
+            ActiveModal::OutputSettings(_) => Message::DesktopOutputSettings,
+            ActiveModal::ShortcutsAndTriggers => Message::DesktopShortcutsTriggers,
+            ActiveModal::ConfirmDirtyPreset => Message::DesktopUnsavedPreset,
+            ActiveModal::ConfirmRemoveOnAir { .. } => Message::DesktopRemoveLive,
+            ActiveModal::About => Message::DesktopAbout,
         };
         let mut open = true;
-        egui::Window::new(title)
-            .id(egui::Id::unique(("studio modal", title)))
+        egui::Window::new(tr(title))
+            .id(egui::Id::unique(("studio modal", title.key())))
             .default_width(match modal {
                 ActiveModal::TitleEditor { .. } | ActiveModal::Browser { .. } => 620.0,
                 ActiveModal::DataSources => 680.0,
@@ -91,6 +93,27 @@ impl StudioApp {
         }
     }
 
+    fn language_selector(&mut self, ui: &mut Ui) {
+        use openmix_i18n::Locale;
+        let mut preference = self.language.preference;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr(Message::Language));
+            ui.selectable_value(&mut preference, None, tr(Message::DesktopSystemLanguage));
+            // Endonyms remain recognizable even when the current locale is unfamiliar.
+            for (lang, name) in [
+                (Locale::En, Message::DesktopEnglish),
+                (Locale::PtBr, Message::DesktopPortuguese),
+                (Locale::Es, Message::DesktopSpanish),
+            ] {
+                ui.selectable_value(&mut preference, Some(lang), tr(name));
+            }
+        });
+        if preference != self.language.preference {
+            self.select_language(preference);
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn modal_body(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, modal: ActiveModal) {
         match modal {
             ActiveModal::AddInput => self.add_modal(ui, snapshot),
@@ -104,53 +127,57 @@ impl StudioApp {
                 self.input_settings(ui, snapshot, input_id, tab);
             }
             ActiveModal::BusDsp { bus } => self.bus_dsp(ui, snapshot, bus),
-            ActiveModal::OutputSettings(tab) => self.output_settings(ui, snapshot, tab),
+            ActiveModal::OutputSettings(tab) => {
+                self.language_selector(ui);
+                ui.separator();
+                self.output_settings(ui, snapshot, tab);
+            }
             ActiveModal::ShortcutsAndTriggers => self.shortcut_settings(ui, snapshot),
             ActiveModal::ConfirmDirtyPreset => {
-                ui.label("Save changes to the current preset?");
-                ui.horizontal(|ui| {
-                    if ui.button("Save").clicked() {
+                ui.label(tr(Message::DesktopSaveChanges));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(tr(Message::DesktopSave)).clicked() {
                         self.state.open_modal = None;
                         self.save(false);
                     }
-                    if ui.button("Don't Save").clicked() {
+                    if ui.button(tr(Message::DesktopDontSave)).clicked() {
                         self.state.open_modal = None;
                         if let Some(action) = self.state.pending_preset_action.take() {
                             self.perform_preset(action);
                         }
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr(Message::Cancel)).clicked() {
                         self.state.open_modal = None;
                         self.state.pending_preset_action = None;
                     }
                 });
             }
             ActiveModal::ConfirmRemoveOnAir { input_id } => {
-                ui.label(format!(
-                    "Remove {} from the rack and all outputs?",
-                    input_name(snapshot, Some(input_id))
+                ui.label(format(
+                    Message::DesktopConfirmRemoval,
+                    &[("input", &input_name(snapshot, Some(input_id)))],
                 ));
-                ui.horizontal(|ui| {
-                    if ui.button("Remove Input").clicked()
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(tr(Message::DesktopRemoveInput)).clicked()
                         && self.core(CoreCommand::RemoveInput { id: input_id })
                     {
                         self.state.open_modal = None;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr(Message::Cancel)).clicked() {
                         self.state.open_modal = None;
                     }
                 });
             }
             ActiveModal::About => {
                 ui.heading("OpenMix");
-                ui.label("Live video production studio | Apache-2.0");
+                ui.label(tr(Message::DesktopStudioDescription));
                 ui.add(
                     egui::Slider::new(&mut self.state.ui_scale, 0.85..=1.50)
-                        .text("Interface scale"),
+                        .text(tr(Message::DesktopScale)),
                 );
                 ui.checkbox(
                     &mut self.state.double_click_cuts,
-                    "Double-click card to cut",
+                    tr(Message::DesktopDoubleClick),
                 );
             }
         }
@@ -159,8 +186,16 @@ impl StudioApp {
 
 fn input_name(snapshot: &StudioSnapshot, value: Option<InputId>) -> String {
     value.and_then(|id| snapshot.input_by_id(id)).map_or_else(
-        || "None".to_owned(),
-        |input| format!("#{} {}", input.slot.get(), input.title),
+        || tr(Message::DesktopNone).to_owned(),
+        |input| {
+            format(
+                Message::DesktopInputName,
+                &[
+                    ("slot", &input.slot.get().to_string()),
+                    ("title", &input.title),
+                ],
+            )
+        },
     )
 }
 
@@ -172,10 +207,10 @@ fn input_choice(
     exclude: Option<InputId>,
 ) -> bool {
     let previous = *input;
-    egui::ComboBox::from_label(label)
+    egui::ComboBox::new("source input", label)
         .selected_text(input_name(snapshot, *input))
         .show_ui(ui, |ui| {
-            ui.selectable_value(input, None, "None");
+            ui.selectable_value(input, None, tr(Message::DesktopNone));
             for available in &snapshot.inputs {
                 if Some(available.id) != exclude {
                     ui.selectable_value(

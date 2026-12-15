@@ -1,18 +1,20 @@
+use crate::i18n::{format, tr};
 use egui::{RichText, Role, Sense, Stroke, Ui, WidgetInfo, vec2};
 use openmix_compositor::SurfaceTarget;
 use openmix_core::{
     ChromaKeyConfig, CoreCommand, CropRect, InputId, InputKind, InputRecord, InputState,
     LumaKeyConfig, MixId, OverlayChannel, OverlayState, SlotNumber, StudioSnapshot,
 };
+use openmix_i18n::Message;
 
 use crate::app::{FrameData, StudioApp};
 use crate::backend::{ActiveModal, CardDensity, InputSettingsTab, RackViewMode};
 use crate::deck::status_pill;
 use crate::mixer::draw_meter;
 use crate::palette::{
-    AUDIO_LABEL, BG_CARD, BG_ELEVATED, BG_PANEL, BORDER_FOCUS, BORDER_SUBTLE, CATEGORIES,
-    LOOP_LABEL, PAUSE_LABEL, PLAY_LABEL, SETTINGS_LABEL, TALLY_OVERLAY_PRV, TALLY_PREVIEW,
-    TALLY_PROGRAM, TEXT_PRIMARY, category_color, icon, mono, overlay_color,
+    BG_CARD, BG_ELEVATED, BG_PANEL, BORDER_FOCUS, BORDER_SUBTLE, CATEGORIES, PAUSE_LABEL,
+    PLAY_LABEL, TALLY_OVERLAY_PRV, TALLY_PREVIEW, TALLY_PROGRAM, TEXT_PRIMARY, category_color,
+    category_name, icon, mono, overlay_color,
 };
 
 impl StudioApp {
@@ -86,7 +88,13 @@ impl StudioApp {
                 egui::Order::Tooltip,
                 egui::Id::unique("input drag label"),
             ));
-            let label = format!("#{} {}", input.slot.get(), input.short_title);
+            let label = format(
+                Message::DesktopInputName,
+                &[
+                    ("slot", &input.slot.get().to_string()),
+                    ("title", &input.short_title),
+                ],
+            );
             let galley = painter.layout_no_wrap(label, egui::FontId::monospace(12.0), TEXT_PRIMARY);
             let rect = egui::Rect::from_min_size(
                 pointer + vec2(12.0, 10.0),
@@ -102,9 +110,11 @@ impl StudioApp {
         let id = input.id;
         let mix = self.state.active_mix;
         let (badge, color) = match tally {
-            b'1' => ("PGM", TALLY_PROGRAM),
-            b'2' if snapshot.mix(MixId::Main).preview == Some(id) => ("PRV", TALLY_PREVIEW),
-            b'2' => ("OVR PRV", TALLY_OVERLAY_PRV),
+            b'1' => (tr(Message::DesktopPgm), TALLY_PROGRAM),
+            b'2' if snapshot.mix(MixId::Main).preview == Some(id) => {
+                (tr(Message::Prv), TALLY_PREVIEW)
+            }
+            b'2' => (tr(Message::DesktopOverlayPreview), TALLY_OVERLAY_PRV),
             _ => ("", BORDER_SUBTLE),
         };
         let card = egui::Frame::new()
@@ -127,7 +137,14 @@ impl StudioApp {
                 }
                 let (header, response) =
                     ui.allocate_exact_size(vec2(inner, 22.0), Sense::click_and_drag());
-                let header_text = format!("#{} {badge} {}", input.slot.get(), input.short_title);
+                let header_text = format(
+                    Message::DesktopInputHeader,
+                    &[
+                        ("slot", &input.slot.get().to_string()),
+                        ("badge", badge),
+                        ("title", &input.short_title),
+                    ],
+                );
                 let painter = ui.painter().with_clip_rect(header);
                 painter.circle_filled(
                     header.right_center() - vec2(6.0, 0.0),
@@ -142,8 +159,13 @@ impl StudioApp {
                     TEXT_PRIMARY,
                 );
                 response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &header_text));
-                let response =
-                    response.on_hover_text(format!("{} | {:?}", input.title, input.category));
+                let response = response.on_hover_text(format(
+                    Message::DesktopInputCategory,
+                    &[
+                        ("title", &input.title),
+                        ("category", category_name(input.category)),
+                    ],
+                ));
                 response.dnd_set_drag_payload(id);
                 response.context_menu(|ui| self.card_menu(ui, input, snapshot, tally == b'1'));
                 if response.clicked() {
@@ -186,33 +208,42 @@ impl StudioApp {
 
     fn rack_toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.state.active_category, None, "All");
+            ui.selectable_value(
+                &mut self.state.active_category,
+                None,
+                tr(Message::DesktopAll),
+            );
             for category in CATEGORIES {
                 ui.selectable_value(
                     &mut self.state.active_category,
                     Some(category),
-                    RichText::new(format!("{category:?}")).color(category_color(category)),
+                    RichText::new(category_name(category)).color(category_color(category)),
                 );
             }
             let search = ui
                 .add(
                     egui::TextEdit::singleline(&mut self.state.search_query)
                         .id_salt("rack search")
-                        .hint_text("Search inputs")
+                        .hint_text(tr(Message::DesktopSearch))
                         .return_key(None)
                         .desired_width(116.0),
                 )
-                .on_hover_text("Search input title or slot (Ctrl+F)");
+                .on_hover_text(tr(Message::DesktopSearchHint));
             if std::mem::take(&mut self.state.search_focus_requested) {
                 search.request_focus();
             }
-            if !self.state.search_query.is_empty() && icon(ui, "x", "Clear input search").clicked()
+            if !self.state.search_query.is_empty()
+                && icon(ui, "x", tr(Message::DesktopClearSearch)).clicked()
             {
                 self.state.search_query.clear();
             }
             if ui
-                .button(format!("{:?}", self.state.card_density))
-                .on_hover_text("Change card size")
+                .button(tr(match self.state.card_density {
+                    CardDensity::Compact => Message::DesktopCompact,
+                    CardDensity::Standard => Message::DesktopStandard,
+                    CardDensity::Large => Message::DesktopLarge,
+                }))
+                .on_hover_text(tr(Message::DesktopCardSize))
                 .clicked()
             {
                 self.state.card_density = match self.state.card_density {
@@ -222,8 +253,11 @@ impl StudioApp {
                 };
             }
             if ui
-                .button(format!("{:?}", self.state.view_mode))
-                .on_hover_text("Toggle input rack grid or list")
+                .button(tr(match self.state.view_mode {
+                    RackViewMode::Grid => Message::DesktopGrid,
+                    RackViewMode::List => Message::DesktopList,
+                }))
+                .on_hover_text(tr(Message::DesktopRackMode))
                 .clicked()
             {
                 self.state.view_mode = match self.state.view_mode {
@@ -257,13 +291,17 @@ impl StudioApp {
             thumbnail,
             SurfaceTarget::InputThumbnail(id),
             if audio_only {
-                AUDIO_LABEL
+                tr(Message::DesktopAudio)
             } else {
-                "No preview"
+                tr(Message::DesktopNoPreview)
             },
         );
         response.widget_info(|| {
-            WidgetInfo::labeled(Role::Button, true, format!("Preview {}", input.title))
+            WidgetInfo::labeled(
+                Role::Button,
+                true,
+                format(Message::DesktopPreviewInput, &[("input", &input.title)]),
+            )
         });
         if response.double_clicked() {
             if self.state.double_click_cuts {
@@ -287,26 +325,43 @@ impl StudioApp {
             if icon(
                 ui,
                 if running { PAUSE_LABEL } else { PLAY_LABEL },
-                if running { "Pause input" } else { "Play input" },
+                if running {
+                    tr(Message::DesktopPauseInput)
+                } else {
+                    tr(Message::DesktopPlayInput)
+                },
             )
             .clicked()
             {
                 self.core(CoreCommand::PlayPauseInput { id });
             }
             let mut position_ms = playback.position_ms.min(playback.duration_ms);
-            ui.spacing_mut().slider_width = (ui.available_width() - 30.0).max(20.0);
+            let loop_width = ui
+                .painter()
+                .layout_no_wrap(
+                    tr(Message::DesktopLoop).into(),
+                    egui::TextStyle::Button.resolve(ui.style()),
+                    TEXT_PRIMARY,
+                )
+                .size()
+                .x;
+            ui.spacing_mut().slider_width = (ui.available_width()
+                - loop_width
+                - 2.0 * ui.spacing().button_padding.x
+                - ui.spacing().item_spacing.x)
+                .max(20.0);
             if ui
                 .add(
                     egui::Slider::new(&mut position_ms, 0..=playback.duration_ms).show_value(false),
                 )
-                .on_hover_text("Seek within input")
+                .on_hover_text(tr(Message::DesktopSeek))
                 .changed()
             {
                 self.core(CoreCommand::SeekInput { id, position_ms });
             }
             if ui
-                .selectable_label(playback.loop_enabled, LOOP_LABEL)
-                .on_hover_text("Loop playback")
+                .selectable_label(playback.loop_enabled, tr(Message::DesktopLoop))
+                .on_hover_text(tr(Message::DesktopLoopPlayback))
                 .clicked()
             {
                 self.core(CoreCommand::SetInputLoop {
@@ -343,9 +398,9 @@ impl StudioApp {
                     overlay.progress,
                     overlay_color(channel),
                 );
-                let label = format!(
-                    "Overlay {label} for {} | Shift-click to preview",
-                    input.title
+                let label = format(
+                    Message::DesktopOverlayInput,
+                    &[("number", &label), ("input", &input.title)],
                 );
                 response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
                 if response.on_hover_text(label).clicked() {
@@ -357,32 +412,34 @@ impl StudioApp {
                     self.core(command);
                 }
             }
-            if input.kind() == InputKind::WebBrowser && ui.button("Browser").clicked() {
+            if input.kind() == InputKind::WebBrowser
+                && ui.button(tr(Message::DesktopBrowser)).clicked()
+            {
                 self.state.open_modal = Some(ActiveModal::Browser { input_id: id });
             }
-            if crate::dialogs::ptz::can_control(input) && ui.button("PTZ").clicked() {
+            if crate::dialogs::ptz::can_control(input) && ui.button(tr(Message::Ptz)).clicked() {
                 self.open_ptz(Some(id));
             }
-            if input.kind() == InputKind::Title && ui.button("Title").clicked() {
+            if input.kind() == InputKind::Title && ui.button(tr(Message::DesktopTitle)).clicked() {
                 self.state.open_modal = Some(ActiveModal::TitleEditor { input_id: id });
             }
             if let openmix_core::InputSourceConfig::Replay(config) = &input.source
-                && ui.button("Replay").clicked()
+                && ui.button(tr(Message::Replay)).clicked()
             {
                 self.open_replay_channel(snapshot, config.channel);
             }
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
-                .selectable_label(input.audio.muted, "M")
-                .on_hover_text("Mute input")
+                .selectable_label(input.audio.muted, tr(Message::DesktopMuteShort))
+                .on_hover_text(tr(Message::DesktopMuteInput))
                 .clicked()
             {
                 self.core(CoreCommand::ToggleInputMute { id });
             }
             if ui
-                .selectable_label(input.audio.auto_mix, "AFV")
-                .on_hover_text("Audio follows video")
+                .selectable_label(input.audio.auto_mix, tr(Message::DesktopAfvShort))
+                .on_hover_text(tr(Message::Afv))
                 .clicked()
             {
                 self.core(CoreCommand::SetInputAutoMix {
@@ -390,10 +447,16 @@ impl StudioApp {
                     enabled: !input.audio.auto_mix,
                 });
             }
-            if icon(ui, PLAY_LABEL, "Quick play input").clicked() {
+            if icon(ui, PLAY_LABEL, tr(Message::DesktopQuickPlayInput)).clicked() {
                 self.core(CoreCommand::QuickPlay { mix, input: id });
             }
-            if icon(ui, SETTINGS_LABEL, "Input settings").clicked() {
+            if icon(
+                ui,
+                tr(Message::DesktopConfigShort),
+                tr(Message::DesktopInputSettings),
+            )
+            .clicked()
+            {
                 self.settings(id, InputSettingsTab::General);
             }
         });
@@ -410,13 +473,19 @@ impl StudioApp {
         let mix = self.state.active_mix;
         for (label, cmd) in [
             (
-                "Send to Preview",
+                tr(Message::DesktopSendPreview),
                 CoreCommand::SetPreview { mix, input: id },
             ),
-            ("Cut to Program", CoreCommand::CutDirect { mix, input: id }),
-            ("Quick Play", CoreCommand::QuickPlay { mix, input: id }),
             (
-                "Duplicate Input",
+                tr(Message::DesktopCutProgram),
+                CoreCommand::CutDirect { mix, input: id },
+            ),
+            (
+                tr(Message::DesktopQuickPlayMenu),
+                CoreCommand::QuickPlay { mix, input: id },
+            ),
+            (
+                tr(Message::DesktopDuplicate),
                 CoreCommand::DuplicateInput {
                     source: id,
                     new_id: None,
@@ -429,11 +498,11 @@ impl StudioApp {
                 ui.close();
             }
         }
-        if input.kind() == InputKind::Title && ui.button("Edit Title...").clicked() {
+        if input.kind() == InputKind::Title && ui.button(tr(Message::DesktopEditTitle)).clicked() {
             self.state.open_modal = Some(ActiveModal::TitleEditor { input_id: id });
             ui.close();
         }
-        if ui.button("Reset Input").clicked() {
+        if ui.button(tr(Message::DesktopResetInput)).clicked() {
             for cmd in [
                 CoreCommand::ResetInputTransform { id },
                 CoreCommand::SetInputCrop {
@@ -454,10 +523,10 @@ impl StudioApp {
             }
             ui.close();
         }
-        ui.menu_button("Category Color", |ui| {
+        ui.menu_button(tr(Message::DesktopCategoryColor), |ui| {
             for category in std::iter::once(openmix_core::InputCategory::None).chain(CATEGORIES) {
                 if ui
-                    .selectable_label(input.category == category, format!("{category:?}"))
+                    .selectable_label(input.category == category, category_name(category))
                     .clicked()
                 {
                     self.core(CoreCommand::SetInputCategory { id, category });
@@ -465,7 +534,7 @@ impl StudioApp {
                 }
             }
         });
-        ui.menu_button("Move to Slot...", |ui| {
+        ui.menu_button(tr(Message::DesktopMoveSlot), |ui| {
             egui::ScrollArea::vertical()
                 .max_height(220.0)
                 .show(ui, |ui| {
@@ -484,7 +553,7 @@ impl StudioApp {
                     }
                 });
         });
-        if ui.button("Remove Input").clicked() {
+        if ui.button(tr(Message::DesktopRemoveInput)).clicked() {
             if on_air || snapshot.is_visible_on_any_output(id) {
                 self.state.open_modal = Some(ActiveModal::ConfirmRemoveOnAir { input_id: id });
             } else {
@@ -498,13 +567,18 @@ impl StudioApp {
 fn source_health_badge(ui: &mut Ui, status: &openmix_core::SourceHealth) {
     use openmix_core::SourceHealth;
     let health = match status {
-        SourceHealth::Connecting => Some("CONNECTING"),
-        SourceHealth::Buffering => Some("BUFFERING"),
-        SourceHealth::Disconnected => Some("RECONNECTING"),
-        SourceHealth::Error(_) => Some("ERROR"),
+        SourceHealth::Connecting => Some(tr(Message::DesktopConnecting)),
+        SourceHealth::Buffering => Some(tr(Message::DesktopBuffering)),
+        SourceHealth::Disconnected => Some(tr(Message::Retry)),
+        SourceHealth::Error(_) => Some(tr(Message::Error)),
         SourceHealth::Ready => None,
     };
     if let Some(label) = health {
-        ui.small(label).on_hover_text(format!("{status:?}"));
+        let badge = ui.small(label);
+        if let SourceHealth::Error(reason) = status {
+            badge.on_hover_text(format(Message::DesktopErrorDetail, &[("reason", reason)]));
+        } else {
+            badge.on_hover_text(label);
+        }
     }
 }

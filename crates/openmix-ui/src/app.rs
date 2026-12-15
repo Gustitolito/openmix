@@ -10,6 +10,7 @@ use openmix_core::{
     InputState, MixId, OverlayChannel, OverlayState, SlotNumber, StudioEventKind, StudioSnapshot,
     TransitionSlotIndex,
 };
+use openmix_i18n::{Locale, Message};
 use openmix_video::{CallServerConfig, OutputSinkConfig, VideoCommand};
 
 use crate::backend::{
@@ -22,6 +23,7 @@ use crate::dialogs::{
     AddInputDraft, BrowserDraft, DataDraft, PtzDraft, ReplayDraft, ShortcutDraft, TitleDraft,
 };
 use crate::fullscreen::{FullscreenViewportState, MonitorDescriptor};
+use crate::i18n::{Language, format, shortcut_hint, tr, with_locale};
 use crate::palette::{BORDER_SUBTLE, STATUS_WARN, TALLY_PROGRAM, TEXT_PRIMARY, icon, install};
 use crate::{SurfaceCache, TextureRegistry};
 
@@ -78,7 +80,8 @@ pub struct StudioApp {
     pub(crate) output: Option<OutputSinkConfig>,
     pub(crate) shortcuts: ShortcutDraft,
     pub(crate) editing_preset_path: Option<PathBuf>,
-    pub(crate) preset_name: String,
+    pub(crate) preset_name: Option<String>,
+    pub(crate) language: Language,
     pub(crate) tbar_last_raw: Option<f32>,
     pub(crate) transition_slot: Option<(MixId, TransitionSlotIndex, u64)>,
     pub(crate) clip_clear_pending: HashSet<AudioTarget>,
@@ -120,7 +123,8 @@ impl StudioApp {
             output: None,
             shortcuts: ShortcutDraft::default(),
             editing_preset_path: None,
-            preset_name: "Untitled".into(),
+            preset_name: None,
+            language: Language::default(),
             tbar_last_raw: None,
             transition_slot: None,
             clip_clear_pending: HashSet::new(),
@@ -136,6 +140,36 @@ impl StudioApp {
         }
     }
 
+    /// Current UI language. The default constructor uses English without accessing storage.
+    #[must_use]
+    pub fn locale(&self) -> Locale {
+        self.language.effective()
+    }
+
+    /// Select a language without recreating the studio or mutating the production.
+    pub fn set_locale(&mut self, locale: Locale) {
+        self.select_language(Some(locale));
+    }
+
+    pub(crate) fn select_language(&mut self, preference: Option<Locale>) {
+        self.language.preference = preference;
+        self.refresh_notices();
+    }
+
+    /// Stress the current layout with accented, expanded English. Never persisted.
+    pub fn set_pseudo_locale(&mut self, enabled: bool) {
+        self.language.pseudo = enabled;
+        self.refresh_notices();
+    }
+
+    fn refresh_notices(&mut self) {
+        with_locale(self.locale(), self.language.pseudo, || {
+            for toast in &mut self.state.toasts {
+                toast.text = notice_text(&toast.notice);
+            }
+        });
+    }
+
     /// Run inside an egui pass. The host submits its compositor work before this call.
     pub fn show(&mut self, ui: &mut Ui, textures: &mut impl TextureRegistry) {
         self.backend.prepare_frame();
@@ -146,6 +180,10 @@ impl StudioApp {
 
     /// Draw using registrations supplied by the host renderer.
     pub fn show_registered(&mut self, root: &mut Ui) {
+        with_locale(self.locale(), self.language.pseudo, || self.render(root));
+    }
+
+    fn render(&mut self, root: &mut Ui) {
         let ctx = root.ctx().clone();
         if !self.configured {
             install(&ctx);
@@ -208,7 +246,13 @@ impl StudioApp {
             self.workspace(ui, bottom, &frame);
             let footer = Rect::from_min_max(pos2(space.left(), bottom.bottom() + 4.0), space.max);
             ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
-                self.transport(ui, &frame);
+                // Long output timers and expanded telemetry may need another row.
+                egui::ScrollArea::vertical()
+                    .id_salt("transport rows")
+                    .min_scrolled_height(0.0)
+                    .max_height(footer.height())
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.transport(ui, &frame));
             });
         });
         self.modals(&ctx, &frame.snapshot);
@@ -331,7 +375,7 @@ impl StudioApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(mixer_rect), |ui| {
             ui.set_clip_rect(mixer_rect.intersect(ui.clip_rect()));
             if collapsed {
-                if icon(ui, "<", "Expand audio mixer").clicked() {
+                if icon(ui, "<", tr(Message::DesktopExpandMixer)).clicked() {
                     if compact {
                         self.compact_open = true;
                     } else {
@@ -352,43 +396,59 @@ impl StudioApp {
         ui.horizontal_wrapped(|ui| {
             ui.heading("OpenMix");
             ui.separator();
-            if ui.button("New").on_hover_text("Ctrl+N").clicked() {
+            if ui
+                .button(tr(Message::DesktopNew))
+                .on_hover_text(shortcut_hint(Message::DesktopNew, "Ctrl+N"))
+                .clicked()
+            {
                 self.guard_preset(snapshot, PendingPresetAction::NewPreset);
             }
-            if ui.button("Open...").on_hover_text("Ctrl+O").clicked() {
+            if ui
+                .button(tr(Message::DesktopOpen))
+                .on_hover_text(shortcut_hint(Message::DesktopOpen, "Ctrl+O"))
+                .clicked()
+            {
                 self.guard_preset(snapshot, PendingPresetAction::OpenPreset);
             }
             if ui
                 .button(if snapshot.preset_dirty {
-                    "Save *"
+                    tr(Message::DesktopSaveDirty)
                 } else {
-                    "Save"
+                    tr(Message::DesktopSave)
                 })
-                .on_hover_text("Ctrl+S")
+                .on_hover_text(shortcut_hint(Message::DesktopSave, "Ctrl+S"))
                 .clicked()
             {
                 self.save(false);
             }
             if ui
-                .button("Save As...")
-                .on_hover_text("Ctrl+Shift+S")
+                .button(tr(Message::DesktopSaveAs))
+                .on_hover_text(shortcut_hint(Message::DesktopSaveAs, "Ctrl+Shift+S"))
                 .clicked()
             {
                 self.save(true);
             }
-            ui.label(&self.preset_name);
+            let name = self
+                .preset_name
+                .as_deref()
+                .unwrap_or_else(|| tr(Message::DesktopUntitled));
+            ui.add(egui::Label::new(name).truncate())
+                .on_hover_text(name);
             ui.separator();
             for mix in MixId::ALL {
                 ui.selectable_value(
                     &mut self.state.active_mix,
                     mix,
-                    format!("M{}", mix.index() + 1),
+                    format(
+                        Message::DesktopMixShort,
+                        &[("number", &(mix.index() + 1).to_string())],
+                    ),
                 );
             }
             ui.separator();
             if ui
-                .button("Data")
-                .on_hover_text("Manage Data Sources")
+                .button(tr(Message::DesktopData))
+                .on_hover_text(tr(Message::DesktopManageSources))
                 .clicked()
             {
                 self.state.open_modal = Some(ActiveModal::DataSources);
@@ -399,21 +459,27 @@ impl StudioApp {
                     .iter()
                     .filter(|s| s.enabled && s.health == openmix_core::DataSourceHealth::Active)
                     .count();
-                ui.weak(format!("{active}/{}", snapshot.data_sources.len()))
-                    .on_hover_text("Active data sources");
+                ui.weak(format(
+                    Message::DesktopActiveCount,
+                    &[
+                        ("active", &active.to_string()),
+                        ("total", &snapshot.data_sources.len().to_string()),
+                    ],
+                ))
+                .on_hover_text(tr(Message::DesktopActiveSources));
             }
-            self.replay_button(ui, "Replay", snapshot.replay.recording);
-            if ui.button("PTZ").clicked() {
+            self.replay_button(ui, tr(Message::Replay), snapshot.replay.recording);
+            if ui.button(tr(Message::Ptz)).clicked() {
                 self.open_ptz(None);
             }
-            if ui.button("Shortcuts").clicked() {
+            if ui.button(tr(Message::DesktopShortcuts)).clicked() {
                 self.state.open_modal = Some(ActiveModal::ShortcutsAndTriggers);
             }
-            if ui.button("Settings").clicked() {
+            if ui.button(tr(Message::DesktopSettings)).clicked() {
                 self.state.open_modal =
                     Some(ActiveModal::OutputSettings(OutputSettingsTab::Streaming));
             }
-            if icon(ui, "?", "About OpenMix").clicked() {
+            if icon(ui, "?", tr(Message::DesktopAbout)).clicked() {
                 self.state.open_modal = Some(ActiveModal::About);
             }
         });
@@ -425,7 +491,7 @@ impl StudioApp {
         if dot {
             button = button.right_text("   ");
         }
-        let response = ui.add(button).on_hover_text("Open Replay Controller");
+        let response = ui.add(button).on_hover_text(tr(Message::DesktopOpenReplay));
         if dot {
             ui.painter().circle_filled(
                 pos2(response.rect.right() - 8.0, response.rect.center().y),
@@ -465,34 +531,20 @@ impl StudioApp {
     }
 
     pub(crate) fn notice(&mut self, notice: UiNotice) {
-        let (severity, text) = match notice {
+        let severity = match &notice {
             UiNotice::RecoveryAvailable { timestamp } => {
-                self.state.recovery_banner_timestamp = Some(timestamp);
+                self.state.recovery_banner_timestamp = Some(timestamp.clone());
                 return;
             }
             UiNotice::PresetSaved { path } => {
-                self.set_preset_path(path);
-                (ToastSeverity::Info, "Preset saved".to_owned())
+                self.set_preset_path(path.clone());
+                ToastSeverity::Info
             }
-            UiNotice::DispatchFailed(error) => (
-                ToastSeverity::Warning,
-                match error {
-                    UiDispatchError::QueueFull => "Command queue is full".to_owned(),
-                    UiDispatchError::Disconnected => {
-                        "Studio command channel disconnected".to_owned()
-                    }
-                },
-            ),
-            UiNotice::FileIoError(error) => (ToastSeverity::Error, error),
-            UiNotice::ReplayExportFinished { path, .. } => (
-                ToastSeverity::Info,
-                format!("Replay clip exported to {}", path.display()),
-            ),
-            UiNotice::ReplayExportFailed { reason, .. } => (
-                ToastSeverity::Error,
-                format!("Replay clip export failed: {reason}"),
-            ),
+            UiNotice::DispatchFailed(_) => ToastSeverity::Warning,
+            UiNotice::FileIoError(_) | UiNotice::ReplayExportFailed { .. } => ToastSeverity::Error,
+            UiNotice::ReplayExportFinished { .. } => ToastSeverity::Info,
         };
+        let text = with_locale(self.locale(), self.language.pseudo, || notice_text(&notice));
         if let Some(last) = self.state.toasts.last_mut()
             && last.text == text
             && last.severity == severity
@@ -504,6 +556,7 @@ impl StudioApp {
             self.state.toasts.remove(0);
         }
         self.state.toasts.push(ToastMessage {
+            notice,
             severity,
             text,
             remaining_ms: 4500,
@@ -516,11 +569,11 @@ impl StudioApp {
                 StudioEventKind::StudioReset => {
                     self.output = None;
                     self.state.active_preset_path = None;
-                    self.preset_name = "Untitled".into();
+                    self.preset_name = None;
                 }
                 StudioEventKind::PresetLoaded { name } => {
                     self.output = None;
-                    self.preset_name = name;
+                    self.preset_name = Some(name);
                     if let Some(path) = self.editing_preset_path.take() {
                         self.state.active_preset_path = Some(path);
                     }
@@ -669,7 +722,7 @@ impl StudioApp {
 
     fn set_preset_path(&mut self, path: PathBuf) {
         if let Some(stem) = path.file_stem() {
-            self.preset_name = stem.to_string_lossy().into_owned();
+            self.preset_name = Some(stem.to_string_lossy().into_owned());
         }
         self.state.active_preset_path = Some(path);
     }
@@ -689,7 +742,8 @@ impl StudioApp {
         let name = path
             .file_stem()
             .and_then(|stem| stem.to_str())
-            .unwrap_or(&self.preset_name);
+            .or(self.preset_name.as_deref())
+            .unwrap_or_else(|| Locale::En.text(Message::DesktopUntitled));
         match self.backend.save_preset(&path, name) {
             Ok(()) => self.saving_path = Some(path),
             Err(notice) => {
@@ -717,7 +771,7 @@ impl StudioApp {
                 if self.core(CoreCommand::ResetStudio) {
                     self.editing_preset_path = None;
                     self.state.active_preset_path = None;
-                    self.preset_name = "Untitled".into();
+                    self.preset_name = None;
                 }
             }
             PendingPresetAction::OpenPreset => self.request_dialog(FileDialogKind::OpenPreset),
@@ -727,11 +781,14 @@ impl StudioApp {
 
     fn recovery(&mut self, ui: &mut Ui) {
         if let Some(timestamp) = self.state.recovery_banner_timestamp.clone() {
-            ui.horizontal(|ui| {
-                ui.colored_label(STATUS_WARN, format!("Recovery available | {timestamp}"));
-                let result = if ui.button("Restore Session").clicked() {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    STATUS_WARN,
+                    format(Message::DesktopRecovery, &[("timestamp", &timestamp)]),
+                );
+                let result = if ui.button(tr(Message::DesktopRestore)).clicked() {
                     Some(self.backend.restore_recovery())
-                } else if ui.button("Discard").clicked() {
+                } else if ui.button(tr(Message::DesktopDiscard)).clicked() {
                     Some(self.backend.discard_recovery())
                 } else {
                     None
@@ -945,6 +1002,29 @@ impl StudioApp {
 
     pub(crate) fn settings(&mut self, input_id: InputId, tab: InputSettingsTab) {
         self.state.open_modal = Some(ActiveModal::InputSettings { input_id, tab });
+    }
+}
+
+fn notice_text(notice: &UiNotice) -> String {
+    match notice {
+        UiNotice::PresetSaved { .. } => tr(Message::DesktopPresetSaved).into(),
+        UiNotice::DispatchFailed(UiDispatchError::QueueFull) => {
+            tr(Message::DesktopQueueFull).into()
+        }
+        UiNotice::DispatchFailed(UiDispatchError::Disconnected) => {
+            tr(Message::DesktopDisconnected).into()
+        }
+        UiNotice::FileIoError(error) => format(Message::DesktopFileError, &[("reason", error)]),
+        UiNotice::ReplayExportFinished { path, .. } => format(
+            Message::DesktopExportFinished,
+            &[("path", &path.display().to_string())],
+        ),
+        UiNotice::ReplayExportFailed { reason, .. } => {
+            format(Message::DesktopExportFailed, &[("reason", reason)])
+        }
+        UiNotice::RecoveryAvailable { timestamp } => {
+            format(Message::DesktopRecovery, &[("timestamp", timestamp)])
+        }
     }
 }
 

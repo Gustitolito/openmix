@@ -1,0 +1,303 @@
+use super::*;
+use crate::i18n::{Language, decimal, format, locale, tr, with_locale};
+use openmix_i18n::{Locale, Message};
+
+#[test]
+fn native_preference_round_trips_and_recovers_from_bad_storage() {
+    for (system, expected) in [
+        (Some("pT_PT.UTF-8@euro"), Locale::PtBr),
+        (Some("ES-mx"), Locale::Es),
+        (Some("ja_JP.UTF-8"), Locale::En),
+        (None, Locale::En),
+    ] {
+        for unavailable in [None, Some(""), Some("auto"), Some("fr"), Some("en???")] {
+            let language = Language::load(system, unavailable);
+            assert_eq!(language.effective(), expected);
+            assert_eq!(language.stored(), "auto");
+        }
+        for lang in Locale::ALL {
+            let mut language = Language::load(system, None);
+            language.preference = Some(lang);
+            language.pseudo = true;
+            let restarted = Language::load(system, Some(language.stored()));
+            assert_eq!(restarted.effective(), lang);
+            assert!(!restarted.pseudo);
+        }
+    }
+    assert_eq!(
+        Language::load(Some("pt"), Some("ES")).effective(),
+        Locale::Es
+    );
+}
+
+#[test]
+fn nested_scopes_expand_only_presentation_text_and_restore_after_unwind() {
+    assert_eq!(locale(), Locale::En);
+    with_locale(Locale::Es, false, || {
+        assert_eq!(decimal(42.25, 2), "42,25");
+        assert_eq!(
+            tr(Message::DesktopSettings),
+            Locale::Es.text(Message::DesktopSettings)
+        );
+        with_locale(Locale::PtBr, true, || {
+            for key in [
+                Message::DesktopSettings,
+                Message::DesktopSaveChanges,
+                Message::DesktopSearchHint,
+            ] {
+                let label = tr(key);
+                assert!(label.starts_with('[') && label.ends_with(']'));
+                assert!(label.contains('á'));
+                assert!(
+                    (label.chars().count() - 2) * 10 >= Locale::En.text(key).chars().count() * 13
+                );
+            }
+            let name = "<b>{number} & {input}</b> Ç";
+            let text = format(
+                Message::DesktopOverlayInput,
+                &[("input", name), ("number", "7")],
+            );
+            assert!(text.contains(name) && text.contains('7'));
+        });
+        let interrupted = std::panic::catch_unwind(|| {
+            with_locale(Locale::PtBr, true, || panic!("interrupted frame"));
+        });
+        assert!(interrupted.is_err());
+        assert_eq!(locale(), Locale::Es);
+    });
+    assert_eq!(locale(), Locale::En);
+    assert_eq!(decimal(42.25, 2), "42.25");
+}
+
+#[test]
+fn language_follows_the_app_across_reset_load_and_live_notices() {
+    let mut h = Harness::new(1);
+    let mut second = Harness::new(0);
+    assert_eq!(h.app.locale(), Locale::En);
+    h.app.state.search_focus_requested = true;
+    h.app.state.search_query = "Camera".into();
+    h.app.state.mixer_filter = MixerFilter::BusesOnly;
+    h.app.state.show_unused_buses = false;
+    h.app.state.active_mix = MixId::Mix2;
+    h.idle();
+    let focus = h.ctx.memory(|m| m.focused()).expect("focused search field");
+    let revision = h.backend.snapshot.lock().unwrap().revision;
+    let detail = "E_IO <file>{reason} & {path}";
+    h.app.notice(UiNotice::FileIoError(detail.into()));
+    for lang in [Locale::Es, Locale::PtBr, Locale::En] {
+        h.app.set_locale(lang);
+        h.idle();
+        second.idle();
+        h.text_pos(lang.text(Message::DesktopSettings));
+        second.text_pos(Locale::En.text(Message::DesktopSettings));
+        assert_eq!(locale(), Locale::En);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(focus));
+        assert_eq!(h.app.state.search_query, "Camera");
+        assert_eq!(h.app.state.mixer_filter, MixerFilter::BusesOnly);
+        assert!(!h.app.state.show_unused_buses);
+        assert_eq!(h.app.state.active_mix, MixId::Mix2);
+        assert_eq!(
+            h.app.state.toasts[0].text,
+            lang.format(Message::DesktopFileError, &[("reason", detail)])
+                .unwrap()
+        );
+    }
+    assert_eq!(h.backend.snapshot.lock().unwrap().revision, revision);
+    assert!(h.take().is_empty());
+    assert!(h.backend.audio.lock().unwrap().is_empty());
+    assert!(h.backend.video_commands.lock().unwrap().is_empty());
+
+    h.app.set_locale(Locale::PtBr);
+    for kind in [
+        StudioEventKind::StudioReset,
+        StudioEventKind::PresetLoaded {
+            name: "Untitled".into(),
+        },
+    ] {
+        h.backend.events.lock().unwrap().push(StudioEvent {
+            revision: revision + 1,
+            timestamp_us: 0,
+            kind,
+        });
+        h.idle();
+        assert_eq!(h.app.locale(), Locale::PtBr);
+        assert_eq!(h.app.language.stored(), "pt-BR");
+    }
+    // Loaded text can coincide with the English placeholder.
+    h.text_pos("Untitled");
+}
+
+#[test]
+fn settings_switches_in_place_and_can_restore_os_selection() {
+    let mut h = Harness::new(0);
+    h.app.language = Language::load(Some("pt_PT"), Some("en"));
+    h.click_text("Settings");
+    h.idle();
+    let modal = h.app.state.open_modal;
+    let directory = PathBuf::from("custom/{input}/show");
+    h.app.output.as_mut().unwrap().recording.directory = directory.clone();
+    h.click_text(Locale::En.text(Message::DesktopSpanish));
+    h.idle();
+    assert_eq!(h.app.locale(), Locale::Es);
+    assert_eq!(h.app.language.stored(), "es");
+    h.text_pos(Locale::Es.text(Message::DesktopOutputSettings));
+    h.click_text(Locale::Es.text(Message::DesktopSystemLanguage));
+    h.idle();
+    assert_eq!(h.app.locale(), Locale::PtBr);
+    assert_eq!(h.app.language.stored(), "auto");
+    h.text_pos(Locale::PtBr.text(Message::Language));
+    assert_eq!(h.app.state.open_modal, modal);
+    assert_eq!(
+        h.app.output.as_ref().unwrap().recording.directory,
+        directory
+    );
+    assert!(h.take().is_empty());
+}
+
+fn scaled_frame(h: &mut Harness, scale: f32, events: Vec<Event>) {
+    h.time += 0.016;
+    let mut input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, h.size)),
+        time: Some(h.time),
+        events,
+        ..RawInput::default()
+    };
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .native_pixels_per_point = Some(scale);
+    h.registered_frame(input);
+}
+
+fn visible_text(shape: &Shape, label: &str) -> Option<Rect> {
+    match shape {
+        Shape::Vec(items) => items.iter().find_map(|item| visible_text(item, label)),
+        Shape::Text(text) if text.galley.text() == label && !text.galley.elided => {
+            Some(text.galley.rect.translate(text.pos.to_vec2()))
+        }
+        _ => None,
+    }
+}
+
+fn click_visible(h: &mut Harness, scale: f32, key: Message, case: &str) {
+    let label = with_locale(h.app.locale(), h.app.language.pseudo, || tr(key));
+    let viewport = Rect::from_min_size(Pos2::ZERO, h.size);
+    let (bounds, clip) = h
+        .output
+        .shapes
+        .iter()
+        .find_map(|item| {
+            visible_text(&item.shape, label).map(|rect| (rect, item.clip_rect.intersect(viewport)))
+        })
+        .unwrap_or_else(|| panic!("{case}: missing {key:?} ({label})"));
+    assert!(
+        bounds.is_positive() && clip.expand(0.5).contains_rect(bounds),
+        "{case}: clipped {key:?} {bounds:?} outside {clip:?}"
+    );
+    let pos = bounds.center();
+    scaled_frame(h, scale, vec![Event::PointerMoved(pos)]);
+    for pressed in [true, false] {
+        scaled_frame(
+            h,
+            scale,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    scaled_frame(h, scale, vec![]);
+}
+
+#[test]
+fn desktop_action_hit_tests_across_locales_native_dpi_and_zoom() {
+    for size in [
+        vec2(1920.0, 1080.0),
+        vec2(1280.0, 720.0),
+        vec2(1024.0, 640.0),
+    ] {
+        for (scale, zoom) in [(1.0, 1.0), (1.25, 1.0), (1.5, 1.0), (2.0, 1.0), (1.0, 1.25)] {
+            for (lang, pseudo) in Locale::ALL
+                .map(|lang| (lang, false))
+                .into_iter()
+                .chain([(Locale::En, true)])
+            {
+                let mut h = Harness::new(1);
+                h.size = size;
+                h.app.state.ui_scale = zoom;
+                h.app.set_locale(lang);
+                h.app.set_pseudo_locale(pseudo);
+                let case = format!("{size:?}, DPI={scale}, zoom={zoom}, {lang:?}, pseudo={pseudo}");
+                for _ in 0..3 {
+                    scaled_frame(&mut h, scale, vec![]);
+                }
+                assert!(
+                    (h.ctx.pixels_per_point() - scale * zoom).abs() < 0.01,
+                    "{case}"
+                );
+                click_visible(&mut h, scale, Message::Cut, &case);
+                assert_eq!(h.take(), [CoreCommand::Cut { mix: MixId::Main }], "{case}");
+                click_visible(&mut h, scale, Message::DesktopRecordShort, &case);
+                assert_eq!(
+                    h.take(),
+                    [CoreCommand::SetRecording { active: true }],
+                    "{case}"
+                );
+                click_visible(&mut h, scale, Message::DesktopRed, &case);
+                assert_eq!(
+                    h.app.state.active_category,
+                    Some(InputCategory::Red),
+                    "{case}"
+                );
+                if h.app.breakpoint != Breakpoint::Compact {
+                    click_visible(&mut h, scale, Message::DesktopBuses, &case);
+                    assert_eq!(h.app.state.mixer_filter, MixerFilter::BusesOnly, "{case}");
+                }
+                click_visible(&mut h, scale, Message::DesktopSettings, &case);
+                assert!(
+                    matches!(h.app.state.open_modal, Some(ActiveModal::OutputSettings(_))),
+                    "{case}"
+                );
+                scaled_frame(&mut h, scale, vec![]);
+                let (key, selected) = if lang == Locale::Es {
+                    (Message::DesktopEnglish, Locale::En)
+                } else {
+                    (Message::DesktopSpanish, Locale::Es)
+                };
+                click_visible(&mut h, scale, key, &case);
+                assert_eq!(h.app.locale(), selected, "{case}");
+                assert!(h.take().is_empty(), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn expanded_confirmation_preserves_untrusted_titles_and_cancel_is_actionable() {
+    let mut h = Harness::new(1);
+    let id = h.id(1);
+    let title = "<cam> {input} {title} & {slot}";
+    Arc::make_mut(&mut h.backend.snapshot.lock().unwrap().inputs[0]).title = title.into();
+    h.app.set_pseudo_locale(true);
+    h.app.state.open_modal = Some(ActiveModal::ConfirmRemoveOnAir { input_id: id });
+    h.size = vec2(1024.0, 640.0);
+    for _ in 0..3 {
+        scaled_frame(&mut h, 2.0, vec![]);
+    }
+    assert!(h.texts().iter().any(|(text, _)| text.contains(title)));
+    click_visible(
+        &mut h,
+        2.0,
+        Message::Cancel,
+        "1024x640, DPI=2, pseudo, remove",
+    );
+    assert!(h.app.state.open_modal.is_none());
+    assert!(h.take().is_empty());
+    assert_eq!(h.backend.snapshot.lock().unwrap().inputs[0].title, title);
+}

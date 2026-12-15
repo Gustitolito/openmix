@@ -28,6 +28,9 @@ use crate::palette::{
 use crate::test_backend::MockUiBackend;
 use crate::*;
 
+#[path = "locale_tests.rs"]
+mod locale_tests;
+
 #[test]
 fn i18n_catalog_glyph_coverage() {
     use openmix_i18n::{Locale, Message};
@@ -740,7 +743,10 @@ fn ui_01_layout_and_breakpoints() {
             assert!((rect.aspect_ratio() - 16.0 / 9.0).abs() < 0.0001);
         }
         assert_eq!(
-            h.texts().iter().any(|(label, _)| label == "Audio Mixer"),
+            h.texts()
+                .iter()
+                .any(|(label, _)| label
+                    == openmix_i18n::Locale::En.text(openmix_i18n::Message::Audio)),
             breakpoint != Breakpoint::Compact
         );
     }

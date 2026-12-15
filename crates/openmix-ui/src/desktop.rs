@@ -1,5 +1,8 @@
 //! Native eframe launcher using the same wgpu 31 device and queue as the compositor.
 
+use crate::i18n::{self, Language, tr};
+use openmix_i18n::Message;
+
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -11,6 +14,7 @@ use crate::{
     WgpuTextureRegistry,
 };
 
+const LANGUAGE_KEY: &str = "openmix.ui.language";
 const MONITOR_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 
 struct DesktopApp {
@@ -22,6 +26,10 @@ struct DesktopApp {
 }
 
 impl eframe::App for DesktopApp {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.set_string(LANGUAGE_KEY, self.studio.language.stored().to_owned());
+    }
+
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let monitors_changed = self.refresh_monitors(ctx, frame);
         if ctx.input(|input| input.viewport().visible() != Some(true)) {
@@ -75,9 +83,7 @@ impl DesktopApp {
                 let scale_factor = monitor.scale_factor() as f32;
                 MonitorDescriptor {
                     index,
-                    name: monitor
-                        .name()
-                        .unwrap_or_else(|| format!("Monitor {}", index + 1)),
+                    name: monitor.name().unwrap_or_default(),
                     width_px: size.width,
                     height_px: size.height,
                     scale_factor,
@@ -105,6 +111,7 @@ pub fn launch(
         -> Result<Arc<dyn UiBackend>, Box<dyn std::error::Error + Send + Sync>>
     + 'static,
 ) -> eframe::Result {
+    let system_locale = sys_locale::get_locale();
     let mut options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
@@ -125,13 +132,20 @@ pub fn launch(
         "OpenMix",
         options,
         Box::new(move |context| {
-            let renderer = context
-                .wgpu_render_state
-                .as_ref()
-                .ok_or_else(|| std::io::Error::other("OpenMix requires a wgpu render state"))?;
+            let stored = context
+                .storage
+                .and_then(|storage| storage.get_string(LANGUAGE_KEY));
+            let language = Language::load(system_locale.as_deref(), stored.as_deref());
+            let renderer = context.wgpu_render_state.as_ref().ok_or_else(|| {
+                std::io::Error::other(language.effective().text(Message::DesktopRendererRequired))
+            })?;
             let backend = make_backend(renderer)?;
             Ok(Box::new(DesktopApp {
-                studio: StudioApp::new(backend),
+                studio: {
+                    let mut studio = StudioApp::new(backend);
+                    studio.language = language;
+                    studio
+                },
                 textures: WgpuTextureRegistry::new(renderer.clone()),
                 next_monitor_refresh: Instant::now(),
                 rendered_fullscreen: FullscreenState::default(),
@@ -159,48 +173,55 @@ pub fn spawn_file_dialog_in(
     directory: Option<std::path::PathBuf>,
 ) -> mpsc::Receiver<FileDialogResult> {
     let (sender, receiver) = mpsc::channel();
+    let locale = i18n::locale();
+    let pseudo = i18n::is_pseudo();
     std::thread::spawn(move || {
-        let dialog = rfd::FileDialog::new();
-        let dialog = if let Some(directory) = directory {
-            dialog.set_directory(directory)
-        } else {
-            dialog
-        };
-        let path = match request.kind {
-            FileDialogKind::OpenPreset => dialog
-                .add_filter("OpenMix preset", &["json", "toml"])
-                .pick_file(),
-            FileDialogKind::SavePresetAs => dialog
-                .add_filter("OpenMix preset", &["json", "toml"])
-                .set_file_name("Untitled.json")
-                .save_file(),
-            FileDialogKind::SelectImageFolder
-            | FileDialogKind::SelectRecordDirectory
-            | FileDialogKind::SelectIsoDirectory
-            | FileDialogKind::SelectReplayDirectory => dialog.pick_folder(),
-            FileDialogKind::ExportReplayClip { .. } => dialog
-                .add_filter("Replay clip", &["mp4", "mkv", "mov"])
-                .set_file_name("Replay.mp4")
-                .save_file(),
-            FileDialogKind::SelectTitleTemplate => {
-                dialog.add_filter("SVG template", &["svg"]).pick_file()
-            }
-            FileDialogKind::SelectTitleImage => dialog
-                .add_filter("Title image", &["png", "jpg", "jpeg", "webp"])
-                .pick_file(),
-            FileDialogKind::SelectDataSourceFile => dialog
-                .add_filter("Data file", &["json", "csv", "tsv"])
-                .pick_file(),
-            FileDialogKind::SelectMediaFile
-            | FileDialogKind::SelectImageOrFolder
-            | FileDialogKind::SelectAudioFile => dialog.pick_file(),
-        };
-        let _ = sender.send(FileDialogResult {
-            request_id: request.request_id,
-            kind: request.kind,
-            path,
-        });
-        ctx.request_repaint();
+        i18n::with_locale(locale, pseudo, || {
+            let dialog = rfd::FileDialog::new();
+            let dialog = if let Some(directory) = directory {
+                dialog.set_directory(directory)
+            } else {
+                dialog
+            };
+            let path = match request.kind {
+                FileDialogKind::OpenPreset => dialog
+                    .add_filter(tr(Message::DesktopPresetFilter), &["json", "toml"])
+                    .pick_file(),
+                FileDialogKind::SavePresetAs => dialog
+                    .add_filter(tr(Message::DesktopPresetFilter), &["json", "toml"])
+                    .set_file_name("Untitled.json")
+                    .save_file(),
+                FileDialogKind::SelectImageFolder
+                | FileDialogKind::SelectRecordDirectory
+                | FileDialogKind::SelectIsoDirectory
+                | FileDialogKind::SelectReplayDirectory => dialog.pick_folder(),
+                FileDialogKind::ExportReplayClip { .. } => dialog
+                    .add_filter(tr(Message::DesktopReplayFilter), &["mp4", "mkv", "mov"])
+                    .set_file_name("Replay.mp4")
+                    .save_file(),
+                FileDialogKind::SelectTitleTemplate => dialog
+                    .add_filter(tr(Message::DesktopSvgFilter), &["svg"])
+                    .pick_file(),
+                FileDialogKind::SelectTitleImage => dialog
+                    .add_filter(
+                        tr(Message::DesktopImageFilter),
+                        &["png", "jpg", "jpeg", "webp"],
+                    )
+                    .pick_file(),
+                FileDialogKind::SelectDataSourceFile => dialog
+                    .add_filter(tr(Message::DesktopDataFilter), &["json", "csv", "tsv"])
+                    .pick_file(),
+                FileDialogKind::SelectMediaFile
+                | FileDialogKind::SelectImageOrFolder
+                | FileDialogKind::SelectAudioFile => dialog.pick_file(),
+            };
+            let _ = sender.send(FileDialogResult {
+                request_id: request.request_id,
+                kind: request.kind,
+                path,
+            });
+            ctx.request_repaint();
+        })
     });
     receiver
 }

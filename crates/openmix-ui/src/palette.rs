@@ -1,5 +1,7 @@
+use crate::i18n::tr;
 use egui::{Color32, RichText, Role, Ui, WidgetInfo};
 use openmix_core::{InputCategory, OverlayChannel};
+use openmix_i18n::Message;
 
 pub const BG_CANVAS: Color32 = Color32::from_rgb(0x12, 0x13, 0x16);
 pub const BG_PANEL: Color32 = Color32::from_rgb(0x1a, 0x1c, 0x20);
@@ -24,14 +26,20 @@ pub const METER_YELLOW: Color32 = Color32::from_rgb(0xfd, 0xd8, 0x35);
 pub const METER_RED: Color32 = TALLY_PROGRAM;
 pub const METER_CLIP: Color32 = Color32::from_rgb(0xff, 0x17, 0x44);
 
-pub(crate) const SETTINGS_LABEL: &str = "Cfg";
+#[cfg(test)]
+pub(crate) const SETTINGS_LABEL: &str = openmix_i18n::Locale::En.text(Message::DesktopConfigShort);
 pub(crate) const MENU_LABEL: &str = "v";
 pub(crate) const PLAY_LABEL: &str = ">";
 pub(crate) const PAUSE_LABEL: &str = "||";
-pub(crate) const LOOP_LABEL: &str = "Loop";
-pub(crate) const RESET_LABEL: &str = "Rst";
-pub(crate) const SEND_TO_MASTER_LABEL: &str = ">M";
-pub(crate) const AUDIO_LABEL: &str = "Audio";
+#[cfg(test)]
+pub(crate) const LOOP_LABEL: &str = openmix_i18n::Locale::En.text(Message::DesktopLoop);
+#[cfg(test)]
+pub(crate) const RESET_LABEL: &str = openmix_i18n::Locale::En.text(Message::DesktopResetShort);
+#[cfg(test)]
+pub(crate) const SEND_TO_MASTER_LABEL: &str =
+    openmix_i18n::Locale::En.text(Message::DesktopSendMasterShort);
+#[cfg(test)]
+pub(crate) const AUDIO_LABEL: &str = openmix_i18n::Locale::En.text(Message::DesktopAudio);
 
 pub(crate) const CATEGORIES: [InputCategory; 8] = [
     InputCategory::Red,
@@ -43,6 +51,20 @@ pub(crate) const CATEGORIES: [InputCategory; 8] = [
     InputCategory::Purple,
     InputCategory::Pink,
 ];
+
+pub(crate) fn category_name(category: InputCategory) -> &'static str {
+    tr(match category {
+        InputCategory::None => Message::DesktopNone,
+        InputCategory::Red => Message::DesktopRed,
+        InputCategory::Orange => Message::DesktopOrange,
+        InputCategory::Yellow => Message::DesktopYellow,
+        InputCategory::Green => Message::DesktopGreen,
+        InputCategory::Cyan => Message::DesktopCyan,
+        InputCategory::Blue => Message::DesktopBlue,
+        InputCategory::Purple => Message::DesktopPurple,
+        InputCategory::Pink => Message::DesktopPink,
+    })
+}
 
 pub(crate) fn category_color(category: InputCategory) -> Color32 {
     match category {
@@ -67,7 +89,7 @@ pub(crate) fn mono(text: impl Into<String>) -> RichText {
 }
 
 pub(crate) fn icon(ui: &mut Ui, glyph: &str, label: &str) -> egui::Response {
-    let response = ui.add_sized([22.0, 22.0], egui::Button::new(glyph));
+    let response = ui.add(egui::Button::new(glyph).min_size(egui::vec2(22.0, 22.0)));
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
     response.on_hover_text(label)
 }

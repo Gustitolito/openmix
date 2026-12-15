@@ -1,3 +1,5 @@
+use crate::i18n::{format, tr};
+use openmix_i18n::Message;
 use std::sync::{Arc, RwLock};
 
 use egui::{Color32, Context, Key, Sense, Ui, ViewportBuilder, ViewportId};
@@ -91,7 +93,10 @@ impl StudioApp {
             }
             let viewport = fullscreen_viewport_id(index);
             let builder = ViewportBuilder::default()
-                .with_title(format!("OpenMix Fullscreen {index}"))
+                .with_title(format(
+                    Message::DesktopFullscreenTitle,
+                    &[("index", &index.to_string())],
+                ))
                 .with_decorations(false)
                 .with_fullscreen(true);
             let builder = if let Some(monitor) = monitor {
@@ -155,7 +160,13 @@ impl StudioApp {
         let state = &snapshot.outputs.fullscreen;
         let target = resolve_monitor_index(state.monitor_1, 1, &self.monitors);
         let monitor = self.monitor_selection_name(target);
-        format!("{monitor} / {} | F11", route_name(snapshot, state.source_1))
+        format(
+            Message::DesktopFullscreenHint,
+            &[
+                ("monitor", &monitor),
+                ("route", &route_name(snapshot, state.source_1)),
+            ],
+        )
     }
 
     pub(crate) fn fullscreen_route_controls(
@@ -171,26 +182,33 @@ impl StudioApp {
             (state.monitor_2, state.source_2)
         };
         let mut monitor_index = original;
-        egui::ComboBox::from_label("Target Monitor")
-            .selected_text(self.monitor_selection_name(original))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut monitor_index, None, "Auto (Secondary)");
-                for monitor in &self.monitors {
-                    ui.selectable_value(
-                        &mut monitor_index,
-                        Some(monitor.index),
-                        monitor_name(monitor),
-                    )
-                    .on_hover_text(&monitor.name);
-                }
-            });
+        egui::ComboBox::new(
+            ("target monitor", output_index),
+            tr(Message::DesktopTargetMonitor),
+        )
+        .selected_text(self.monitor_selection_name(original))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut monitor_index, None, tr(Message::DesktopMonitorAuto));
+            for monitor in &self.monitors {
+                ui.selectable_value(
+                    &mut monitor_index,
+                    Some(monitor.index),
+                    monitor_name(monitor),
+                )
+                .on_hover_text(if monitor.name.is_empty() {
+                    monitor_name(monitor)
+                } else {
+                    monitor.name.clone()
+                });
+            }
+        });
         if monitor_index != original {
             self.core(CoreCommand::SetFullscreenMonitor {
                 output_index,
                 monitor_index,
             });
         }
-        if route_choice(ui, "Source", snapshot, &mut source) {
+        if route_choice(ui, tr(Message::DesktopSource), snapshot, &mut source) {
             self.core(CoreCommand::SetFullscreenSource {
                 output_index,
                 source,
@@ -200,10 +218,15 @@ impl StudioApp {
 
     fn monitor_selection_name(&self, selection: Option<usize>) -> String {
         selection.map_or_else(
-            || "Auto (Secondary)".into(),
+            || tr(Message::DesktopMonitorAuto).into(),
             |index| {
                 self.monitors.get(index).map_or_else(
-                    || format!("Monitor {} (Disconnected)", index.saturating_add(1)),
+                    || {
+                        format(
+                            Message::DesktopMonitorDisconnected,
+                            &[("number", &index.saturating_add(1).to_string())],
+                        )
+                    },
                     monitor_name,
                 )
             },
@@ -212,11 +235,17 @@ impl StudioApp {
 }
 
 fn monitor_name(monitor: &MonitorDescriptor) -> String {
-    format!(
-        "Monitor {} | {}x{}{}",
-        monitor.index + 1,
-        monitor.width_px,
-        monitor.height_px,
-        if monitor.is_primary { " (Primary)" } else { "" },
+    let message = if monitor.is_primary {
+        Message::DesktopMonitorPrimary
+    } else {
+        Message::DesktopMonitor
+    };
+    format(
+        message,
+        &[
+            ("number", &(monitor.index + 1).to_string()),
+            ("width", &monitor.width_px.to_string()),
+            ("height", &monitor.height_px.to_string()),
+        ],
     )
 }
