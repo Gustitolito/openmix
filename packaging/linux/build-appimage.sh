@@ -93,6 +93,7 @@ ln -s "io.github.gustitolito.OpenMix.svg" "${appdir}/.DirIcon"
 install -m 0644 "${repo_root}/README.md" "${appdir}/usr/share/doc/openmix/README.md"
 install -m 0644 "${repo_root}/INSTALAR.md" "${appdir}/usr/share/doc/openmix/INSTALAR.md"
 install -m 0644 "${repo_root}/CHANGELOG.md" "${appdir}/usr/share/doc/openmix/CHANGELOG.md"
+install -m 0644 "${repo_root}/crates/openmix-ui/fonts/FONT-LICENSES.txt" "${appdir}/usr/share/doc/openmix/FONT-LICENSES.txt"
 install -m 0644 "${repo_root}/LICENSE" "${appdir}/usr/share/doc/openmix/LICENSE"
 install -m 0644 \
   "${repo_root}/deploy/openmix-call/README.md" \

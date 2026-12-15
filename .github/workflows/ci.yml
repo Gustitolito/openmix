@@ -25,6 +25,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
         run: cargo fmt --all -- --check
+      - name: Verify release inventory and checksum rules
+        run: python packaging/test_release.py
       - name: Install Linux audio, desktop, Vulkan (Lavapipe), and FFmpeg packages
         if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config mesa-vulkan-drivers libvulkan1 ffmpeg libxkbcommon-dev libwayland-dev libx11-dev libdbus-1-dev sway swaybg xdg-desktop-portal-wlr pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-base
@@ -40,8 +42,12 @@ jobs:
         run: cargo clippy -p openmix-audio --all-targets --features cpal-backend -- -D warnings
       - name: Run clippy (openmix-ui desktop host)
         run: cargo clippy -p openmix-ui --all-targets --features desktop -- -D warnings
+      - name: Validate locale catalogs
+        run: cargo test --locked -p openmix-i18n --test i18n_completeness
+      - name: Verify desktop typography and translated layouts
+        run: cargo test --locked -p openmix-ui --features desktop i18n
       - name: Run tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace -j 2
 
       - name: Capture a Wayland output through the desktop portal
         if: matrix.os == 'ubuntu-latest'

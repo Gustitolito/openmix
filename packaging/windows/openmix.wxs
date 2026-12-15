@@ -103,6 +103,9 @@
     </ComponentGroup>
 
     <ComponentGroup Id="StudioDocumentation" Directory="INSTALLFOLDER">
+      <Component Id="FontLicensesComponent" Guid="1F8B871C-DEF9-44EA-AE06-04CFBFF66D56">
+        <File Id="FontLicenses" Source="$(var.StageDir)\FONT-LICENSES.txt" KeyPath="yes" />
+      </Component>
       <Component Id="ReadmeMdComponent" Guid="D407FB53-9E46-405B-AC84-A15D2E7F4004">
         <File Id="ReadmeMd" Source="$(var.StageDir)\README.md" KeyPath="yes" />
       </Component>

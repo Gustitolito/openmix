@@ -1,11 +1,11 @@
 # OpenMix Windows Package Manager (`winget`) Manifests
 
-This directory contains the reproducible `winget` v1.6.0 manifest generator and reference templates for publishing **OpenMix Studio** (`Gustitolito.OpenMix`) to [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs).
+This directory contains the reproducible `winget` v1.28.0 manifest generator and reference templates for publishing **OpenMix Studio** (`Gustitolito.OpenMix`) to [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs).
 
 ## Files
 
-- `generate-manifests.ps1` — PowerShell script that stamps release version, MSI URL, SHA-256 hash, and release date into valid `winget` v1.6.0 manifests (UTF-8 without BOM, LF line endings).
-- `templates/` — Reference v1.6.0 manifests for `Gustitolito.OpenMix`:
+- `generate-manifests.ps1` — PowerShell script that stamps release version, MSI URL, SHA-256 hash, and release date into valid `winget` v1.28.0 manifests (UTF-8 without BOM, LF line endings).
+- `templates/` — Reference v1.28.0 manifests for `Gustitolito.OpenMix`:
   - `Gustitolito.OpenMix.yaml`
   - `Gustitolito.OpenMix.installer.yaml`
   - `Gustitolito.OpenMix.locale.en-US.yaml`

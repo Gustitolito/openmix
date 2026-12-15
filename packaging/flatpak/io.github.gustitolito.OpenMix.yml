@@ -78,6 +78,7 @@ modules:
       - install -Dm644 INSTALAR.md /app/share/doc/openmix/INSTALAR.md
       - install -Dm644 LICENSE /app/share/doc/openmix/LICENSE
       - install -Dm644 CHANGELOG.md /app/share/doc/openmix/CHANGELOG.md
+      - install -Dm644 crates/openmix-ui/fonts/FONT-LICENSES.txt /app/share/doc/openmix/FONT-LICENSES.txt
       - install -Dm644 deploy/openmix-call/README.md /app/share/doc/openmix/deploy/openmix-call/README.md
     sources:
       - type: dir

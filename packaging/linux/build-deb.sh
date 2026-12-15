@@ -88,6 +88,7 @@ install -m 0644 \
 install -m 0644 "${repo_root}/README.md" "${pkg_root}/usr/share/doc/openmix/README.md"
 install -m 0644 "${repo_root}/INSTALAR.md" "${pkg_root}/usr/share/doc/openmix/INSTALAR.md"
 install -m 0644 "${repo_root}/CHANGELOG.md" "${pkg_root}/usr/share/doc/openmix/CHANGELOG.md"
+install -m 0644 "${repo_root}/crates/openmix-ui/fonts/FONT-LICENSES.txt" "${pkg_root}/usr/share/doc/openmix/FONT-LICENSES.txt"
 install -m 0644 "${repo_root}/LICENSE" "${pkg_root}/usr/share/doc/openmix/copyright"
 install -m 0644 \
   "${repo_root}/deploy/openmix-call/README.md" \

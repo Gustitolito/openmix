@@ -1,5 +1,5 @@
 # Template manifest — use packaging/winget/generate-manifests.ps1 to stamp a release
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 
 PackageIdentifier: Gustitolito.OpenMix
 PackageVersion: 1.0.0
@@ -18,4 +18,4 @@ Installers:
     InstallerUrl: https://github.com/Gustitolito/openmix/releases/download/v1.0.0/openmix-v1.0.0-x86_64.msi
     InstallerSha256: REPLACE_WITH_64_CHAR_UPPERCASE_SHA256_FROM_SHA256SUMS
 ManifestType: installer
-ManifestVersion: 1.6.0
+ManifestVersion: 1.28.0

@@ -1,6 +1,6 @@
-﻿<#
+<#
 .SYNOPSIS
-    Generates Windows Package Manager (winget) v1.6.0 manifests for OpenMix Studio.
+    Generates Windows Package Manager (winget) v1.28.0 manifests for OpenMix Studio.
 
 .DESCRIPTION
     Stamps version, GitHub Release MSI URL, and SHA-256 hash into the four
@@ -94,18 +94,18 @@ function Write-Utf8NoBomLf {
 
 $versionManifest = @"
 # Created using packaging/winget/generate-manifests.ps1
-# yaml-language-server: `$schema=https://aka.ms/winget-manifest.version.1.6.0.schema.json
+# yaml-language-server: `$schema=https://aka.ms/winget-manifest.version.1.28.0.schema.json
 
 PackageIdentifier: $packageId
 PackageVersion: $cleanVersion
 DefaultLocale: en-US
 ManifestType: version
-ManifestVersion: 1.6.0
+ManifestVersion: 1.28.0
 "@
 
 $installerManifest = @"
 # Created using packaging/winget/generate-manifests.ps1
-# yaml-language-server: `$schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+# yaml-language-server: `$schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 
 PackageIdentifier: $packageId
 PackageVersion: $cleanVersion
@@ -125,12 +125,12 @@ Installers:
     InstallerUrl: $cleanUrl
     InstallerSha256: $cleanSha
 ManifestType: installer
-ManifestVersion: 1.6.0
+ManifestVersion: 1.28.0
 "@
 
 $localeEnManifest = @"
 # Created using packaging/winget/generate-manifests.ps1
-# yaml-language-server: `$schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+# yaml-language-server: `$schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: $packageId
 PackageVersion: $cleanVersion
@@ -157,12 +157,12 @@ Tags:
   - rust
 ReleaseNotesUrl: https://github.com/Gustitolito/openmix/releases/tag/$releaseTag
 ManifestType: defaultLocale
-ManifestVersion: 1.6.0
+ManifestVersion: 1.28.0
 "@
 
 $localePtManifest = @"
 # Created using packaging/winget/generate-manifests.ps1
-# yaml-language-server: `$schema=https://aka.ms/winget-manifest.locale.1.6.0.schema.json
+# yaml-language-server: `$schema=https://aka.ms/winget-manifest.locale.1.28.0.schema.json
 
 PackageIdentifier: $packageId
 PackageVersion: $cleanVersion
@@ -189,7 +189,7 @@ Tags:
   - rust
 ReleaseNotesUrl: https://github.com/Gustitolito/openmix/releases/tag/$releaseTag
 ManifestType: locale
-ManifestVersion: 1.6.0
+ManifestVersion: 1.28.0
 "@
 
 $files = @(

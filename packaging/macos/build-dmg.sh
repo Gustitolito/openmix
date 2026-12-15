@@ -105,6 +105,7 @@ fi
 install -m 0644 "${repo_root}/README.md" "${docs_dir}/README.md"
 install -m 0644 "${repo_root}/INSTALAR.md" "${docs_dir}/INSTALAR.md"
 install -m 0644 "${repo_root}/CHANGELOG.md" "${docs_dir}/CHANGELOG.md"
+install -m 0644 "${repo_root}/crates/openmix-ui/fonts/FONT-LICENSES.txt" "${docs_dir}/FONT-LICENSES.txt"
 install -m 0644 "${repo_root}/LICENSE" "${docs_dir}/LICENSE"
 install -m 0644 \
   "${repo_root}/deploy/openmix-call/README.md" \

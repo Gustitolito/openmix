@@ -163,6 +163,7 @@ jobs:
 
           Copy-Item "target/release/$env:BIN_NAME" "$stage/"
           Copy-Item target/release/openmix-call-server.exe, target/release/openmix_vcam.dll, README.md, INSTALAR.md, LICENSE, CHANGELOG.md "$stage/"
+          Copy-Item crates/openmix-ui/fonts/FONT-LICENSES.txt "$stage/"
           Copy-Item deploy/openmix-call/README.md "$stage/deploy/openmix-call/"
 
           Compress-Archive -Path $stage -DestinationPath "dist/$archive" -Force
@@ -220,7 +221,7 @@ jobs:
 
           cp "target/release/${BIN_NAME}" "${stage}/"
           chmod +x "${stage}/${BIN_NAME}"
-          cp target/release/openmix-call-server README.md INSTALAR.md LICENSE CHANGELOG.md "${stage}/"
+          cp target/release/openmix-call-server README.md INSTALAR.md LICENSE CHANGELOG.md crates/openmix-ui/fonts/FONT-LICENSES.txt "${stage}/"
           chmod +x "${stage}/openmix-call-server"
           cp deploy/openmix-call/README.md "${stage}/deploy/openmix-call/"
           tar -czf "dist/${archive}" "$stage"
@@ -305,7 +306,7 @@ jobs:
 
           cp "target/release/${BIN_NAME}" "${stage}/"
           chmod +x "${stage}/${BIN_NAME}"
-          cp target/release/openmix-call-server README.md INSTALAR.md LICENSE CHANGELOG.md "${stage}/"
+          cp target/release/openmix-call-server README.md INSTALAR.md LICENSE CHANGELOG.md crates/openmix-ui/fonts/FONT-LICENSES.txt "${stage}/"
           chmod +x "${stage}/openmix-call-server"
           cp deploy/openmix-call/README.md "${stage}/deploy/openmix-call/"
           tar -czf "dist/${archive}" "$stage"
@@ -319,7 +320,16 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
-          path: dist/*
+          path: |
+            dist/*.zip
+            dist/*.msi
+            dist/*.deb
+            dist/*.AppImage
+            dist/*.dmg
+            dist/*.tar.gz
+            dist/*.sha256
+            !dist/*.wixpdb
+            !dist/*.wixpdb.sha256
           if-no-files-found: error
 
   publish:
@@ -348,9 +358,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          LC_ALL=C sort dist/*.sha256 > dist/SHA256SUMS.txt
-          rm -f dist/*.sha256
-          cat dist/SHA256SUMS.txt
+          python3 packaging/verify-release.py "$RELEASE_TAG" dist
 
           version="${RELEASE_TAG#v}"
           awk -v ver="$version" '
@@ -373,7 +381,7 @@ jobs:
             prerelease_flag=(--prerelease)
           fi
 
-          gh release create "$RELEASE_TAG" dist/* --verify-tag \
+          gh release create "$RELEASE_TAG" dist/*.{msi,zip,deb,AppImage,dmg,tar.gz} dist/SHA256SUMS.txt --verify-tag \
             --title "OpenMix ${RELEASE_TAG}" \
             --notes-file release_notes.md \
             ${prerelease_flag[@]+"${prerelease_flag[@]}"}
