@@ -36,6 +36,8 @@ pub mod title;
 pub mod visual;
 
 mod graph;
+mod guard;
+pub use guard::ProtectedOutputs;
 mod num;
 mod validate;
 

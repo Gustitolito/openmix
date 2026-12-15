@@ -3,7 +3,7 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -181,6 +181,8 @@ impl VideoEngineBuilder {
             plugin_status: ArcSwap::from_pointee(crate::plugins::PluginStatus::default()),
             cameras: Arc::default(),
             snapshot: ArcSwap::from(initial_snapshot.clone()),
+            applied_outputs: AtomicU64::new(0),
+            failed_stop: AtomicU64::new(0),
             telemetry: ArcSwap::from_pointee(VideoTelemetrySnapshot::default()),
             wake: wake_tx,
             stop: Arc::new(AtomicBool::new(false)),
@@ -210,6 +212,8 @@ impl VideoEngineBuilder {
 
 #[derive(Debug)]
 struct EngineShared {
+    applied_outputs: AtomicU64,
+    failed_stop: AtomicU64,
     plugin_status: ArcSwap<crate::plugins::PluginStatus>,
     cameras: crate::ptz::Cameras,
     snapshot: ArcSwap<StudioSnapshot>,
@@ -297,6 +301,16 @@ impl VideoEngine {
         self.shared.snapshot.store(snapshot);
         let _ = self.shared.wake.try_send(());
         Ok(())
+    }
+
+    /// Last snapshot synchronized by the coordinator and latest failed stop revision.
+    /// The applied revision advances only after recording and ISO finalizers return.
+    #[must_use]
+    pub fn output_revisions(&self) -> (u64, u64) {
+        (
+            self.shared.applied_outputs.load(Ordering::Acquire),
+            self.shared.failed_stop.load(Ordering::Acquire),
+        )
     }
 
     pub fn step(&self) -> Result<(), VideoError> {
@@ -900,6 +914,7 @@ struct Coordinator {
     external: Option<ActiveExternal>,
     external_backend: Option<Arc<dyn ExternalOutputBackend>>,
     record_requested: bool,
+    stop_failed: bool,
     external_requested: bool,
     iso_requested: bool,
     device_job: Option<DeviceDiscovery>,
@@ -989,6 +1004,7 @@ impl Coordinator {
             external: None,
             external_backend: builder.external_backend,
             record_requested: false,
+            stop_failed: false,
             external_requested: false,
             iso_requested: false,
             device_job: None,
@@ -1053,16 +1069,29 @@ impl Coordinator {
             }
             self.sync_outputs(&snapshot);
             self.flush_commands();
+            let mut replay_synced = false;
             let wait = if self.mode == ClockMode::RealTime {
                 let mut wait = clock.time_until_next();
                 if wait.is_zero() {
                     self.tick(clock.step_realtime(), &snapshot);
+                    replay_synced = true;
                     wait = clock.time_until_next();
                 }
                 wait.min(Duration::from_millis(8))
             } else {
                 Duration::from_millis(8)
             };
+            if std::mem::take(&mut self.stop_failed) {
+                shared
+                    .failed_stop
+                    .store(snapshot.revision, Ordering::Release);
+            }
+            // Replay capture consumes the snapshot on tick, after sink synchronization.
+            if replay_synced || self.mode == ClockMode::ManualStep {
+                shared
+                    .applied_outputs
+                    .store(snapshot.revision, Ordering::Release);
+            }
             if Instant::now() >= self.next_report {
                 self.publish(shared);
                 self.next_report = Instant::now() + Duration::from_millis(100);
@@ -1456,7 +1485,7 @@ impl Coordinator {
             } else if active
                 && matches!(state.status, StreamStatus::Stopped | StreamStatus::Error(_))
             {
-                let _ = self.streams.stop(channel);
+                self.stop_failed |= self.streams.stop(channel).is_err();
             }
         }
         self.stream_audio
@@ -1661,7 +1690,7 @@ impl Coordinator {
                 });
             }
         } else if !active && let Some(mut external) = self.external.take() {
-            let _ = external.sink.finalize_and_stop();
+            self.stop_failed |= external.sink.finalize_and_stop().is_err();
         }
         self.external_requested = active;
     }
@@ -1846,12 +1875,14 @@ impl Coordinator {
             recording.sink.begin_stop();
         }
         for mut recording in std::mem::take(&mut self.recording).into_iter().flatten() {
-            let _ = recording.sink.finish_with_timeout(timeout);
+            self.stop_failed |= recording.sink.finish_with_timeout(timeout).is_err();
         }
     }
 
     fn stop_iso(&mut self, timeout: Duration) {
+        let expected = self.iso.len();
         let files_finalized = self.iso.stop_with_timeout(timeout);
+        self.stop_failed |= files_finalized != expected;
         for &id in self.iso_audio.keys() {
             self.audio_relay
                 .unregister_consumer(crate::iso_audio::AudioTapConsumer::Iso, id);
@@ -1877,7 +1908,7 @@ impl Coordinator {
         self.external_requested = false;
         self.stream_audio.clear();
         if let Some(mut external) = self.external.take() {
-            let _ = external.sink.finalize_and_stop();
+            self.stop_failed |= external.sink.finalize_and_stop().is_err();
         }
     }
 

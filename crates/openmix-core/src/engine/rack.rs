@@ -340,6 +340,9 @@ impl StudioEngine {
     /// Removes an input and atomically clears every reference to it.
     fn remove_input(&mut self, id: InputId, tx: &mut Tx) -> Result<(), CoreError> {
         let index = self.require_input(id)?;
+        if self.state.has_protected_output() && self.state.input_feeds_output(id) {
+            return Err(CoreError::ProtectedInput);
+        }
         let former_slot = self.state.inputs[index].slot;
 
         let r = &mut self.state.replay;

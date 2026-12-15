@@ -32,6 +32,7 @@ pub struct MockUiBackend {
     pub file_requests: Mutex<Vec<FileDialogRequest>>,
     pub file_results: Mutex<Vec<FileDialogResult>>,
     pub saves: Mutex<Vec<PathBuf>>,
+    pub sessions: Mutex<Vec<crate::SessionAction>>,
     pub output_config: Mutex<OutputSinkConfig>,
 }
 
@@ -73,12 +74,40 @@ impl MockUiBackend {
             file_requests: Mutex::default(),
             file_results: Mutex::default(),
             saves: Mutex::default(),
+            sessions: Mutex::default(),
             output_config: Mutex::default(),
         }
     }
 }
 
 impl UiBackend for MockUiBackend {
+    fn submit_session(
+        &self,
+        action: crate::SessionAction,
+        guard: crate::GuardStamp,
+    ) -> Result<(), UiNotice> {
+        assert_eq!(self.session_guard(), guard);
+        match &action {
+            crate::SessionAction::New => {
+                self.dispatch_core(CoreCommand::ResetStudio)
+                    .map_err(UiNotice::DispatchFailed)?;
+                self.notices.lock().unwrap().push(UiNotice::SessionReset);
+            }
+            crate::SessionAction::Close => {
+                self.notices.lock().unwrap().push(UiNotice::SessionClosed)
+            }
+            crate::SessionAction::Open(path) => self
+                .notices
+                .lock()
+                .unwrap()
+                .push(UiNotice::SessionOpened(path.clone())),
+            crate::SessionAction::Restore => {
+                self.notices.lock().unwrap().push(UiNotice::SessionRestored)
+            }
+        }
+        self.sessions.lock().unwrap().push(action);
+        Ok(())
+    }
     fn screen_sources(&self) -> Arc<crate::ScreenSources> {
         self.screens.lock().unwrap().clone()
     }

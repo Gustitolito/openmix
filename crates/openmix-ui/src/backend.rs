@@ -29,6 +29,12 @@ pub struct TelemetrySnapshot {
 /// App-level notifications delivered to `openmix-ui` outside `openmix-core::StudioEvent`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiNotice {
+    GuardFailed(GuardFailure),
+    SessionFailed(String),
+    SessionClosed,
+    SessionOpened(std::path::PathBuf),
+    SessionReset,
+    SessionRestored,
     RecoveryAvailable {
         timestamp: String,
     },
@@ -125,6 +131,17 @@ pub trait UiBackend: Send + Sync + std::fmt::Debug {
         Err("Driver registration is unavailable".into())
     }
     fn snapshot(&self) -> std::sync::Arc<StudioSnapshot>;
+    /// Read an activity stamp for a single local confirmation. Never serialize it.
+    fn session_guard(&self) -> GuardStamp {
+        let state = self.snapshot();
+        GuardStamp {
+            preset: state.revision,
+            outputs: state.protected_outputs(),
+            ..GuardStamp::default()
+        }
+    }
+    /// Recheck the consent stamp at the writer before any destructive action.
+    fn submit_session(&self, action: SessionAction, guard: GuardStamp) -> Result<(), UiNotice>;
     fn meters(&self) -> std::sync::Arc<AudioMeterFrame>;
     fn telemetry(&self) -> TelemetrySnapshot;
     fn surface_handles(&self) -> std::sync::Arc<[SharedTextureHandle]>;
@@ -256,6 +273,8 @@ pub enum ActiveModal {
     OutputSettings(OutputSettingsTab),
     ShortcutsAndTriggers,
     ConfirmDirtyPreset,
+    ConfirmInterrupt,
+    ProtectedInput,
     ConfirmRemoveOnAir {
         input_id: InputId,
     },
@@ -267,6 +286,39 @@ pub enum PendingPresetAction {
     NewPreset,
     OpenPreset,
     CloseApp,
+    Restore,
+}
+
+/// The specific target is owned by the local confirmation until it is consumed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionAction {
+    New,
+    Open(std::path::PathBuf),
+    Close,
+    Restore,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardFailure {
+    Changed,
+    Shutdown,
+    Busy,
+    SaveChanged,
+    Remove,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GuardStamp {
+    pub preset: u64,
+    pub activity: u64,
+    pub outputs: openmix_core::ProtectedOutputs,
+}
+
+impl GuardStamp {
+    #[must_use]
+    pub fn is_protected(self) -> bool {
+        !self.outputs.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

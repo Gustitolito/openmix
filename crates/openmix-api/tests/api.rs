@@ -1442,6 +1442,26 @@ async fn api_06_native_json_and_presets() {
     }
     success(&server, "SavePreset&Value=roundtrip.omx.json").await;
     assert!(!f.sink.snapshot().preset_dirty);
+    assert_eq!(
+        get(&server, "/api/?Function=ResetStudio").await.status(),
+        500
+    );
+    for payload in [
+        json!({"kind":"function","function":"OpenPreset","value":"roundtrip.omx.json"}),
+        json!({"kind":"function","function":"ResetStudio"}),
+        json!({"kind":"function","function":"RemoveInput","input":1}),
+        json!({"kind":"core","command":C::ResetStudio}),
+        json!({"kind":"core","command":C::LoadPreset{preset: Box::new(openmix_core::StudioPreset::from_snapshot(&f.sink.snapshot(), "loaded", ""))}}),
+        json!({"kind":"core","command":C::RemoveInput{id:f.ids[0]}}),
+    ] {
+        let response = post(&server, "/api/v1/command", payload).await;
+        assert_eq!(response.status(), 409, "{}", response.body);
+        assert_eq!(response.json()["code"], "CoreConflict");
+        assert!(f.sink.snapshot().outputs.recording.active);
+        assert_eq!(f.sink.snapshot().inputs.len(), 3);
+        assert!(!f.sink.snapshot().preset_dirty);
+    }
+    success(&server, "StopRecording").await;
     success(&server, "ResetStudio").await;
     assert_eq!(f.sink.snapshot().inputs.len(), 0);
     success(&server, "OpenPreset&Value=roundtrip.omx.json").await;

@@ -952,6 +952,8 @@ fn preset_dirty_tracks_persisted_edits_only() {
     );
     assert_eq!(dirty_events(&outcome), vec![true]);
     let preset = engine.export_preset("Saved", "");
+    let stops = engine.state().output_stop_commands();
+    apply_all(&mut engine, stops);
     let outcome = apply(
         &mut engine,
         CoreCommand::LoadPreset {
@@ -1072,6 +1074,8 @@ fn load_preset_resets_every_ephemeral_field() {
     let [a, b, c] = busy_studio(&mut engine);
     assert!(engine.state().mix(MixId::Main).tbar.inverted);
     let preset = engine.export_preset("Snapshot", "");
+    let stops = engine.state().output_stop_commands();
+    apply_all(&mut engine, stops);
     let revision = engine.revision();
     assert!(
         engine.state().clock_us > 0,
