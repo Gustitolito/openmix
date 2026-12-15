@@ -608,8 +608,11 @@ impl Actor {
         if !self.gateway.preflight.is_current(generation, deadline) {
             return Err(RelinkError::Stale);
         }
+        let mut checked = std::collections::BTreeSet::new();
         for edit in edits {
-            if let Some(route) = self.protected_input_route(edit.target.input) {
+            if checked.insert(edit.target.input)
+                && let Some(route) = self.protected_input_route(edit.target.input)
+            {
                 return Err(RelinkError::Protected(route));
             }
         }

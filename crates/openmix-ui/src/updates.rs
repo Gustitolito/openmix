@@ -384,6 +384,10 @@ mod tests {
             self.0.insert(key.to_owned(), value);
         }
 
+        fn remove_string(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+
         fn flush(&mut self) {}
     }
 
