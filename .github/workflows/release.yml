@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build and publish (e.g. v0.1.0)'
+        description: 'Release tag to build and publish (e.g. v1.0.0)'
         required: true
         type: string
 
@@ -28,11 +28,12 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             bin: openmix.exe
-            archive_ext: zip
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             bin: openmix
-            archive_ext: tar.gz
+          - os: macos-14
+            target: aarch64-apple-darwin
+            bin: openmix
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
       TARGET: ${{ matrix.target }}
@@ -86,6 +87,10 @@ jobs:
             libx11-dev \
             libdbus-1-dev
 
+      - name: Install macOS icon rasterizer
+        if: matrix.os == 'macos-14'
+        run: brew install librsvg
+
       - name: Build Studio and Call Server
         run: cargo build --release --locked -p openmix-app -p openmix-call-server
 
@@ -93,11 +98,27 @@ jobs:
         if: matrix.os == 'windows-latest'
         run: cargo build --release --locked -p openmix-vcam-win
 
-      - name: Package Windows release archive
+      - name: Install WiX Toolset CLI
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          dotnet tool update --global wix --version 5.0.2
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:USERPROFILE '.dotnet\tools')
+
+      - name: Package Windows release archive and MSI installer
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          function Write-Sha256File {
+            param([string]$ArtifactName)
+            $hash = (Get-FileHash "dist/$ArtifactName" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $ArtifactName" | Out-File -FilePath "dist/$ArtifactName.sha256" -Encoding ascii -NoNewline
+            "`n" | Out-File -FilePath "dist/$ArtifactName.sha256" -Encoding ascii -Append -NoNewline
+          }
+
           $stage = "openmix-$env:RELEASE_TAG-$env:TARGET"
           $archive = "$stage.zip"
           New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
@@ -105,16 +126,21 @@ jobs:
           Copy-Item target/release/openmix-call-server.exe, target/release/openmix_vcam.dll, README.md, INSTALAR.md, LICENSE, CHANGELOG.md "$stage/"
           New-Item -ItemType Directory -Force -Path "$stage/deploy/openmix-call" | Out-Null
           Copy-Item deploy/openmix-call/README.md "$stage/deploy/openmix-call/"
-          Compress-Archive -Path $stage -DestinationPath "dist/$archive" -Force
-          $hash = (Get-FileHash "dist/$archive" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $archive" | Out-File -FilePath "dist/$archive.sha256" -Encoding ascii -NoNewline
-          "`n" | Out-File -FilePath "dist/$archive.sha256" -Encoding ascii -Append -NoNewline
 
-      - name: Package Linux release archive
+          Compress-Archive -Path $stage -DestinationPath "dist/$archive" -Force
+          Write-Sha256File -ArtifactName $archive
+
+          $msiVersion = ($env:RELEASE_TAG -replace '^v', '') -replace '-.*$', ''
+          $msi = "openmix-$env:RELEASE_TAG-x86_64.msi"
+          wix build -arch x64 -d "Version=$msiVersion" -d "StageDir=$stage" -o "dist/$msi" packaging/windows/openmix.wxs
+          Write-Sha256File -ArtifactName $msi
+
+      - name: Package Linux release archive, Debian package, and AppImage
         if: matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
           set -euo pipefail
+          clean_version="${RELEASE_TAG#v}"
           stage="openmix-${RELEASE_TAG}-${TARGET}"
           archive="${stage}.tar.gz"
           mkdir -p "$stage" dist
@@ -126,6 +152,44 @@ jobs:
           cp deploy/openmix-call/README.md "${stage}/deploy/openmix-call/"
           tar -czf "dist/${archive}" "$stage"
           (cd dist && sha256sum "$archive" > "${archive}.sha256")
+
+          bash packaging/linux/build-deb.sh "${RELEASE_TAG}" target/release dist
+          deb_version="${clean_version/-/\~}"
+          deb_file="openmix_${deb_version}_amd64.deb"
+          (cd dist && sha256sum "$deb_file" > "${deb_file}.sha256")
+
+          appimagetool_version="1.9.1"
+          appimagetool_path="${RUNNER_TEMP}/appimagetool-x86_64.AppImage"
+          curl -fsSL -o "${appimagetool_path}" \
+            "https://github.com/AppImage/appimagetool/releases/download/${appimagetool_version}/appimagetool-x86_64.AppImage"
+          chmod +x "${appimagetool_path}"
+
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 APPIMAGETOOL="${appimagetool_path}" \
+            bash packaging/linux/build-appimage.sh "${RELEASE_TAG}" target/release dist
+          appimage_file="openmix-v${clean_version}-x86_64.AppImage"
+          (cd dist && sha256sum "$appimage_file" > "${appimage_file}.sha256")
+
+      - name: Package macOS release archive and DMG
+        if: matrix.os == 'macos-14'
+        shell: bash
+        run: |
+          set -euo pipefail
+          clean_version="${RELEASE_TAG#v}"
+          stage="openmix-${RELEASE_TAG}-${TARGET}"
+          archive="${stage}.tar.gz"
+          mkdir -p "$stage" dist
+          cp "target/release/${BIN_NAME}" "${stage}/"
+          chmod +x "${stage}/${BIN_NAME}"
+          cp target/release/openmix-call-server README.md INSTALAR.md LICENSE CHANGELOG.md "${stage}/"
+          chmod +x "${stage}/openmix-call-server"
+          mkdir -p "${stage}/deploy/openmix-call"
+          cp deploy/openmix-call/README.md "${stage}/deploy/openmix-call/"
+          tar -czf "dist/${archive}" "$stage"
+          (cd dist && shasum -a 256 "$archive" > "${archive}.sha256")
+
+          bash packaging/macos/build-dmg.sh "${RELEASE_TAG}" target/release dist
+          dmg_file="openmix-v${clean_version}-aarch64-apple-darwin.dmg"
+          (cd dist && shasum -a 256 "$dmg_file" > "${dmg_file}.sha256")
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4

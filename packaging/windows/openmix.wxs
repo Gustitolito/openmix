@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  OpenMix Studio Windows Installer (WiX Toolset v4/v5)
+
+  Build example:
+    wix build -arch x64 -d Version=1.0.0 -d StageDir=openmix-v1.0.0-x86_64-pc-windows-msvc \
+      -o dist\openmix-v1.0.0-x86_64.msi packaging\windows\openmix.wxs
+
+  Silent install with optional desktop shortcut:
+    msiexec /i openmix-v1.0.0-x86_64.msi /qn INSTALLDESKTOPSHORTCUT=1
+
+  Notes:
+    - openmix_vcam.dll is installed alongside openmix.exe so OpenMix Studio's
+      built-in per-user HKCU DirectShow virtual camera registration works out
+      of the box without manual regsvr32 steps.
+    - ProductVersion must be numeric Major.Minor.Patch (e.g. 1.0.0).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="OpenMix Studio"
+    Manufacturer="OpenMix Contributors"
+    Version="$(var.Version)"
+    UpgradeCode="8D4E6F92-3C7A-4B5E-A21D-9F604C2B8E11"
+    Scope="perMachine"
+    InstallerVersion="500"
+    Compressed="yes">
+
+    <MajorUpgrade
+      Schedule="afterInstallInitialize"
+      DowngradeErrorMessage="A newer version of [ProductName] is already installed. Setup will now exit." />
+
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Add/Remove Programs metadata -->
+    <Property Id="ARPHELPLINK" Value="https://github.com/Gustitolito/openmix" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Gustitolito/openmix" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/Gustitolito/openmix/releases" />
+    <Property Id="ARPCOMMENTS" Value="OpenMix Studio !(bind.Property.ProductVersion) - Open-source live video production studio." />
+
+    <!-- Optional desktop shortcut toggle (set INSTALLDESKTOPSHORTCUT=1 to create) -->
+    <Property Id="INSTALLDESKTOPSHORTCUT" Value="0" Secure="yes" />
+
+    <Feature
+      Id="MainApplication"
+      Title="OpenMix Studio"
+      Description="OpenMix Studio, OpenMix Call Server, Windows Virtual Camera driver, and documentation."
+      Level="1"
+      ConfigurableDirectory="INSTALLFOLDER">
+      <ComponentGroupRef Id="StudioBinaries" />
+      <ComponentGroupRef Id="StudioDocumentation" />
+      <ComponentGroupRef Id="CallServerDeployDocs" />
+      <ComponentGroupRef Id="ShortcutComponents" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="OpenMix">
+        <Directory Id="DeployDir" Name="deploy">
+          <Directory Id="DeployOpenMixCallDir" Name="openmix-call" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="OpenMix" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+  </Fragment>
+
+  <Fragment>
+    <ComponentGroup Id="StudioBinaries" Directory="INSTALLFOLDER">
+      <Component Id="OpenMixExeComponent" Guid="A1F4C820-6B13-4D2E-9F51-7E2A9B4C1D01">
+        <File Id="OpenMixExe" Source="$(var.StageDir)\openmix.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="OpenMixCallServerExeComponent" Guid="B2E5D931-7C24-4E3F-8A62-8F3B0C5D2E02">
+        <File Id="OpenMixCallServerExe" Source="$(var.StageDir)\openmix-call-server.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="OpenMixVcamDllComponent" Guid="C3F6EA42-8D35-4F4A-9B73-904C1D6E3F03">
+        <File Id="OpenMixVcamDll" Source="$(var.StageDir)\openmix_vcam.dll" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="StudioDocumentation" Directory="INSTALLFOLDER">
+      <Component Id="ReadmeMdComponent" Guid="D407FB53-9E46-405B-AC84-A15D2E7F4004">
+        <File Id="ReadmeMd" Source="$(var.StageDir)\README.md" KeyPath="yes" />
+      </Component>
+      <Component Id="InstalarMdComponent" Guid="E5180C64-AF57-416C-BD95-B26E3F805105">
+        <File Id="InstalarMd" Source="$(var.StageDir)\INSTALAR.md" KeyPath="yes" />
+      </Component>
+      <Component Id="LicenseComponent" Guid="F6291D75-B068-427D-CE06-C37F40916206">
+        <File Id="LicenseFile" Source="$(var.StageDir)\LICENSE" KeyPath="yes" />
+      </Component>
+      <Component Id="ChangelogMdComponent" Guid="073A2E86-C179-438E-DF17-D48051A27307">
+        <File Id="ChangelogMd" Source="$(var.StageDir)\CHANGELOG.md" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="CallServerDeployDocs" Directory="DeployOpenMixCallDir">
+      <Component Id="DeployCallServerReadmeComponent" Guid="184B3F97-D28A-449F-E028-E59162B38408">
+        <File Id="DeployCallServerReadme" Source="$(var.StageDir)\deploy\openmix-call\README.md" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="ShortcutComponents">
+      <Component
+        Id="StartMenuShortcutComponent"
+        Directory="ApplicationProgramsFolder"
+        Guid="295C40A8-E39B-45A0-F139-F6A273C49509">
+        <Shortcut
+          Id="ApplicationStartMenuShortcut"
+          Name="OpenMix Studio"
+          Description="OpenMix Live Video Production Studio"
+          Target="[INSTALLFOLDER]openmix.exe"
+          WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\OpenMix\Studio"
+          Name="StartMenuShortcut"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+
+      <Component
+        Id="DesktopShortcutComponent"
+        Directory="DesktopFolder"
+        Guid="3A6D51B9-F4AC-46B1-024A-07B384D5A610"
+        Condition="INSTALLDESKTOPSHORTCUT = 1">
+        <Shortcut
+          Id="ApplicationDesktopShortcut"
+          Name="OpenMix Studio"
+          Description="OpenMix Live Video Production Studio"
+          Target="[INSTALLFOLDER]openmix.exe"
+          WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\OpenMix\Studio"
+          Name="DesktopShortcut"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

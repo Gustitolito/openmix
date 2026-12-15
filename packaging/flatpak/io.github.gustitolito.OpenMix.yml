@@ -1,0 +1,53 @@
+# Flatpak manifest for OpenMix Studio
+#
+# Local build instructions (offline-friendly with flatpak-cargo-generator):
+#   1. Generate cargo-sources.json from Cargo.lock:
+#        flatpak-cargo-generator Cargo.lock -o packaging/flatpak/cargo-sources.json
+#   2. Add `cargo-sources.json` to the `sources` list below alongside the source archive/dir.
+#   3. Build and install locally:
+#        flatpak-builder --user --install --force-clean build-dir \
+#          packaging/flatpak/io.github.gustitolito.OpenMix.yml
+id: io.github.gustitolito.OpenMix
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: openmix
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=xdg-videos
+  - --filesystem=xdg-documents
+  - --filesystem=xdg-run/pipewire-0:ro
+  - --talk-name=org.freedesktop.portal.Desktop
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/openmix/cargo
+modules:
+  - name: openmix
+    buildsystem: simple
+    build-commands:
+      - cargo build --release --offline --locked -p openmix-app -p openmix-call-server
+      - install -Dm755 target/release/openmix /app/bin/openmix
+      - install -Dm755 target/release/openmix-call-server /app/bin/openmix-call-server
+      - install -Dm644 packaging/linux/io.github.gustitolito.OpenMix.desktop /app/share/applications/io.github.gustitolito.OpenMix.desktop
+      - install -Dm644 packaging/linux/io.github.gustitolito.OpenMix.metainfo.xml /app/share/metainfo/io.github.gustitolito.OpenMix.metainfo.xml
+      - install -Dm644 packaging/icons/openmix.svg /app/share/icons/hicolor/scalable/apps/io.github.gustitolito.OpenMix.svg
+      - install -Dm644 README.md /app/share/doc/openmix/README.md
+      - install -Dm644 INSTALAR.md /app/share/doc/openmix/INSTALAR.md
+      - install -Dm644 LICENSE /app/share/doc/openmix/LICENSE
+      - install -Dm644 CHANGELOG.md /app/share/doc/openmix/CHANGELOG.md
+      - install -Dm644 deploy/openmix-call/README.md /app/share/doc/openmix/deploy/openmix-call/README.md
+    sources:
+      - type: dir
+        path: ../..
+      # For sandboxed Flathub / offline builds, generate cargo-sources.json via:
+      #   flatpak-cargo-generator Cargo.lock -o packaging/flatpak/cargo-sources.json
+      # and uncomment the line below:
+      # - cargo-sources.json
