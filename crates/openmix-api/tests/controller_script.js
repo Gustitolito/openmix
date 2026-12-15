@@ -45,11 +45,26 @@ class Element {
   setPointerCapture() { throw new DOMException('No active pointer', 'NotFoundError'); }
 }
 
-async function test() {
-  const fixture = JSON.parse(fs.readFileSync(0, 'utf8'));
+const languageKey = 'openmix_ctrl_lang';
+
+async function launch(fixture, language, stored, blocked = false) {
   const [markup, script] = fixture.html.split('<script>');
   const elements = new Map(Array.from(markup.matchAll(/\bid="([^"]+)"/g), ([, id]) => [id, new Element()]));
   const $ = (id) => elements.get(id);
+  const translated = Array.from(markup.matchAll(/<[^>]*\bdata-text="([^"]+)"[^>]*>/g), ([tag, key]) => {
+    const element = $(tag.match(/\bid="([^"]+)"/)?.[1]) ?? new Element();
+    element.dataset.text = key;
+    return element;
+  });
+  const picker = markup.match(/<select id="language"[^>]*>([\s\S]*?)<\/select>/)[1];
+  const choices = Array.from(picker.matchAll(/<option value="([^"]+)" lang="\1">[^<]+<\/option>/g), m => m[1]);
+  assert.deepEqual(choices, ['en', 'pt-BR', 'es']);
+  const select = (tag) => {
+    assert.ok(choices.includes(tag));
+    $('language').value = tag;
+    $('language').onchange();
+  };
+  $('ptz-speed').value = '0.50';
   const camera = $('ptz-camera');
   camera.add = (option) => camera.append(option);
   camera.replaceChildren = (...options) => {
@@ -65,7 +80,8 @@ async function test() {
     createElement: () => new Element(),
     documentElement: new Element(),
     addEventListener: () => {},
-    querySelectorAll: () => [],
+    querySelectorAll: selector => selector === '[data-text]'
+      ? translated.concat($('notice').dataset.text ? [$('notice')] : []) : [],
   };
   let client;
   const sent = [];
@@ -78,6 +94,12 @@ async function test() {
   }
 
   const timers = new Map();
+  const storage = new Map([[languageKey, stored]]);
+  const window = new Element();
+  Object.defineProperty(window, 'localStorage', { get() {
+    if (blocked) throw new DOMException('Storage disabled', 'SecurityError');
+    return { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) };
+  } });
   let nextTimer = 0;
   const context = vm.createContext({
     document, WebSocket, URL, AbortSignal,
@@ -88,7 +110,7 @@ async function test() {
         this.value = value;
       }
     },
-    window: new Element(), navigator: { language: 'en' }, performance: { now: () => 100 },
+    window, navigator: { language }, performance: { now: () => 100 },
     location: new URL('http://localhost/controller'),
     setInterval: () => {},
     setTimeout: (handler, delay) => {
@@ -112,6 +134,40 @@ async function test() {
   });
   vm.runInContext(script.split('</script>')[0], context, { filename: 'controller.html' });
   await new Promise(setImmediate);
+  const catalog = vm.runInContext('labels', context);
+  const checkLanguage = (tag) => {
+    assert.equal(document.documentElement.lang, tag);
+    assert.equal($('language').value, tag);
+    assert.ok(catalog[tag].language);
+    assert.equal($('language').attributes.get('aria-label'), catalog[tag].language);
+    for (const item of translated) {
+      assert.ok(catalog[tag][item.dataset.text], item.dataset.text);
+      assert.equal(item.textContent, catalog[tag][item.dataset.text]);
+    }
+    assert.equal($('replay-cameras').firstElementChild.textContent, catalog[tag].ptzCamera + ' 1');
+    assert.equal($('replay-banks').firstElementChild.textContent, catalog[tag].replayBank + ' 1');
+    assert.equal($('replay-speeds').firstElementChild.textContent, tag === 'en' ? '0.25x' : '0,25x');
+    assert.equal($('outputs').children[1].textContent, catalog[tag].stream);
+  };
+  return { $, camera, up, context, sent, timers, client, storage, select, checkLanguage, catalog };
+}
+
+async function test() {
+  const fixture = JSON.parse(fs.readFileSync(0, 'utf8'));
+  for (const [browser, saved, expected] of [
+    ['es-MX', 'pt', 'pt-BR'], ['en-US', 'pt-BR', 'pt-BR'], ['pt-PT', 'es', 'es'], ['es', 'en', 'en'],
+    ['es-AR', 'invalid', 'es'], ['pt-PT', null, 'pt-BR'], ['de-DE', '__proto__', 'en'],
+  ]) {
+    const page = await launch(fixture, browser, saved);
+    page.checkLanguage(expected);
+  }
+  const blocked = await launch(fixture, 'es-ES', null, true);
+  blocked.checkLanguage('es');
+  blocked.select('pt-BR');
+  blocked.checkLanguage('pt-BR');
+  const { $, camera, up, context, sent, timers, client, storage, select, checkLanguage, catalog } =
+    await launch(fixture, 'en-US');
+  checkLanguage('en');
   client.onopen();
   assert.deepEqual(sent.shift().streams, ['events', 'tally', 'meters']);
   client.receive(fixture.snapshot);
@@ -171,9 +227,20 @@ async function test() {
   const older = cut();
   error(cut());
   ack(older);
-  assert.equal($('notice').textContent, 'Command failed');
+  assert.equal($('notice').textContent, catalog.en.errConflict);
+  for (const language of ['es', 'pt-BR', 'en']) {
+    select(language);
+    assert.equal($('notice').textContent, catalog[language].errConflict);
+    assert.equal($('error-message').textContent, 'Command failed');
+    assert.equal($('error-details').hidden, false);
+  }
   ack(cut());
   assert.equal($('notice').hidden, true);
+  assert.equal($('error-details').hidden, true);
+  assert.equal($('error-message').textContent, '');
+  client.receive(JSON.stringify({ type: 'error', id: cut().id, code: 'Unknown', message: '<b>diagnostic</b>' }));
+  assert.equal($('notice').textContent, catalog.en.errCommand);
+  assert.equal($('error-message').textContent, '<b>diagnostic</b>');
   error(cut());
   const scheduledRefresh = () => [...timers.values()].find(({ delay }) => delay === 100);
   assert.equal(scheduledRefresh(), undefined);
@@ -242,7 +309,13 @@ async function test() {
     assert.equal(command.function, name);
     assert.equal(command.params.Value, 'feed');
   }
-  $('language').onclick();
+  select('pt-BR');
+  checkLanguage('pt-BR');
+  assert.equal(storage.get(languageKey), 'pt-BR');
+  assert.equal($('ptz-speed-value').value, '0,45');
+  assert.equal($('ptz-speed').value, '0.45');
+  assert.match(fader.attributes.get('aria-valuetext'), /,\d dB$/);
+  assert.equal($('transitions').firstElementChild.children[1].textContent, catalog['pt-BR'].effectFade + ' · 500 ms');
   assert.equal(stepper.children[1].textContent, 'Linha 2/3');
   assert.equal(heading.children[1].textContent, 'Entrada');
 
@@ -306,7 +379,27 @@ async function test() {
       channel: 'b', event_id: 'highlight', to_air: toAir,
     });
   }
-  $('language').onclick();
+  select('es');
+  checkLanguage('es');
+  assert.equal(storage.get(languageKey), 'es');
+  assert.equal($('language').attributes.get('aria-label'), 'Idioma');
+  assert.equal($('replay-buffer').textContent, '60,0 s');
+  assert.equal(play.textContent, catalog.es.replayPlay);
+  assert.equal(name.textContent, '<b>Highlight</b>');
+  assert.equal(source.firstElementChild.textContent, '<live>');
+  assert.equal($('program').textContent, 'Camera');
+  assert.equal($('transitions').firstElementChild.children[1].textContent, catalog.es.effectFade + ' · 500 ms');
+  assert.equal($('outputs').firstElementChild.attributes.get('aria-label'), catalog.es.record);
+  assert.equal(fader.attributes.get('aria-label'), 'Camera · ' + catalog.es.level);
+  $('replay-speeds').firstElementChild.onclick();
+  const speed = sent.pop();
+  assert.equal(speed.function, 'ReplaySetSpeed');
+  assert.deepEqual(speed.params, { Value: 0.25 });
+  select('en');
+  checkLanguage('en');
+  assert.equal(storage.get(languageKey), 'en');
+  assert.equal($('ptz-speed-value').value, '0.45');
+  assert.match(fader.attributes.get('aria-valuetext'), /\.\d dB$/);
   assert.equal(play.textContent, 'Play');
   assert.equal(air.textContent, 'AIR');
 }

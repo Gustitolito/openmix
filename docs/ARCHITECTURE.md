@@ -12,7 +12,7 @@ OpenMix is a 100% open-source (**Apache-2.0**), clean-room Rust live video produ
 
 ---
 
-## Workspace Crate Architecture (9 Crates)
+## Workspace Crate Architecture (10 Crates)
 
 ```text
 +---------------------------------------------------------------------------+
@@ -51,12 +51,17 @@ OpenMix is a 100% open-source (**Apache-2.0**), clean-room Rust live video produ
                              | Titles & LiveData |
                              +-------------------+
 
-Companion / Platform Crates:
+Shared, companion and platform crates
+- openmix-i18n        : Typed, build-validated message catalogs for en, pt-BR and es
 - openmix-call-server : Standalone self-hosted WebRTC signaling & guest web app (OpenMix Call)
 - openmix-vcam-win    : Clean-room Windows DirectShow Virtual Camera DLL (HKCU, no Admin)
 ```
 
 ---
+
+## Presentation languages
+
+The [catalogs](../crates/openmix-i18n/locales/) use stable message keys. The build checks key parity and named arguments across languages. Rust clients use typed messages. The Web Controller embeds the same catalogs in the served document and computes its CSP hashes after rendering. Language preferences stay local to the client. Wire identifiers and user-authored text remain unchanged. See [SPEC-15](specs/15-v110-i18n-ux-safety-recovery-preflight.md) for the Desktop rollout and acceptance criteria.
 
 ## Key Subsystems & Platform Backends
 

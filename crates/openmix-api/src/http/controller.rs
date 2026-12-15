@@ -14,17 +14,54 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
-use serde_json::json;
+use openmix_i18n::Locale;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::time::Instant;
 
 use crate::{AuthMode, server::ServerState};
 
-const SHELL: &str = include_str!("controller.html");
+const TEMPLATE: &str = include_str!("controller.html");
+const CATALOG_SLOT: &str = "/* OPENMIX_CATALOG */ {}";
 const TICKET_TTL: Duration = Duration::from_secs(30);
 const MAX_TICKETS: usize = 64;
 const NO_STORE: [(header::HeaderName, &str); 1] = [(header::CACHE_CONTROL, "no-store")];
+
+// Build the page once. Both the CSP and the response use these exact LF bytes.
+static SHELL: LazyLock<String> = LazyLock::new(|| {
+    let catalogs: serde_json::Map<String, Value> = Locale::ALL
+        .into_iter()
+        .map(|locale| {
+            let catalog = serde_json::from_str(locale.catalog_json()).expect("bundled catalog");
+            (locale.tag().to_owned(), catalog)
+        })
+        .collect();
+    TEMPLATE.replace("\r\n", "\n").replace('\r', "\n").replacen(
+        CATALOG_SLOT,
+        &inline_json(&Value::Object(catalogs)),
+        1,
+    )
+});
+
+fn inline_json(value: &Value) -> String {
+    // HTML parses script end tags before JavaScript sees string literals.
+    value
+        .to_string()
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+#[test]
+fn inline_catalog_remains_data_even_with_html_or_line_separators() {
+    let original = json!({"text": "</script><script> & \"\r\n\u{2028}\u{2029}"});
+    let encoded = inline_json(&original);
+    assert!(!encoded.contains(['<', '>', '&', '\r', '\n', '\u{2028}', '\u{2029}']));
+    assert_eq!(serde_json::from_str::<Value>(&encoded).unwrap(), original);
+}
 
 static INLINE_HASHES: LazyLock<(String, String)> =
     LazyLock::new(|| (inline_hash("script"), inline_hash("style")));
@@ -36,8 +73,7 @@ fn inline_hash(tag: &str) -> String {
     let (content, _) = rest
         .split_once(&format!("</{tag}>"))
         .expect("closing element");
-    let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
-    STANDARD.encode(Sha256::digest(normalized))
+    STANDARD.encode(Sha256::digest(content.as_bytes()))
 }
 
 pub(super) async fn redirect() -> Redirect {
@@ -78,7 +114,7 @@ pub(super) async fn shell(headers: HeaderMap) -> Response {
             ),
             (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
         ],
-        Html(SHELL),
+        Html(SHELL.as_str()),
     )
         .into_response()
 }

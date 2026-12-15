@@ -225,7 +225,7 @@ fn layered_controller_studio() -> (StudioEngine, InputId, InputId) {
     (engine, program, program_layer)
 }
 
-fn controller_script_fixture() -> String {
+fn controller_script_fixture(html: &str) -> String {
     let (mut engine, program, program_layer) = layered_controller_studio();
     let snapshot: StudioSnapshot = engine.snapshot();
     let mut meters = AudioMeterFrame::default();
@@ -295,16 +295,21 @@ fn controller_script_fixture() -> String {
     let refresh_response =
         serde_json::to_string(&json!({"snapshot": engine.snapshot(), "meters": meters})).unwrap();
     serde_json::to_string(&json!({
-        "html": include_str!("../src/http/controller.html"),
+        "html": html,
         "snapshot": snapshot_frame, "events": event_frames, "tally": tally_frame,
         "meters": meter_frame, "refresh": refresh_response, "initialTally": snapshot.tally_string(),
     }))
     .unwrap()
 }
 
-#[test]
-fn controller_script_handles_real_serialized_snapshot_with_layers() {
-    let fixture = controller_script_fixture();
+#[tokio::test]
+async fn controller_script_handles_real_serialized_snapshot_with_layers() {
+    let studio = Fixture::new(ApiConfig::default(), 256).await;
+    let server = studio.start().await;
+    let response = get(&server, "/controller").await;
+    studio.finish(server).await;
+    assert_eq!(response.status(), 200);
+    let fixture = controller_script_fixture(&response.body);
     let mut node = match Command::new("node")
         .args([
             "--unhandled-rejections=strict",
@@ -367,6 +372,20 @@ async fn controller_aliases_serve_the_same_secret_free_shell_with_strict_csp() {
         assert_eq!(response.header("x-content-type-options"), Some("nosniff"));
         assert_eq!(response.header("referrer-policy"), Some("no-referrer"));
         assert!(response.body.contains("OpenMix Controller"));
+        assert!(!response.body.contains('\r'));
+        assert!(!response.body.contains("OPENMIX_CATALOG"));
+        let payload = response
+            .body
+            .lines()
+            .find_map(|line| line.strip_prefix("const labels = "))
+            .unwrap()
+            .strip_suffix(';')
+            .unwrap();
+        let catalogs: Value = serde_json::from_str(payload).unwrap();
+        for locale in openmix_i18n::Locale::ALL {
+            let expected: Value = serde_json::from_str(locale.catalog_json()).unwrap();
+            assert_eq!(catalogs[locale.tag()], expected);
+        }
         for marker in [
             "Títulos",
             "Titles",
@@ -393,9 +412,7 @@ async fn controller_aliases_serve_the_same_secret_free_shell_with_strict_csp() {
         let hash = |tag: &str| {
             let inline = response.body.split_once(&format!("<{tag}>")).unwrap().1;
             let content = inline.split_once(&format!("</{tag}>")).unwrap().0;
-            STANDARD.encode(Sha256::digest(
-                content.replace("\r\n", "\n").replace('\r', "\n"),
-            ))
+            STANDARD.encode(Sha256::digest(content.as_bytes()))
         };
         let expected = format!(
             "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; \

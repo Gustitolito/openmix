@@ -12,6 +12,7 @@ workspace = true
 openmix-audio = { path = "../openmix-audio" }
 openmix-video = { path = "../openmix-video" }
 openmix-core = { path = "../openmix-core" }
+openmix-i18n = { path = "../openmix-i18n" }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util", "fs"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 axum = { version = "0.8", features = ["ws", "json", "query", "form", "macros"] }

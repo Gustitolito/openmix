@@ -3761,6 +3761,7 @@ dependencies = [
  "hyper-util",
  "openmix-audio",
  "openmix-core",
+ "openmix-i18n",
  "openmix-video",
  "quick-xml 0.37.5",
  "serde",
@@ -3869,6 +3870,14 @@ dependencies = [
  "toml",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "openmix-i18n"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

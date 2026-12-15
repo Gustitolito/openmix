@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:,">
-<title>OpenMix Controller</title>
+<title data-text="controllerTitle">OpenMix Controller</title>
 <style>
 :root {
   color-scheme: dark;
@@ -40,14 +40,14 @@ button[aria-pressed="true"] { border-color: var(--amber); background: #473618; c
 .status[data-state="live"] { background: var(--green); }
 .status[data-state="retry"] { background: #503711; color: #ffd47c; }
 .outputs { flex-basis: 100%; }
-.outputs button { flex: 1; font-weight: 700; font-size: .83rem; }
+.outputs button { flex: 1 0 auto; font-weight: 700; font-size: .83rem; }
 .outputs button[aria-pressed="true"], #ftb[aria-pressed="true"], #replay-record[aria-pressed="true"] {
   border-color: var(--red); background: #572223; color: #fff0ee;
 }
 #ftb[aria-pressed="true"] { animation: pulse 1.5s ease-in-out infinite alternate; }
 @keyframes pulse { to { box-shadow: inset 0 0 0 2px var(--red); } }
 @media (prefers-reduced-motion: reduce) { #ftb { animation: none !important; } }
-main { display: grid; gap: .85rem; align-items: start; }
+main { display: grid; grid-template-columns: minmax(0, 1fr); gap: .85rem; align-items: start; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: .7rem; padding: .8rem; min-width: 0; }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .7rem; }
 h1, h2, p { margin: 0; }
@@ -105,8 +105,8 @@ h2 { font-size: 1rem; }
 .fader { flex: 1; min-width: 44px; height: 44px; margin: 0 .35rem 0 0; accent-color: #a4bef7; touch-action: none; }
 .empty { color: var(--muted); }
 .notice { padding: .55rem .75rem; border: 1px solid var(--red); border-radius: .5rem; overflow-wrap: anywhere; }
-.tabs { display: flex; gap: .5rem; }
-.tabs button { flex: 1; }
+.tabs { display: flex; flex-wrap: wrap; gap: .5rem; }
+.tabs button { flex: 1 0 auto; }
 main:not([data-view="switcher"]) #switcher, main:not([data-view="audio"]) #audio,
 main:not([data-view="titles"]) #titles, main:not([data-view="replay"]) #replay,
 main:not([data-view="ptz"]) #ptz { display: none; }
@@ -124,6 +124,7 @@ dialog form, dialog label { display: grid; gap: .5rem; }
 dialog form { gap: .85rem; }
 dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: .4rem; }
 @media (max-width: 699px) {
+  .outputs button { padding-inline: .35rem; }
   .tabs button { padding-inline: .25rem; font-size: .9rem; }
 }
 @media (min-width: 700px) {
@@ -165,13 +166,21 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
     <span class="spacer"></span>
     <label for="mix" data-text="mix">Active mix</label>
     <select id="mix"><option value="0">M1</option><option value="1">M2</option><option value="2">M3</option><option value="3">M4</option></select>
-    <button type="button" id="language">PT-BR / EN</button>
+    <select id="language" aria-label="Language">
+      <option value="en" lang="en">English</option>
+      <option value="pt-BR" lang="pt-BR">Português (Brasil)</option>
+      <option value="es" lang="es">Español</option>
+    </select>
     <button type="button" id="lock"></button>
     <div class="outputs row" id="outputs"></div>
   </div>
 </header>
 <main id="controller" data-view="switcher">
   <p class="notice" id="notice" role="alert" hidden></p>
+  <details id="error-details" hidden>
+    <summary data-text="errorDetails">Technical details</summary>
+    <p class="notice" id="error-message"></p>
+  </details>
   <nav class="tabs" id="views">
     <button type="button" data-view="switcher" data-text="switcher" aria-controls="switcher" aria-pressed="true">Switcher</button>
     <button type="button" data-view="audio" data-text="audio" aria-controls="audio" aria-pressed="false">Audio mixer</button>
@@ -256,8 +265,8 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
       <button type="button" id="ptz-down" data-hold="MoveDown" data-text="ptzDown">Down</button>
     </div>
     <div id="ptz-rockers" class="row">
-      <button type="button" data-hold="ZoomOut">Zoom -</button>
-      <button type="button" data-hold="ZoomIn">Zoom +</button>
+      <button type="button" data-hold="ZoomOut" data-text="zoomOut">Zoom -</button>
+      <button type="button" data-hold="ZoomIn" data-text="zoomIn">Zoom +</button>
       <button type="button" data-ptz-action="Home" data-text="ptzHome">Home</button>
       <button type="button" data-ptz-action="FocusAuto" data-text="ptzFocus">Auto Focus</button>
     </div>
@@ -281,54 +290,7 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const labels = {
-  en: {
-    ptz: 'PTZ', ptzCamera: 'Camera', ptzSpeed: 'Speed', ptzNone: 'No PTZ cameras',
-    ptzUp: 'Up', ptzDown: 'Down', ptzLeft: 'Left', ptzRight: 'Right', ptzStop: 'Stop',
-    ptzHome: 'Home', ptzFocus: 'Auto Focus', ptzSave: 'Save Mode', ptzPreset: 'Preset',
-    virtualCam: 'Virtual Cam', cameraOn: 'On', cameraOff: 'Off',
-    titles: 'Titles', sources: 'Data sources', intro: 'Intro', outro: 'Outro', apply: 'Apply',
-    noTitles: 'No title inputs', noSources: 'No enabled sources', row: 'Row', prev: 'Prev', next: 'Next',
-    refresh: 'Refresh', active: 'Active', idle: 'Idle', error: 'Error',
-    mix: 'Active mix', switcher: 'Switcher', audio: 'Audio mixer', direct: 'Direct Cut',
-    preview: 'Preview', program: 'Program', cut: 'CUT', empty: 'No inputs',
-    live: 'LIVE', retry: 'RECONNECTING', offline: 'OFFLINE', lock: 'Lock', connect: 'Connect',
-    login: 'Sign in', cancel: 'Cancel', user: 'Username', password: 'Password', token: 'Bearer token',
-    denied: 'Credentials were rejected.', unavailable: 'Unable to reach the studio.',
-    air: 'ON AIR', prv: 'PRV', ovr: 'OVR', off: 'OFF', overlay: 'Overlay', progress: 'Transition progress',
-    record: 'Recording', stream: 'Streaming', iso: 'ISO recording', external: 'External output',
-    fullscreen: 'Fullscreen', black: 'Fade to black', mute: 'Mute', solo: 'Solo',
-    afv: 'Audio follows video', level: 'Fader level', left: 'Left peak', right: 'Right peak',
-    replay: 'Replay', replayRecord: 'REC Buffer', replayBuffer: 'Buffered video', replayMarks: 'Quick marks',
-    markIn: 'Mark In', markOut: 'Mark Out', replayTransport: 'Transport',
-    replayCameras: 'Camera angle', replaySpeeds: 'Speed', replayBanks: 'Event banks',
-    playPause: 'Play/Pause', replayLive: 'Live', lastAir: 'Last → AIR', bankAir: 'Bank → AIR',
-    returnLive: 'Return Live', replayPlay: 'Play', replayAir: 'AIR', noReplayEvents: 'No events in this bank',
-  },
-  pt: {
-    ptz: 'PTZ', ptzCamera: 'Câmera', ptzSpeed: 'Velocidade', ptzNone: 'Nenhuma câmera PTZ',
-    ptzUp: 'Cima', ptzDown: 'Baixo', ptzLeft: 'Esquerda', ptzRight: 'Direita', ptzStop: 'Parar',
-    ptzHome: 'Posição inicial', ptzFocus: 'Foco automático', ptzSave: 'Modo de gravação', ptzPreset: 'Posição',
-    virtualCam: 'Câmera virtual', cameraOn: 'Ligada', cameraOff: 'Desligada',
-    titles: 'Títulos', sources: 'Fontes de dados', intro: 'Entrada', outro: 'Saída', apply: 'Aplicar',
-    noTitles: 'Nenhuma entrada de título', noSources: 'Nenhuma fonte ativa', row: 'Linha', prev: 'Anterior', next: 'Próxima',
-    refresh: 'Atualizar', active: 'Ativa', idle: 'Em espera', error: 'Erro',
-    mix: 'Mix ativo', switcher: 'Corte', audio: 'Mixer de áudio', direct: 'Corte direto',
-    preview: 'Prévia', program: 'Programa', cut: 'CORTE', empty: 'Nenhuma entrada',
-    live: 'AO VIVO', retry: 'RECONECTANDO', offline: 'DESCONECTADO', lock: 'Bloquear', connect: 'Conectar',
-    login: 'Entrar', cancel: 'Cancelar', user: 'Usuário', password: 'Senha', token: 'Token Bearer',
-    denied: 'Credenciais recusadas.', unavailable: 'Não foi possível conectar ao estúdio.',
-    air: 'NO AR', prv: 'PRV', ovr: 'SOB', off: 'OFF', overlay: 'Sobreposição', progress: 'Progresso da transição',
-    record: 'Gravação', stream: 'Transmissão', iso: 'Gravação ISO', external: 'Saída externa',
-    fullscreen: 'Tela cheia', black: 'Esmaecer para preto', mute: 'Silenciar', solo: 'Solo',
-    replay: 'Replay', replayRecord: 'Gravar buffer', replayBuffer: 'Vídeo no buffer', replayMarks: 'Marcas rápidas',
-    markIn: 'Marcar início', markOut: 'Marcar fim', replayTransport: 'Reprodução',
-    replayCameras: 'Ângulo da câmera', replaySpeeds: 'Velocidade', replayBanks: 'Bancos de eventos',
-    playPause: 'Reproduzir/Pausar', replayLive: 'Ao vivo', lastAir: 'Último → NO AR', bankAir: 'Banco → NO AR',
-    returnLive: 'Voltar ao vivo', replayPlay: 'Reproduzir', replayAir: 'NO AR', noReplayEvents: 'Nenhum evento neste banco',
-    afv: 'Áudio segue vídeo', level: 'Nível do fader', left: 'Pico esquerdo', right: 'Pico direito',
-  },
-};
+const labels = /* OPENMIX_CATALOG */ {};
 
 function readStorage(area, key) {
   try { return window[area].getItem(key); } catch { return null; }
@@ -342,9 +304,15 @@ function writeStorage(area, key, value) {
 const languageKey = 'openmix_ctrl_lang';
 const authKey = 'openmix_ctrl_auth';
 const storedLang = readStorage('localStorage', languageKey);
-let lang = storedLang === 'pt' || storedLang === 'en'
-  ? storedLang : navigator.language.toLowerCase().startsWith('pt') ? 'pt' : 'en';
-const t = (key) => labels[lang][key];
+const preferred = storedLang === 'pt' ? 'pt-BR' : storedLang;
+const browser = navigator.language?.split('-')[0].toLowerCase();
+let lang = Object.hasOwn(labels, preferred) ? preferred
+  : browser === 'pt' ? 'pt-BR' : browser === 'es' ? 'es' : 'en';
+const t = (key) => labels[lang][key] ?? labels.en[key];
+let integer, decimal, hundredths;
+function numbers(digits) {
+  return new Intl.NumberFormat(lang, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
 const mixIds = ['Main', 'Mix2', 'Mix3', 'Mix4'];
 const overlayIds = ['Channel1', 'Channel2', 'Channel3', 'Channel4'];
 const busIds = ['Master', 'BusA', 'BusB', 'BusC', 'BusD', 'BusE', 'BusF', 'BusG'];
@@ -395,10 +363,25 @@ function label(item, text) {
 }
 function pressed(item, active) { item.setAttribute('aria-pressed', String(active)); }
 function online() { return connection === 'live' && socket?.readyState === WebSocket.OPEN; }
-function showNotice(text, commandId = 0) {
+const commandErrors = new Map([
+  ['EmptyPreview', 'errEmptyPreview'], ['EmptyProgram', 'errEmptyProgram'],
+  ['InputNotFound', 'errInputNotFound'], ['TransitionInProgress', 'errTransition'],
+  ['CoreConflict', 'errConflict'], ['InvalidParameter', 'errInvalidParameter'],
+  ['Unsupported', 'errUnsupported'], ['Unauthorized', 'errUnauthorized'],
+  ['ServiceUnavailable', 'unavailable'],
+]);
+function showNotice(key, commandId = 0, detail = '') {
   noticeCommandId = commandId;
-  $('notice').textContent = text || '';
-  $('notice').hidden = !text;
+  if (key) $('notice').dataset.text = key;
+  else delete $('notice').dataset.text;
+  $('notice').textContent = key ? t(key) : '';
+  $('notice').hidden = !key;
+  $('error-details').hidden = !detail;
+  $('error-details').open = false;
+  $('error-message').textContent = detail;
+}
+function showUnavailable() {
+  showNotice('unavailable');
 }
 
 function send(frame, onResult) {
@@ -414,7 +397,7 @@ function run(name, params = {}, onResult) {
 
 const transports = [
   ['REC', 'record', 'StartStopRecording', (s) => s.recording.active],
-  ['STREAM', 'stream', 'StartStopStreaming', (s) => s.streaming.channels.some(({ status }) =>
+  ['', 'stream', 'StartStopStreaming', (s) => s.streaming.channels.some(({ status }) =>
     status === 'Live' || status === 'Connecting' || Boolean(status?.Reconnecting))],
   ['ISO', 'iso', 'StartStopIsoRecord', (s) => s.iso_recorder.active],
   ['EXT', 'external', 'StartStopExternal', (s) => s.external.active],
@@ -455,6 +438,11 @@ function renderOutputs() {
     pressed(control, Boolean(studio && active(studio.outputs)));
   }
 }
+function effectName(effect) {
+  if (effect === 'Cut') return t('cut');
+  if (/^Stinger[1-4]$/.test(effect)) return t('effectStinger') + ' ' + effect.at(-1);
+  return t('effect' + effect) ?? effect;
+}
 function renderSwitcher() {
   const activeMix = studio?.mixes[mix];
   const ready = online() && Boolean(activeMix);
@@ -470,7 +458,7 @@ function renderSwitcher() {
   for (const [index, { control, detail }] of quickTransitions.entries()) {
     const slot = studio?.transitions.slots[index];
     control.disabled = !ready || !activeMix.preview || Boolean(transition);
-    detail.textContent = slot ? slot.effect + ' · ' + slot.duration_ms + ' ms' : '—';
+    detail.textContent = slot ? effectName(slot.effect) + ' · ' + integer.format(slot.duration_ms) + ' ms' : '—';
   }
   for (const [index, control] of overlayButtons.entries()) {
     const overlay = studio?.overlays[index];
@@ -600,7 +588,7 @@ function makeStrip(id, bus) {
 }
 function renderDb(strip) {
   const value = Number(strip.fader.value);
-  const db = value === 0 ? '−∞' : (80 * Math.log10(value / 100)).toFixed(1);
+  const db = value === 0 ? '−∞' : decimal.format(80 * Math.log10(value / 100));
   strip.db.textContent = db + ' dB';
   strip.fader.setAttribute('aria-valuetext', strip.db.textContent);
 }
@@ -647,16 +635,16 @@ function reconcile(parent, views, ids, create, update, element) {
 }
 
 const replayViews = new Map();
-function replayPresets(id, values, text, action) {
+function replayPresets(id, values, action) {
   return values.map((value) => {
-    const control = button(text(value), () => run(action, { Value: value }));
+    const control = button('', () => run(action, { Value: value }));
     $(id).append(control);
     return [control, value];
   });
 }
-const replayCameras = replayPresets('replay-cameras', [1, 2, 3, 4], (n) => 'Cam ' + n, 'ReplaySelectCamera');
-const replaySpeeds = replayPresets('replay-speeds', [.25, .5, .75, 1], (n) => n.toFixed(2) + 'x', 'ReplaySetSpeed');
-const replayBanks = replayPresets('replay-banks', [1, 2, 3, 4, 5, 6, 7, 8], (n) => 'B' + n, 'ReplaySelectBank');
+const replayCameras = replayPresets('replay-cameras', [1, 2, 3, 4], 'ReplaySelectCamera');
+const replaySpeeds = replayPresets('replay-speeds', [.25, .5, .75, 1], 'ReplaySetSpeed');
+const replayBanks = replayPresets('replay-banks', [1, 2, 3, 4, 5, 6, 7, 8], 'ReplaySelectBank');
 const replayActions = [
   ['record', 'ReplayToggleRecording'], ['mark-in', 'ReplayMarkIn'],
   ['mark-out', 'ReplayMarkOut'], ['mark-cancel', 'ReplayMarkCancel'],
@@ -680,9 +668,7 @@ function makeReplayEvent(eventId) {
   return { root, name, duration, play, air };
 }
 function replaySeconds(ms) {
-  return (Math.max(0, ms) / 1000).toLocaleString(lang === 'pt' ? 'pt-BR' : 'en', {
-    minimumFractionDigits: 1, maximumFractionDigits: 1,
-  }) + ' s';
+  return decimal.format(Math.max(0, ms) / 1000) + ' s';
 }
 function renderReplay() {
   const replay = studio?.replay;
@@ -832,7 +818,8 @@ function renderSources() {
     view.prev.textContent = t('prev');
     view.next.textContent = t('next');
     view.refresh.textContent = t('refresh');
-    view.row.textContent = t('row') + ' ' + (source.row_count ? source.selected_row + 1 : 0) + '/' + source.row_count;
+    const row = source.row_count ? source.selected_row + 1 : 0;
+    view.row.textContent = t('row') + ' ' + integer.format(row) + '/' + integer.format(source.row_count);
     view.prev.disabled = !online() || !source.selected_row;
     view.next.disabled = !online() || source.selected_row + 1 >= source.row_count;
     view.refresh.disabled = !online();
@@ -860,7 +847,7 @@ async function loadSources() {
     sources = data.sources;
     renderSources();
   } catch {
-    if (current === epoch && online()) showNotice(t('unavailable'));
+    if (current === epoch && online()) showUnavailable();
   } finally {
     loadingSources = false;
     if (loadAgain) { loadAgain = false; loadSources(); }
@@ -913,7 +900,7 @@ window.addEventListener('blur', () => stopPtz());
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopPtz(); });
 $('ptz-camera').addEventListener('change', () => stopPtz());
 $('ptz-speed').oninput = () => {
-  $('ptz-speed-value').value = Number($('ptz-speed').value).toFixed(2);
+  $('ptz-speed-value').value = hundredths.format(Number($('ptz-speed').value));
 };
 for (const control of $('ptz').querySelectorAll('[data-ptz-action]')) {
   control.onclick = () => {
@@ -1140,7 +1127,7 @@ async function refresh() {
       showNotice('');
     } else refreshNeeded = true;
   } catch {
-    if (current === epoch && socket === currentSocket && online()) showNotice(t('unavailable'));
+    if (current === epoch && socket === currentSocket && online()) showUnavailable();
   } finally {
     if (current === epoch && socket === currentSocket) {
       refreshing = false;
@@ -1186,7 +1173,8 @@ function receive(frame) {
       pending.delete(frame.id);
       callback?.(frame.type === 'ack');
       if (frame.type === 'error') {
-        showNotice(frame.message, Math.max(noticeCommandId, Number(frame.id ?? nextId)));
+        showNotice(commandErrors.get(frame.code) ?? 'errCommand',
+          Math.max(noticeCommandId, Number(frame.id ?? nextId)), frame.message);
       } else if (Number(frame.id) > noticeCommandId) showNotice('');
       break;
     }
@@ -1325,9 +1313,21 @@ function start() {
 }
 
 function localize() {
-  document.documentElement.lang = lang === 'pt' ? 'pt-BR' : 'en';
+  document.documentElement.lang = lang;
+  $('language').value = lang;
+  label($('language'), t('language'));
+  integer = numbers(0);
+  decimal = numbers(1);
+  hundredths = numbers(2);
   for (const item of document.querySelectorAll('[data-text]')) item.textContent = t(item.dataset.text);
-  for (const { control, description } of transports) label(control, t(description));
+  for (const { control, description } of transports) {
+    if (description === 'stream') control.textContent = t(description);
+    label(control, t(description));
+  }
+  for (const [control, value] of replayCameras) control.textContent = t('ptzCamera') + ' ' + value;
+  for (const [control, value] of replaySpeeds) control.textContent = hundredths.format(value) + 'x';
+  for (const [control, value] of replayBanks) control.textContent = t('replayBank') + ' ' + value;
+  $('ptz-speed').oninput();
   label(ftb, t('black'));
   label($('transition-progress'), t('progress'));
   for (const [id, key] of [['cameras', 'replayCameras'], ['speeds', 'replaySpeeds'], ['banks', 'replayBanks']]) {
@@ -1343,11 +1343,15 @@ function localize() {
   renderReplay();
   renderPtz();
   renderVirtualCamera();
-  for (const strip of strips.values()) localizeStrip(strip);
+  for (const strip of strips.values()) {
+    localizeStrip(strip);
+    renderDb(strip);
+  }
   for (const card of inputCards.values()) localizeMeter(card.peaks);
 }
-$('language').onclick = () => {
-  lang = lang === 'pt' ? 'en' : 'pt';
+$('language').onchange = () => {
+  const selected = $('language').value;
+  lang = Object.hasOwn(labels, selected) ? selected : 'en';
   writeStorage('localStorage', languageKey, lang);
   localize();
 };
