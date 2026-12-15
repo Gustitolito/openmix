@@ -10,15 +10,22 @@ workspace = true
 
 [features]
 default = []
-desktop = ["dep:eframe", "dep:rfd", "dep:sys-locale", "eframe/persistence"]
+desktop = [
+    "dep:eframe", "dep:sys-locale", "dep:reqwest", "dep:rfd", "dep:semver", "dep:serde", "dep:serde_json", "dep:tokio",
+]
 
 [dependencies]
 # egui PR #9018 lets eframe and openmix-compositor share wgpu 31.
 egui = { git = "https://github.com/emilk/egui.git", rev = "919318047be52750242306255afcc20126c56cd9", default-features = false, features = ["default_fonts"] }
-eframe = { git = "https://github.com/emilk/egui.git", rev = "919318047be52750242306255afcc20126c56cd9", optional = true, default-features = false, features = ["wgpu", "accesskit", "clipboard", "default_fonts", "wayland", "x11"] }
+eframe = { git = "https://github.com/emilk/egui.git", rev = "919318047be52750242306255afcc20126c56cd9", optional = true, default-features = false, features = ["wgpu", "accesskit", "clipboard", "default_fonts", "wayland", "x11", "persistence"] }
 rfd = { version = "0.17", optional = true }
 sys-locale = { version = "0.3", optional = true }
 openmix-i18n = { path = "../openmix-i18n" }
+reqwest = { version = "0.12", optional = true, default-features = false, features = ["rustls-tls-webpki-roots"] }
+semver = { version = "1", optional = true }
+serde = { version = "1", optional = true, features = ["derive"] }
+serde_json = { version = "1", optional = true }
+tokio = { version = "1", optional = true, features = ["rt", "macros", "net", "sync", "time"] }
 openmix-core = { path = "../openmix-core" }
 openmix-compositor = { path = "../openmix-compositor" }
 openmix-audio = { path = "../openmix-audio" }

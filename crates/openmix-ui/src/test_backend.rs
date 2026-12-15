@@ -27,6 +27,8 @@ pub struct MockUiBackend {
     pub audio: Mutex<Vec<AudioCommand>>,
     pub keys: Mutex<Vec<UiKeyEvent>>,
     pub consume_keys: AtomicBool,
+    #[cfg(feature = "desktop")]
+    pub update_output_busy: AtomicBool,
     pub events: Mutex<Vec<StudioEvent>>,
     pub notices: Mutex<Vec<UiNotice>>,
     pub file_requests: Mutex<Vec<FileDialogRequest>>,
@@ -68,6 +70,8 @@ impl MockUiBackend {
             audio: Mutex::new(Vec::new()),
             keys: Mutex::new(Vec::new()),
             consume_keys: AtomicBool::new(false),
+            #[cfg(feature = "desktop")]
+            update_output_busy: AtomicBool::new(false),
             events: Mutex::default(),
             notices: Mutex::default(),
             file_requests: Mutex::default(),
@@ -79,6 +83,11 @@ impl MockUiBackend {
 }
 
 impl UiBackend for MockUiBackend {
+    #[cfg(feature = "desktop")]
+    fn update_output_busy(&self) -> bool {
+        self.update_output_busy.load(Ordering::Relaxed)
+    }
+
     fn screen_sources(&self) -> Arc<crate::ScreenSources> {
         self.screens.lock().unwrap().clone()
     }

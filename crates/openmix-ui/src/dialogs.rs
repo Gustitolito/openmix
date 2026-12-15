@@ -175,6 +175,10 @@ impl StudioApp {
                     egui::Slider::new(&mut self.state.ui_scale, 0.85..=1.50)
                         .text(tr(Message::DesktopScale)),
                 );
+                #[cfg(feature = "desktop")]
+                if let Some(updates) = &mut self.updates {
+                    updates.show_settings(ui, self.backend.as_ref());
+                }
                 ui.checkbox(
                     &mut self.state.double_click_cuts,
                     tr(Message::DesktopDoubleClick),

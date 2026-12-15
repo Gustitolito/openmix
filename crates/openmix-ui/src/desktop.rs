@@ -26,8 +26,15 @@ struct DesktopApp {
 }
 
 impl eframe::App for DesktopApp {
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(LANGUAGE_KEY, self.studio.language.stored().to_owned());
+        if let Some(updates) = &self.studio.updates {
+            updates.save(storage);
+        }
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -114,6 +121,7 @@ pub fn launch(
     let system_locale = sys_locale::get_locale();
     let mut options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
+        persist_window: false,
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([1024.0, 640.0]),
@@ -140,12 +148,11 @@ pub fn launch(
                 std::io::Error::other(language.effective().text(Message::DesktopRendererRequired))
             })?;
             let backend = make_backend(renderer)?;
+            let mut studio = StudioApp::new(backend);
+            studio.language = language;
+            studio.updates = Some(crate::updates::UpdateChecks::new(context.storage));
             Ok(Box::new(DesktopApp {
-                studio: {
-                    let mut studio = StudioApp::new(backend);
-                    studio.language = language;
-                    studio
-                },
+                studio,
                 textures: WgpuTextureRegistry::new(renderer.clone()),
                 next_monitor_refresh: Instant::now(),
                 rendered_fullscreen: FullscreenState::default(),

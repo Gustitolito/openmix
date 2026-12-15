@@ -65,6 +65,8 @@ pub struct StudioApp {
     pub(crate) monitors: Vec<MonitorDescriptor>,
     pub(crate) fullscreen_viewports: [Arc<FullscreenViewportState>; 2],
     pub(crate) backend: Arc<dyn UiBackend>,
+    #[cfg(feature = "desktop")]
+    pub(crate) updates: Option<crate::updates::UpdateChecks>,
     pub(crate) added: AddInputDraft,
     pub(crate) title_editor: Option<TitleDraft>,
     pub(crate) ptz: Option<PtzDraft>,
@@ -108,6 +110,8 @@ impl StudioApp {
             monitors: Vec::new(),
             fullscreen_viewports: std::array::from_fn(|_| Arc::default()),
             backend,
+            #[cfg(feature = "desktop")]
+            updates: None,
             added: AddInputDraft::default(),
             title_editor: None,
             ptz: None,
@@ -273,6 +277,12 @@ impl StudioApp {
             self.title_editor = None;
         }
         self.sync_ecosystem_dialogs(&ctx);
+        #[cfg(feature = "desktop")]
+        if let Some(updates) = &mut self.updates {
+            let closing =
+                self.close_allowed || ctx.input(|input| input.viewport().close_requested());
+            updates.tick(&ctx, &self.backend, closing);
+        }
         self.toast_area(&ctx);
         if is_animating(&frame) {
             ctx.request_repaint_after(Duration::from_millis(16));
@@ -506,6 +516,10 @@ impl StudioApp {
     }
 
     pub(crate) fn core(&mut self, cmd: CoreCommand) -> bool {
+        #[cfg(feature = "desktop")]
+        if let Some(updates) = &mut self.updates {
+            updates.observe_command(&cmd);
+        }
         let result = self.backend.dispatch_core(cmd);
         self.dispatched(result)
     }
@@ -565,6 +579,10 @@ impl StudioApp {
 
     fn poll(&mut self, ctx: &Context, snapshot: &StudioSnapshot) {
         for event in self.backend.poll_events() {
+            #[cfg(feature = "desktop")]
+            if let Some(updates) = &mut self.updates {
+                updates.observe_event(&event.kind);
+            }
             match event.kind {
                 StudioEventKind::StudioReset => {
                     self.output = None;
@@ -803,7 +821,14 @@ impl StudioApp {
     }
 
     fn toast_area(&mut self, ctx: &Context) {
-        if self.state.toasts.is_empty() {
+        let has_notices = !self.state.toasts.is_empty();
+        #[cfg(feature = "desktop")]
+        let has_notices = has_notices
+            || self
+                .updates
+                .as_ref()
+                .is_some_and(|updates| updates.notification_visible(self.backend.as_ref()));
+        if !has_notices {
             return;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -826,6 +851,10 @@ impl StudioApp {
                             &toast.text,
                         );
                     });
+                }
+                #[cfg(feature = "desktop")]
+                if let Some(updates) = &self.updates {
+                    updates.show_notification(ui, self.backend.as_ref());
                 }
             });
         ctx.request_repaint_after(Duration::from_millis(100));

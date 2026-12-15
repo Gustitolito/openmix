@@ -15,6 +15,8 @@ mod texture;
 
 #[cfg(feature = "desktop")]
 pub mod desktop;
+#[cfg(feature = "desktop")]
+mod updates;
 
 pub use app::{Breakpoint, StudioApp};
 pub use backend::*;
