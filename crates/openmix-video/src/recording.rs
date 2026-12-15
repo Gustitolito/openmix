@@ -332,11 +332,13 @@ impl EncodeJob {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| encoder_error("could not bind audio pipe"))?;
         let mut cmd = self.command(geometry, selected, &listeners)?;
+        cmd.stderr(Stdio::piped());
         let mut child = cmd
             .spawn()
             .map_err(|_| encoder_error("ffmpeg executable could not start"))?;
         let stdin = child.stdin.take().expect("piped video");
         let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
         *self.process.lock() = Some(child);
         thread::scope(|scope| {
             let output = match (&self.target, stdout) {
@@ -345,6 +347,22 @@ impl EncodeJob {
                 }
                 _ => None,
             };
+            let stderr_task = stderr.map(|mut err| {
+                scope.spawn(move || {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 512];
+                    while let Ok(n) = err.read(&mut chunk) {
+                        if n == 0 {
+                            break;
+                        }
+                        if buf.len() < 1024 {
+                            let take = n.min(1024 - buf.len());
+                            buf.extend_from_slice(&chunk[..take]);
+                        }
+                    }
+                    String::from_utf8_lossy(&buf).trim().to_owned()
+                })
+            });
             let pcm = listeners
                 .into_iter()
                 .zip(audio)
@@ -353,7 +371,7 @@ impl EncodeJob {
                 })
                 .collect::<Vec<_>>();
             let writer = scope.spawn(move || self.write_video(stdin, first, video, geometry));
-            let result = self.watch_child(&writer);
+            let mut result = self.watch_child(&writer);
             self.cancel.store(true, Ordering::Relaxed);
             let _ = writer.join();
             for task in pcm {
@@ -361,6 +379,13 @@ impl EncodeJob {
             }
             if let Some(task) = output {
                 let _ = task.join();
+            }
+            if let Some(task) = stderr_task
+                && let Ok(detail) = task.join()
+                && !detail.is_empty()
+                && let Err(VideoError::EncoderInitFailed { reason }) = &mut result
+            {
+                *reason = format!("{reason}: {detail}");
             }
             result
         })
