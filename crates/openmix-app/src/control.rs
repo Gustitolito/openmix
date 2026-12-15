@@ -526,7 +526,7 @@ impl Actor {
                 edits,
             } => {
                 let result = self.apply_relink(generation, deadline, &edits);
-                self.gateway.preflight.finish_relink(result);
+                self.gateway.preflight.finish_relink(deadline, result);
                 if result.is_ok() {
                     self.refresh_preflight();
                 }
@@ -603,7 +603,7 @@ impl Actor {
         if std::time::Instant::now() >= deadline {
             return Err(RelinkError::TimedOut);
         }
-        if !self.gateway.preflight.is_current(generation) {
+        if !self.gateway.preflight.is_current(generation, deadline) {
             return Err(RelinkError::Stale);
         }
         let outputs = self.gateway.outputs.load();

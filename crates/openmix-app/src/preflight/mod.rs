@@ -4,7 +4,10 @@ mod probes;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -19,6 +22,9 @@ use parking_lot::Mutex;
 use crate::control::{Gateway, Request};
 
 const PROBE_LIMIT: Duration = Duration::from_secs(20);
+// One normal job and one retry while an OS call is still blocked. A timed-out
+// job loses publication rights immediately, but counts until its thread exits.
+const MAX_WORKERS: usize = 2;
 const MAX_AGE: Duration = Duration::from_secs(120);
 const MAX_FOLDER_ENTRIES: usize = 4096;
 const MAX_FOLDER_DEPTH: usize = 16;
@@ -28,23 +34,64 @@ pub(crate) struct Preflight {
     state: Arc<Mutex<State>>,
 }
 
+#[derive(Debug, Clone)]
+struct Job {
+    deadline: Instant,
+    stop: Arc<AtomicBool>,
+}
+
 #[derive(Debug, Default)]
 struct State {
     view: PreflightView,
-    probe: Option<Instant>,
+    workers: Vec<Weak<AtomicBool>>,
+    probe: Option<Job>,
     completed: Option<Instant>,
-    relink: Option<Instant>,
+    relink: Option<Job>,
     update: RelinkUpdate,
 }
 
 impl State {
-    fn freshness(&self) -> Freshness {
-        if self
-            .probe
-            .is_some_and(|deadline| Instant::now() >= deadline)
+    fn reserve(&mut self) -> Option<Job> {
+        self.workers.retain(|worker| worker.strong_count() > 0);
+        if self.workers.len() >= MAX_WORKERS {
+            return None;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.workers.push(Arc::downgrade(&stop));
+        Some(Job {
+            deadline: Instant::now() + PROBE_LIMIT,
+            stop,
+        })
+    }
+
+    fn expire(&mut self) {
+        let now = Instant::now();
+        if let Some(job) = &self.probe
+            && now >= job.deadline
         {
-            Freshness::TimedOut
-        } else if self.completed.is_some_and(|time| time.elapsed() >= MAX_AGE)
+            job.stop.store(true, Ordering::Relaxed);
+            self.probe = None;
+            self.view.assessment.freshness = Freshness::TimedOut;
+        }
+        if let Some(job) = &self.relink
+            && now >= job.deadline
+        {
+            job.stop.store(true, Ordering::Relaxed);
+            self.relink = None;
+            self.update = RelinkUpdate::Failed(RelinkError::TimedOut);
+        }
+    }
+
+    fn owns_relink(&mut self, deadline: Instant) -> bool {
+        self.expire();
+        self.relink
+            .as_ref()
+            .is_some_and(|job| job.deadline == deadline)
+    }
+
+    fn freshness(&mut self) -> Freshness {
+        self.expire();
+        if self.completed.is_some_and(|time| time.elapsed() >= MAX_AGE)
             && self.view.assessment.freshness == Freshness::Fresh
         {
             Freshness::Stale
@@ -53,7 +100,7 @@ impl State {
         }
     }
 
-    fn assessment(&self) -> Assessment {
+    fn assessment(&mut self) -> Assessment {
         let freshness = self.freshness();
         Assessment {
             revision: self.view.assessment.revision,
@@ -69,7 +116,7 @@ impl State {
 
 impl Preflight {
     pub(crate) fn view(&self) -> PreflightView {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
         let assessment = state.assessment();
         let media = if assessment.freshness == Freshness::Fresh {
             state.view.media.clone()
@@ -89,25 +136,34 @@ impl Preflight {
 
     pub(crate) fn invalidate(&self) {
         let mut state = self.state.lock();
+        if let Some(job) = state.probe.take() {
+            job.stop.store(true, Ordering::Relaxed);
+        }
         state.view.generation = state.view.generation.saturating_add(1);
         if state.view.assessment.freshness != Freshness::Unchecked {
             state.view.assessment.freshness = Freshness::Stale;
         }
     }
 
-    pub(crate) fn is_current(&self, generation: u64) -> bool {
-        let state = self.state.lock();
-        state.view.generation == generation && state.freshness() == Freshness::Fresh
+    pub(crate) fn is_current(&self, generation: u64, deadline: Instant) -> bool {
+        let mut state = self.state.lock();
+        state.owns_relink(deadline)
+            && state.view.generation == generation
+            && state.freshness() == Freshness::Fresh
     }
 
     pub(crate) fn refresh(&self, snapshot: Arc<StudioSnapshot>, outputs: Arc<OutputSinkConfig>) {
-        let deadline = Instant::now() + PROBE_LIMIT;
-        let generation = {
+        let (generation, job) = {
             let mut state = self.state.lock();
+            state.expire();
             if state.probe.is_some() || state.relink.is_some() {
                 return;
             }
-            state.probe = Some(deadline);
+            let Some(job) = state.reserve() else {
+                state.view.assessment.freshness = Freshness::TimedOut;
+                return;
+            };
+            state.probe = Some(job.clone());
             state.view.generation = state.view.generation.saturating_add(1);
             state.view.assessment = Assessment {
                 revision: Some(snapshot.revision),
@@ -115,18 +171,17 @@ impl Preflight {
                 checks: Vec::new(),
             };
             state.view.media.clear();
-            state.view.generation
+            (state.view.generation, job)
         };
         let state = self.state.clone();
         let worker = std::thread::Builder::new()
             .name("openmix-preflight".into())
             .spawn(move || {
-                let stop = AtomicBool::new(false);
-                let (checks, media) = probes::assess(&snapshot, &outputs, deadline, &stop);
-                let timed_out = probes::timed_out(deadline, &stop);
+                let (checks, media) = probes::assess(&snapshot, &outputs, job.deadline, &job.stop);
+                let timed_out = probes::timed_out(job.deadline, &job.stop);
                 let mut state = state.lock();
-                state.probe = None;
-                if state.view.generation == generation {
+                state.expire();
+                if state.view.generation == generation && state.probe.take().is_some() {
                     if timed_out {
                         state.view.assessment.freshness = Freshness::TimedOut;
                     } else {
@@ -139,21 +194,17 @@ impl Preflight {
             });
         if worker.is_err() {
             let mut state = self.state.lock();
-            state.probe = None;
-            state.view.assessment.freshness = Freshness::TimedOut;
+            if state.view.generation == generation {
+                state.probe = None;
+                state.view.assessment.freshness = Freshness::TimedOut;
+            }
         }
     }
 
     pub(crate) fn relink_update(&self) -> RelinkUpdate {
-        let state = self.state.lock();
-        if state
-            .relink
-            .is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            RelinkUpdate::Failed(RelinkError::TimedOut)
-        } else {
-            state.update.clone()
-        }
+        let mut state = self.state.lock();
+        state.expire();
+        state.update.clone()
     }
 
     pub(crate) fn show_error(&self, error: RelinkError) {
@@ -162,12 +213,13 @@ impl Preflight {
 
     pub(crate) fn dismiss_relink(&self) {
         let mut state = self.state.lock();
+        state.expire();
         if state.relink.is_none() {
             state.update = RelinkUpdate::Idle;
         }
     }
 
-    fn begin_relink(&self, generation: u64) -> Result<Instant, RelinkError> {
+    fn begin_relink(&self, generation: u64) -> Result<Job, RelinkError> {
         let mut state = self.state.lock();
         if state.view.generation != generation || state.freshness() != Freshness::Fresh {
             return Err(RelinkError::Stale);
@@ -175,27 +227,31 @@ impl Preflight {
         if state.relink.is_some() {
             return Err(RelinkError::Busy);
         }
-        let deadline = Instant::now() + PROBE_LIMIT;
-        state.relink = Some(deadline);
+        let job = state.reserve().ok_or(RelinkError::Busy)?;
+        state.relink = Some(job.clone());
         state.update = RelinkUpdate::Pending;
-        Ok(deadline)
+        Ok(job)
     }
 
     pub(crate) fn preview_folder(&self, generation: u64, directory: PathBuf) {
-        let deadline = match self.begin_relink(generation) {
-            Ok(deadline) => deadline,
+        let job = match self.begin_relink(generation) {
+            Ok(job) => job,
             Err(error) => {
                 self.show_error(error);
                 return;
             }
         };
+        let deadline = job.deadline;
         let issues = self.view().media;
         let state = self.state.clone();
         let worker = std::thread::Builder::new()
             .name("openmix-relink-find".into())
             .spawn(move || {
-                let result = find_matches(&directory, &issues, deadline);
+                let result = find_matches(&directory, &issues, deadline, &job.stop);
                 let mut state = state.lock();
+                if !state.owns_relink(deadline) {
+                    return;
+                }
                 state.relink = None;
                 state.update = if state.view.generation != generation {
                     RelinkUpdate::Failed(RelinkError::Stale)
@@ -210,27 +266,32 @@ impl Preflight {
                 };
             });
         if worker.is_err() {
-            self.finish_relink(Err(RelinkError::Busy));
+            self.finish_relink(deadline, Err(RelinkError::Busy));
         }
     }
 
     pub(crate) fn validate_selection(gateway: &Arc<Gateway>, selection: RelinkSelection) {
-        let deadline = match gateway.preflight.begin_relink(selection.generation) {
-            Ok(deadline) => deadline,
+        let job = match gateway.preflight.begin_relink(selection.generation) {
+            Ok(job) => job,
             Err(error) => {
                 gateway.preflight.show_error(error);
                 return;
             }
         };
+        let deadline = job.deadline;
         let snapshot = gateway.store.load_snapshot();
         let issues = gateway.preflight.view().media;
         let worker_gateway = gateway.clone();
         let worker = std::thread::Builder::new()
             .name("openmix-relink-validate".into())
             .spawn(move || {
-                let result = prepare_edits(&snapshot, &issues, &selection, deadline);
+                let result = prepare_edits(&snapshot, &issues, &selection, deadline, &job.stop);
                 match result {
-                    Ok(edits) if worker_gateway.preflight.is_current(selection.generation) => {
+                    Ok(edits)
+                        if worker_gateway
+                            .preflight
+                            .is_current(selection.generation, deadline) =>
+                    {
                         if worker_gateway
                             .send(Request::Relink {
                                 generation: selection.generation,
@@ -241,22 +302,27 @@ impl Preflight {
                         {
                             worker_gateway
                                 .preflight
-                                .finish_relink(Err(RelinkError::Busy));
+                                .finish_relink(deadline, Err(RelinkError::Busy));
                         }
                     }
                     Ok(_) => worker_gateway
                         .preflight
-                        .finish_relink(Err(RelinkError::Stale)),
-                    Err(error) => worker_gateway.preflight.finish_relink(Err(error)),
+                        .finish_relink(deadline, Err(RelinkError::Stale)),
+                    Err(error) => worker_gateway.preflight.finish_relink(deadline, Err(error)),
                 }
             });
         if worker.is_err() {
-            gateway.preflight.finish_relink(Err(RelinkError::Busy));
+            gateway
+                .preflight
+                .finish_relink(deadline, Err(RelinkError::Busy));
         }
     }
 
-    pub(crate) fn finish_relink(&self, result: Result<(), RelinkError>) {
+    pub(crate) fn finish_relink(&self, deadline: Instant, result: Result<(), RelinkError>) {
         let mut state = self.state.lock();
+        if !state.owns_relink(deadline) {
+            return;
+        }
         state.relink = None;
         state.update = match result {
             Ok(()) => RelinkUpdate::Applied,
@@ -270,16 +336,16 @@ fn prepare_edits(
     issues: &[MediaIssue],
     selection: &RelinkSelection,
     deadline: Instant,
+    stop: &AtomicBool,
 ) -> Result<Vec<RelinkEdit>, RelinkError> {
     if selection.replacements.is_empty() {
         return Err(RelinkError::Stale);
     }
-    let stop = AtomicBool::new(false);
-    let assets = media::assets(snapshot, &stop);
+    let assets = media::assets(snapshot, stop);
     let backend = openmix_video::FfmpegCliBackend::new(Default::default());
     let mut edits = Vec::with_capacity(selection.replacements.len());
     for (target, path) in &selection.replacements {
-        if probes::timed_out(deadline, &stop) {
+        if probes::timed_out(deadline, stop) {
             return Err(RelinkError::TimedOut);
         }
         let issue = issues
@@ -290,8 +356,8 @@ fn prepare_edits(
             .iter()
             .find(|asset| asset.target.as_ref() == Some(target) && asset.path == issue.path)
             .ok_or(RelinkError::Stale)?;
-        let edit = media::validate_replacement(snapshot, asset, path, &backend, &stop);
-        if probes::timed_out(deadline, &stop) {
+        let edit = media::validate_replacement(snapshot, asset, path, &backend, stop);
+        if probes::timed_out(deadline, stop) {
             return Err(RelinkError::TimedOut);
         }
         edits.push(edit.ok_or(RelinkError::InvalidReplacement)?);
@@ -303,6 +369,7 @@ fn find_matches(
     directory: &Path,
     issues: &[MediaIssue],
     deadline: Instant,
+    stop: &AtomicBool,
 ) -> Result<Vec<RelinkMatch>, RelinkError> {
     if !media::local_path(directory) {
         return Err(RelinkError::InvalidReplacement);
@@ -327,7 +394,7 @@ fn find_matches(
     let mut count = 0;
     while let Some((directory, depth)) = pending.pop() {
         for entry in std::fs::read_dir(&directory).map_err(|_| RelinkError::InvalidReplacement)? {
-            if Instant::now() >= deadline || count >= MAX_FOLDER_ENTRIES {
+            if probes::timed_out(deadline, stop) || count >= MAX_FOLDER_ENTRIES {
                 return Err(RelinkError::TimedOut);
             }
             count += 1;
@@ -482,7 +549,13 @@ mod tests {
             std::fs::write(parent.join("clip.mp4"), []).unwrap();
         }
         let issue = issue(PathBuf::from("old/clip.mp4"));
-        let matches = find_matches(temp.path(), &[issue], Instant::now() + PROBE_LIMIT).unwrap();
+        let matches = find_matches(
+            temp.path(),
+            &[issue],
+            Instant::now() + PROBE_LIMIT,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].candidates.len(), 2);
         assert!(matches[0].candidates[0].ends_with(Path::new("a").join("clip.mp4")));
@@ -508,9 +581,45 @@ mod tests {
         cache.invalidate();
         assert_eq!(cache.assessment().freshness, Freshness::Stale);
         assert!(cache.assessment().checks.is_empty());
-        cache.state.lock().probe = Some(Instant::now());
+        cache.state.lock().probe = Some(Job {
+            deadline: Instant::now(),
+            stop: Arc::default(),
+        });
         assert_eq!(cache.assessment().freshness, Freshness::TimedOut);
         assert!(cache.assessment().checks.is_empty());
+    }
+
+    #[test]
+    fn stalled_relink_releases_ownership_but_cannot_publish_over_retry() {
+        let cache = Preflight::default();
+        cache.state.lock().view.assessment.freshness = Freshness::Fresh;
+        let mut old = cache.begin_relink(0).unwrap();
+        old.deadline = Instant::now();
+        cache.state.lock().relink.as_mut().unwrap().deadline = old.deadline;
+        assert!(matches!(
+            cache.relink_update(),
+            RelinkUpdate::Failed(RelinkError::TimedOut)
+        ));
+        assert!(old.stop.load(Ordering::Relaxed));
+        let retry = cache.begin_relink(0).unwrap();
+        cache.finish_relink(old.deadline, Ok(()));
+        assert!(cache.is_current(0, retry.deadline));
+        assert!(matches!(cache.relink_update(), RelinkUpdate::Pending));
+        assert!(cache.state.lock().reserve().is_none());
+        drop(old);
+        assert!(cache.state.lock().reserve().is_some());
+    }
+
+    #[test]
+    fn timed_out_probe_permits_a_new_job() {
+        let cache = Preflight::default();
+        let mut state = cache.state.lock();
+        let mut stalled = state.reserve().unwrap();
+        stalled.deadline = Instant::now();
+        state.probe = Some(stalled.clone());
+        assert_eq!(state.freshness(), Freshness::TimedOut);
+        assert!(state.probe.is_none() && stalled.stop.load(Ordering::Relaxed));
+        assert!(state.reserve().is_some());
     }
 
     #[tokio::test]

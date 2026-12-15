@@ -95,6 +95,9 @@ pub fn inspect_local_title_images(
 ) -> Result<Vec<(Option<String>, String)>, VideoError> {
     const MAX_BYTES: u64 = 4 * 1024 * 1024;
     check_local_path(path)?;
+    if !fs::metadata(path).is_ok_and(|info| info.is_file() && info.len() <= MAX_BYTES) {
+        return Err(title_error("expected a regular template of at most 4 MiB"));
+    }
     let mut svg = String::new();
     fs::File::open(path)
         .and_then(|file| file.take(MAX_BYTES + 1).read_to_string(&mut svg))
@@ -200,4 +203,19 @@ pub fn inspect_title_template(template_path: &str) -> Result<TitleTemplateSchema
         }
     }
     Ok(schema)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn preflight_rejects_a_fifo_before_opening_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let fifo = temp.path().join("pipe.svg");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(inspect_local_title_images(&fifo).is_err());
 }
