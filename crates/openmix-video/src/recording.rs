@@ -486,8 +486,6 @@ impl EncodeJob {
             "-y",
             "-filter_threads",
             "1",
-            "-thread_queue_size",
-            "4",
             "-f",
             "rawvideo",
             "-pixel_format",
@@ -505,8 +503,6 @@ impl EncodeJob {
                 .local_addr()
                 .map_err(|_| encoder_error("invalid audio pipe"))?;
             cmd.args([
-                "-thread_queue_size",
-                "32",
                 "-probesize",
                 "32",
                 "-analyzeduration",
