@@ -62,7 +62,12 @@ impl Fixture {
             })
             .unwrap();
         let shutdown = CancellationToken::new();
-        let (sink, actor) = TestEngineActor::spawn(engine, shutdown.clone());
+        let (sink, actor) = TestEngineActor::spawn_with_cadence(
+            engine,
+            shutdown.clone(),
+            Duration::from_secs(60),
+            256,
+        );
         let server = ApiServer::serve(config, Arc::new(sink), None, shutdown.child_token())
             .await
             .unwrap();
