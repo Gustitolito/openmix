@@ -188,7 +188,6 @@ impl StudioEngine {
             return Ok(self.tick_us(dt_us));
         }
         // A backend status cannot authorize a new output in a recovered show.
-        // Streaming must first enter Connecting through an explicit start.
         if self.recovered && self.stale_recovery_report(&cmd) {
             return Ok(self.noop_outcome());
         }

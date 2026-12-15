@@ -626,6 +626,13 @@ pub enum CoreCommand {
         channel: Option<u8>,
         active: bool,
     },
+    /// Worker feedback scoped to the start which created its transport.
+    #[serde(skip)]
+    ReportStreamStatusAt {
+        channel: u8,
+        start_revision: u64,
+        status: StreamStatus,
+    },
     ReportStreamStatus {
         channel: u8,
         status: StreamStatus,

@@ -35,13 +35,6 @@ impl StudioEngine {
 
     pub(super) fn stale_recovery_report(&self, cmd: &CoreCommand) -> bool {
         match cmd {
-            CoreCommand::ReportStreamStatus { channel, .. } => self
-                .state
-                .outputs
-                .streaming
-                .channels
-                .iter()
-                .any(|stream| stream.channel == *channel && !stream.status.is_active()),
             CoreCommand::ReportExternalOutputStatus { .. } => !self.state.outputs.external.active,
             CoreCommand::ReportReplayRuntime { .. } => {
                 !self.state.replay.recording
@@ -114,6 +107,7 @@ impl StudioEngine {
     /// which each caller sets explicitly.
     fn replace_state(&mut self, mut candidate: StudioSnapshot, tx: &mut Tx) {
         candidate.revision = self.state.revision;
+        candidate.session_revision = self.state.revision.saturating_add(1);
         candidate.preset_dirty = false;
         self.state = candidate;
         self.recovered = false;

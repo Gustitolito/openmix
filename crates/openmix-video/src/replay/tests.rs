@@ -449,8 +449,23 @@ fn jpeg_workers_drop_when_backlogged_and_release_pool_slabs() {
         coordinator.tick(clock, &state, &relay, None, |_| Some(frame.clone()));
     }
     assert!(coordinator.dropped.iter().all(|&n| n >= 5));
+    state.recording = false;
+    coordinator.sync_state(&state, &relay);
+    assert_eq!(
+        coordinator.capture_synced(),
+        None,
+        "store writes still held"
+    );
     drop(guard);
     drop(frame);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while coordinator.capture_synced().is_none() {
+        assert!(std::time::Instant::now() < deadline, "replay did not drain");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    coordinator.new_session();
+    assert!(!Arc::ptr_eq(&hub, &coordinator.hub));
+    assert_eq!(coordinator.hub.store.lock().status.captured_frames, [0; 4]);
     drop(coordinator);
     assert_eq!(pool.in_use_buffers(), 0);
     let store = hub.store.lock();

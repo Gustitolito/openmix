@@ -20,7 +20,7 @@ pub(crate) use source::ReplaySource;
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread::{self, JoinHandle},
 };
@@ -47,27 +47,30 @@ pub(crate) struct ReplayHub {
     store: Mutex<Store>,
     feedback: [Mutex<Feedback>; 2],
     halted: AtomicBool,
+    pending: AtomicUsize,
 }
 struct Job {
+    hub: Arc<ReplayHub>,
+    state: Arc<ReplayState>,
     frame: Arc<VideoFrame>,
     ms: u64,
     pcm: Vec<f32>,
 }
-fn encode(hub: &ReplayHub, camera: usize, job: Job, scratch: &mut EncodeScratch) {
+fn encode(camera: usize, job: Job, scratch: &mut EncodeScratch) {
+    let hub = &job.hub;
     if hub.halted.load(Ordering::Acquire) {
         return;
     }
-    let snapshot = hub.state.load();
-    let config = &snapshot.config;
+    let config = &job.state.config;
     let codec = ReplayFrameCodec::Jpeg {
         quality: config.jpeg_quality,
     };
     let result = codec.encode(&job.frame, config.capture_profile, scratch);
     drop(job.frame);
     let mut store = hub.store.lock();
-    let state = hub.state.load();
-    let result = result
-        .and_then(|(format, data)| store.insert(camera, job.ms, format, data, &job.pcm, &state));
+    let result = result.and_then(|(format, data)| {
+        store.insert(camera, job.ms, format, data, &job.pcm, &job.state)
+    });
     if let Err(e) = result {
         store.status.last_error = Some(e.to_string());
         hub.halted.store(true, Ordering::Release);
@@ -88,15 +91,16 @@ impl ReplayCoordinator {
         let mut senders = Vec::new();
         let mut workers = Vec::new();
         for camera in 0..4 {
-            let (tx, rx) = bounded(2);
-            let shared = hub.clone();
+            let (tx, rx) = bounded::<Job>(2);
             workers.push(
                 thread::Builder::new()
                     .name(format!("replay-encode-{camera}"))
                     .spawn(move || {
                         let mut scratch = EncodeScratch::default();
                         for job in rx {
-                            encode(&shared, camera, job, &mut scratch);
+                            let hub = job.hub.clone();
+                            encode(camera, job, &mut scratch);
+                            hub.pending.fetch_sub(1, Ordering::AcqRel);
                         }
                     })
                     .expect("replay worker"),
@@ -112,15 +116,26 @@ impl ReplayCoordinator {
             export: None,
         }
     }
-    pub fn tick(
-        &mut self,
-        tick: ClockTick,
-        state: &ReplayState,
-        relay: &InputAudioRelay,
-        core: Option<&Arc<dyn CoreCommandSender>>,
-        frame: impl Fn(InputId) -> Option<Arc<VideoFrame>>,
-    ) {
-        let ms = u64::try_from(tick.pts.to_micros()).unwrap_or_default() / 1000;
+    /// Keep old exports and retired source workers on their original store.
+    pub fn new_session(&mut self) {
+        self.hub = Arc::default();
+        self.dropped = [0; 4];
+        self.last_report = 0;
+    }
+
+    /// A stopped capture is acknowledged only after every accepted frame has
+    /// left its encoder and its final store operation has completed.
+    pub fn capture_synced(&self) -> Option<bool> {
+        if self.hub.state.load().recording {
+            return Some(true);
+        }
+        if self.hub.pending.load(Ordering::Acquire) != 0 {
+            return None;
+        }
+        Some(!self.hub.halted.swap(false, Ordering::AcqRel))
+    }
+
+    pub fn sync_state(&self, state: &ReplayState, relay: &InputAudioRelay) {
         let old = self.hub.state.load();
         let changed = **old != *state;
         if changed {
@@ -146,6 +161,18 @@ impl ReplayCoordinator {
             }
             self.hub.state.store(Arc::new(state.clone()));
         }
+    }
+
+    pub fn tick(
+        &mut self,
+        tick: ClockTick,
+        state: &ReplayState,
+        relay: &InputAudioRelay,
+        core: Option<&Arc<dyn CoreCommandSender>>,
+        frame: impl Fn(InputId) -> Option<Arc<VideoFrame>>,
+    ) {
+        let ms = u64::try_from(tick.pts.to_micros()).unwrap_or_default() / 1000;
+        self.sync_state(state, relay);
         let halted = self.hub.halted.load(Ordering::Acquire);
         if state.recording && !halted {
             for (camera, id) in state.config.camera_inputs.iter().enumerate() {
@@ -154,9 +181,19 @@ impl ReplayCoordinator {
                 let mut pcm = vec![0.; count * 2];
                 relay.read_consumer(AudioTapConsumer::Replay, id, &mut pcm);
                 if frame(id).is_none_or(|frame| {
-                    self.senders[camera]
-                        .try_send(Job { frame, ms, pcm })
-                        .is_err()
+                    let job = Job {
+                        hub: self.hub.clone(),
+                        state: self.hub.state.load_full(),
+                        frame,
+                        ms,
+                        pcm,
+                    };
+                    self.hub.pending.fetch_add(1, Ordering::AcqRel);
+                    if self.senders[camera].try_send(job).is_err() {
+                        self.hub.pending.fetch_sub(1, Ordering::AcqRel);
+                        return true;
+                    }
+                    false
                 }) {
                     self.dropped[camera] += 1;
                 }
