@@ -413,6 +413,65 @@ impl Drop for StreamWorker {
     }
 }
 
+/// Remuxes the encoder transport stream from stdin to the network destination.
+pub(crate) fn egress_command(
+    backend: &FfmpegCliBackend,
+    protocol: StreamEgressProtocol,
+    destination: &str,
+) -> std::process::Command {
+    let mut cmd = backend.ffmpeg();
+    cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-stats_period",
+        "0.15",
+        "-progress",
+        "pipe:1",
+        // A 1080p/4K keyframe alone can exceed a small probe, so AAC would have
+        // no sample rate and the header write fails. The probe ends as soon as
+        // every stream is known; these bounds only cap a missing optional track.
+        "-probesize",
+        "2097152",
+        "-analyzeduration",
+        "1000000",
+        "-f",
+        "mpegts",
+        "-i",
+        "pipe:0",
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0?",
+        "-c",
+        "copy",
+        "-rw_timeout",
+        "5000000",
+        "-flush_packets",
+        "1",
+    ]);
+    if matches!(
+        protocol,
+        StreamEgressProtocol::Rtmp | StreamEgressProtocol::Rtmps
+    ) {
+        cmd.args(["-f", "flv"]);
+    } else {
+        cmd.args([
+            "-f",
+            "mpegts",
+            "-mpegts_flags",
+            "+resend_headers",
+            "-pcr_period",
+            "20",
+            "-muxdelay",
+            "0",
+        ]);
+    }
+    cmd.arg(destination);
+    cmd
+}
+
 #[derive(Debug)]
 struct StreamJob {
     start_revision: u64,
@@ -513,59 +572,11 @@ impl StreamJob {
         !self.stop.load(Ordering::Relaxed)
     }
 
-    #[allow(clippy::too_many_lines)]
     fn connect(&self, destination: &str) -> (bool, bool) {
         if !self.wait_for_media() {
             return (false, false);
         }
-        let mut cmd = self.backend.ffmpeg();
-        cmd.args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin",
-            "-stats_period",
-            "0.15",
-            "-progress",
-            "pipe:1",
-            "-probesize",
-            "32768",
-            "-analyzeduration",
-            "100000",
-            "-f",
-            "mpegts",
-            "-i",
-            "pipe:0",
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0?",
-            "-c",
-            "copy",
-            "-rw_timeout",
-            "5000000",
-            "-flush_packets",
-            "1",
-        ]);
-        if matches!(
-            self.profile.protocol,
-            StreamEgressProtocol::Rtmp | StreamEgressProtocol::Rtmps
-        ) {
-            cmd.args(["-f", "flv"]);
-        } else {
-            cmd.args([
-                "-f",
-                "mpegts",
-                "-mpegts_flags",
-                "+resend_headers",
-                "-pcr_period",
-                "20",
-                "-muxdelay",
-                "0",
-            ]);
-        }
-        let Ok(mut child) = cmd
-            .arg(destination)
+        let Ok(mut child) = egress_command(&self.backend, self.profile.protocol, destination)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

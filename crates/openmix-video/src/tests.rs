@@ -1214,6 +1214,119 @@ fn vid_17_srt_loopback_or_transport_fallback() {
     network.shutdown();
 }
 
+/// Encodes a 1080p60 transport stream shaped like the stream encoder output.
+/// `audio_offset` delays the first AAC packet behind the opening keyframe.
+fn egress_transport(
+    backend: &FfmpegCliBackend,
+    dir: &Fixture,
+    audio_offset: Option<&str>,
+) -> Vec<u8> {
+    let path = dir
+        .path()
+        .join(format!("encoder-{}.ts", audio_offset.unwrap_or("none")));
+    let mut cmd = backend.ffmpeg();
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y"])
+        .args(["-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=60"]);
+    if let Some(offset) = audio_offset {
+        cmd.args(["-itsoffset", offset])
+            .args(["-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000"])
+            .args([
+                "-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "160k", "-ac", "2",
+            ]);
+    }
+    let status = cmd
+        .args([
+            "-t", "3", "-c:v", "libx264", "-preset", "veryfast", "-g", "120", "-bf", "0",
+        ])
+        .args(["-b:v", "6000k", "-maxrate", "6000k", "-bufsize", "12000k"])
+        .args(["-f", "mpegts", "-mpegts_flags", "+resend_headers"])
+        .args(["-pcr_period", "20", "-muxdelay", "0"])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    std::fs::read(path).unwrap()
+}
+
+/// Feeds the stream as the live packet queue does (from the first keyframe)
+/// through the production egress mux and returns the probed output streams.
+fn remux_through_egress(
+    backend: &FfmpegCliBackend,
+    dir: &Fixture,
+    name: &str,
+    transport: &[u8],
+) -> String {
+    use std::io::Write as _;
+    let output = dir.path().join(name);
+    assert!(!output.exists());
+    let mut mux = ChildGuard(
+        crate::streaming::egress_command(
+            backend,
+            StreamEgressProtocol::SrtCaller,
+            output.to_str().unwrap(),
+        )
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap(),
+    );
+    let mut stdin = mux.0.stdin.take().unwrap();
+    let mut framer = crate::streaming::TsFramer::default();
+    let mut started = false;
+    for packet in transport.as_chunks::<188>().0 {
+        if let Some(chunk) = framer.push(packet) {
+            started |= chunk.is_keyframe;
+            if started && stdin.write_all(&chunk.data).is_err() {
+                break;
+            }
+        }
+    }
+    drop(stdin);
+    let status = mux.0.wait().unwrap();
+    assert!(
+        status.success(),
+        "egress mux rejected the stream: {status:?}"
+    );
+    let probe = crate::ffmpeg::command(&backend.ffprobe)
+        .args(["-v", "error", "-show_entries"])
+        .args([
+            "stream=codec_type,codec_name,sample_rate,channels",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(&output)
+        .stdout(std::process::Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(probe.status.success());
+    String::from_utf8(probe.stdout).unwrap()
+}
+
+#[test]
+fn vid_19_egress_mux_finds_late_aac_and_accepts_video_only_streams() {
+    let Some(backend) = ffmpeg() else {
+        return;
+    };
+    let dir = Fixture::new();
+    // The first AAC packet trails a 1080p keyframe, beyond a 32 KiB / 100 ms probe.
+    let late_audio = egress_transport(&backend, &dir, Some("0.4"));
+    let streams = remux_through_egress(&backend, &dir, "late-audio.ts", &late_audio);
+    assert!(
+        streams.lines().any(|line| line.starts_with("h264,video")),
+        "{streams}"
+    );
+    assert!(
+        streams.lines().any(|line| line == "aac,audio,48000,2"),
+        "{streams}"
+    );
+    let video_only = egress_transport(&backend, &dir, None);
+    let streams = remux_through_egress(&backend, &dir, "video-only.ts", &video_only);
+    assert!(
+        streams.lines().any(|line| line.starts_with("h264,video")),
+        "{streams}"
+    );
+    assert!(!streams.contains("audio"), "{streams}");
+}
+
 /// Kills the helper process on every exit path, including a failed assertion.
 struct ChildGuard(std::process::Child);
 
@@ -1222,6 +1335,16 @@ impl Drop for ChildGuard {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+fn assert_receiving(listener: &mut ChildGuard, received: u64, stats: &StreamStats) {
+    let exit = listener.0.try_wait().unwrap();
+    assert!(
+        exit.is_none(),
+        "receiver lost its session: {exit:?}, {stats:?}"
+    );
+    assert!(received > 0, "receiver decoded no media: {stats:?}");
+    assert_eq!(stats.status, StreamStatus::Live);
 }
 
 #[test]
@@ -1236,22 +1359,25 @@ fn vid_17b_srt_session_survives_media_arriving_after_the_inactivity_window() {
     let port = reservation.local_addr().unwrap().port();
     drop(reservation);
     let dir = Fixture::new();
-    let progress = dir.path().join("listener.progress");
     // A single-session receiver, as used by the soak harness: it exits as soon
     // as its first SRT session breaks, so no later attempt can reach it.
-    let mut listener = ChildGuard(
-        backend
-            .ffmpeg()
-            .args(["-hide_banner", "-nostdin", "-progress"])
-            .arg(&progress)
-            .arg("-i")
-            .arg(format!(
-                "srt://127.0.0.1:{port}?mode=listener&latency=200000&listen_timeout=30000000"
-            ))
-            .args(["-f", "null", "-"])
-            .spawn()
-            .unwrap(),
-    );
+    let spawn_listener = |progress: &Path| {
+        ChildGuard(
+            backend
+                .ffmpeg()
+                .args(["-hide_banner", "-nostdin", "-progress"])
+                .arg(progress)
+                .arg("-i")
+                .arg(format!(
+                    "srt://127.0.0.1:{port}?mode=listener&latency=200000&listen_timeout=30000000"
+                ))
+                .args(["-f", "null", "-"])
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let progress = dir.path().join("listener.progress");
+    let mut listener = spawn_listener(&progress);
     thread::sleep(Duration::from_millis(400));
     let profile = StreamOutputProfile {
         enabled: true,
@@ -1261,47 +1387,56 @@ fn vid_17b_srt_session_survives_media_arriving_after_the_inactivity_window() {
         ..StreamOutputProfile::default()
     };
     let key = EncoderGroupKey::from(&profile);
-    let mut manager = StreamSinkManager::new(backend, production(FPS_60), None, None);
+    let mut manager = StreamSinkManager::new(backend.clone(), production(FPS_60), None, None);
     manager.start(profile).unwrap();
     // Encoder warm-up longer than the transport inactivity window.
     thread::sleep(Duration::from_secs(6));
     let mut generator = synthetic(TestPatternKind::MovingSweep, true, FPS_60);
     let mut samples = Vec::new();
-    let start = Instant::now();
     let mut i = 0_u64;
-    let received = loop {
-        let deadline = Duration::from_nanos(i * 1_000_000_000 / 60);
-        let elapsed = start.elapsed();
-        thread::sleep(deadline.saturating_sub(elapsed));
-        let frame = generator.poll_frame(tick(i, FPS_60)).unwrap();
-        synthetic_audio(TestPatternKind::SmpteBars, i, FPS_60, &mut samples);
-        let _ = manager.push(&key, CompositorOutputFrame::Pooled(frame), &samples);
-        i += 1;
-        let frames = std::fs::read_to_string(&progress)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| line.strip_prefix("frame="))
-            .filter_map(|value| value.trim().parse::<u64>().ok())
-            .max()
-            .unwrap_or(0);
-        if (frames > 0 && manager.stats()[0].status == StreamStatus::Live)
-            || elapsed > Duration::from_secs(15)
-        {
-            break frames;
+    // Paces frames in real time until the receiver decodes media and the
+    // channel reports Live, or 15 s pass.
+    let mut pump = |manager: &mut StreamSinkManager, progress: &Path| {
+        let start = Instant::now();
+        let first = i;
+        loop {
+            let deadline = Duration::from_nanos((i - first) * 1_000_000_000 / 60);
+            let elapsed = start.elapsed();
+            thread::sleep(deadline.saturating_sub(elapsed));
+            let frame = generator.poll_frame(tick(i, FPS_60)).unwrap();
+            synthetic_audio(TestPatternKind::SmpteBars, i, FPS_60, &mut samples);
+            let _ = manager.push(&key, CompositorOutputFrame::Pooled(frame), &samples);
+            i += 1;
+            let frames = std::fs::read_to_string(progress)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| line.strip_prefix("frame="))
+                .filter_map(|value| value.trim().parse::<u64>().ok())
+                .max()
+                .unwrap_or(0);
+            if (frames > 0 && manager.stats()[0].status == StreamStatus::Live)
+                || elapsed > Duration::from_secs(15)
+            {
+                break frames;
+            }
         }
     };
+    let received = pump(&mut manager, &progress);
     let stats = manager.stats()[0].clone();
-    let listener_exit = listener.0.try_wait().unwrap();
-    assert!(
-        listener_exit.is_none(),
-        "receiver lost its only session: {listener_exit:?}, {stats:?}"
-    );
-    assert!(received > 0, "receiver decoded no media: {stats:?}");
-    assert_eq!(stats.status, StreamStatus::Live);
+    assert_receiving(&mut listener, received, &stats);
     assert_eq!(
         stats.reconnect_count, 0,
         "warm-up was billed to the transport"
     );
+
+    // Replace the receiver: the channel must reconnect on its own and deliver media again.
+    drop(listener);
+    let progress = dir.path().join("replacement.progress");
+    let mut listener = spawn_listener(&progress);
+    let received = pump(&mut manager, &progress);
+    let stats = manager.stats()[0].clone();
+    assert_receiving(&mut listener, received, &stats);
+    assert!(stats.reconnect_count >= 1, "{stats:?}");
 
     let stopping = Instant::now();
     manager.stop(1).unwrap();
