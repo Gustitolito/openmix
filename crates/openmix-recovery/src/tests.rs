@@ -374,3 +374,41 @@ fn a_restored_copy_survives_another_crash_until_a_clean_save() {
     assert!(second.close(false));
     assert!(storage::discover(&root).unwrap().0.is_none());
 }
+
+#[test]
+fn private_media_becomes_blank_and_local_cut_labels_are_scrubbed() {
+    use openmix_core::{CueId, CuePoint, SkipSegment};
+    let mut studio = engine();
+    for path in ["https://example.invalid/private?token=secret", "local.mp4"] {
+        add(&mut studio, "Clip", Source::VideoFile { path: path.into() });
+        studio
+            .apply(C::SetInputTrim {
+                input: studio.state().inputs.last().unwrap().id,
+                entry: None,
+                mark_in_ms: None,
+                mark_out_ms: None,
+                skip_segments: vec![SkipSegment {
+                    start_ms: 10,
+                    end_ms: 100,
+                    label: Some("password=secret".into()),
+                }],
+                cues: vec![CuePoint {
+                    id: CueId::new(),
+                    position_ms: 1,
+                    label: "Bearer secret".into(),
+                }],
+            })
+            .unwrap();
+    }
+    let copy = sanitize::encode(studio.state()).unwrap();
+    assert!(!copy.contains("secret"));
+    let preset = sanitize::decode(&copy).unwrap();
+    assert!(matches!(preset.inputs[0].source, Source::Blank));
+    assert!(
+        preset.inputs[0].playback.cues.is_empty(),
+        "unexpected entries in {}",
+        stringify!(preset.inputs[0].playback.cues)
+    );
+    assert_eq!(preset.inputs[1].playback.cues[0].label, "Removed");
+    assert_eq!(preset.inputs[1].playback.skip_segments[0].end_ms, 100);
+}

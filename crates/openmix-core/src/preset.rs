@@ -79,6 +79,10 @@ pub struct PlaybackPreset {
     pub playback_rate: f32,
     pub mark_in_ms: Option<u64>,
     pub mark_out_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skip_segments: Vec<crate::trim::SkipSegment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cues: Vec<crate::trim::CuePoint>,
     pub auto_play_on_transition: bool,
     pub auto_restart_on_transition: bool,
     pub auto_pause_on_transition_out: bool,
@@ -209,6 +213,11 @@ pub struct StudioPreset {
     pub audio: AudioControlState,
     pub dynamic_slots: DynamicSlotsState,
     pub outputs_config: OutputsConfigPreset,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::rundown::RundownDefinition::is_default"
+    )]
+    pub rundown: crate::RundownDefinition,
 }
 
 impl StudioPreset {
@@ -286,6 +295,7 @@ impl StudioPreset {
                 fullscreen_monitor_1: outputs.fullscreen.monitor_1,
                 fullscreen_monitor_2: outputs.fullscreen.monitor_2,
             },
+            rundown: (*snapshot.rundown.definition).clone(),
         }
     }
 
@@ -321,6 +331,8 @@ fn input_to_preset(record: &InputRecord) -> InputPreset {
             playback_rate: playback.playback_rate,
             mark_in_ms: playback.mark_in_ms,
             mark_out_ms: playback.mark_out_ms,
+            skip_segments: playback.skip_segments.clone(),
+            cues: playback.cues.clone(),
             auto_play_on_transition: playback.auto_play_on_transition,
             auto_restart_on_transition: playback.auto_restart_on_transition,
             auto_pause_on_transition_out: playback.auto_pause_on_transition_out,
@@ -357,6 +369,8 @@ fn preset_to_input(preset: InputPreset) -> InputRecord {
     playback.playback_rate = preset.playback.playback_rate;
     playback.mark_in_ms = preset.playback.mark_in_ms;
     playback.mark_out_ms = preset.playback.mark_out_ms;
+    playback.skip_segments = preset.playback.skip_segments;
+    playback.cues = preset.playback.cues;
     playback.auto_play_on_transition = preset.playback.auto_play_on_transition;
     playback.auto_restart_on_transition = preset.playback.auto_restart_on_transition;
     playback.auto_pause_on_transition_out = preset.playback.auto_pause_on_transition_out;
@@ -565,6 +579,31 @@ fn check_input(input: &InputPreset, index: usize) -> Result<(), CoreError> {
     }
     PlaybackState::validate_rate(input.playback.playback_rate)?;
     PlaybackState::validate_marks(input.playback.mark_in_ms, input.playback.mark_out_ms)?;
+    let playback = &input.playback;
+    let trim = crate::trim::TrimView {
+        mark_in_ms: playback.mark_in_ms,
+        mark_out_ms: playback.mark_out_ms,
+        skip_segments: &playback.skip_segments,
+        cues: &playback.cues,
+    };
+    trim.validate(0)?;
+    if let InputSourceConfig::Playlist { items, .. } = &input.source {
+        for item in items {
+            item.trim_view(playback.mark_in_ms, playback.mark_out_ms)
+                .validate(0)?;
+        }
+    }
+    if !matches!(
+        input.source,
+        InputSourceConfig::VideoFile { .. }
+            | InputSourceConfig::AudioFile { .. }
+            | InputSourceConfig::ImageSequence { .. }
+    ) && (!playback.skip_segments.is_empty() || !playback.cues.is_empty())
+    {
+        return Err(invalid(
+            "input-level skip segments and cues apply to single-file inputs only",
+        ));
+    }
     input.transform.validate()?;
     input.crop.validate()?;
     input.chroma_key.validate()?;
@@ -743,6 +782,7 @@ pub(crate) fn build_state(mut preset: StudioPreset) -> Result<StudioSnapshot, Co
     check_input_refs(&preset, &ids)?;
     check_globals(&preset)?;
     check_data(&preset, &ids)?;
+    preset.rundown.validate()?;
 
     let inputs: Vec<Arc<InputRecord>> = preset
         .inputs
@@ -803,6 +843,8 @@ pub(crate) fn build_state(mut preset: StudioPreset) -> Result<StudioSnapshot, Co
     outputs.fullscreen.monitor_1 = config.fullscreen_monitor_1;
     outputs.fullscreen.monitor_2 = config.fullscreen_monitor_2;
     state.outputs = outputs;
+    state.rundown = crate::RundownState::from_definition(preset.rundown);
+    crate::RundownState::refresh_health(&mut state);
     Ok(state)
 }
 

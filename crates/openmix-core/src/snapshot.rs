@@ -46,6 +46,9 @@ pub struct StudioSnapshot {
     /// Live Call telemetry, excluded from studio presets.
     #[serde(default)]
     pub calls: BTreeMap<InputId, CallRuntimeStatus>,
+    /// Live show rundown definition and ephemeral execution state.
+    #[serde(default)]
+    pub rundown: crate::RundownState,
 }
 
 impl StudioSnapshot {
@@ -69,6 +72,7 @@ impl StudioSnapshot {
             outputs: OutputsState::default(),
             dynamic_slots: DynamicSlotsState::default(),
             calls: BTreeMap::new(),
+            rundown: crate::RundownState::default(),
         }
     }
 

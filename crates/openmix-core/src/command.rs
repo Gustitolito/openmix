@@ -342,6 +342,26 @@ pub enum CoreCommand {
         id: InputId,
         rate: f32,
     },
+    SetInputTrim {
+        input: InputId,
+        entry: Option<usize>,
+        mark_in_ms: Option<u64>,
+        mark_out_ms: Option<u64>,
+        #[serde(default)]
+        skip_segments: Vec<crate::SkipSegment>,
+        #[serde(default)]
+        cues: Vec<crate::CuePoint>,
+    },
+    JumpToCue {
+        input: InputId,
+        cue: crate::CueId,
+    },
+    NextCue {
+        input: InputId,
+    },
+    PreviousCue {
+        input: InputId,
+    },
     SetInputMarkPoints {
         id: InputId,
         mark_in_ms: Option<u64>,
@@ -354,6 +374,13 @@ pub enum CoreCommand {
         auto_pause_out: bool,
     },
     /// Ephemeral feedback reported by `openmix-video` / `openmix-audio` threads.
+    ReportPlaylistPlayback {
+        id: InputId,
+        index: usize,
+        state: InputState,
+        position_ms: u64,
+        duration_ms: u64,
+    },
     ReportInputPlayback {
         id: InputId,
         state: InputState,
@@ -676,6 +703,54 @@ pub enum CoreCommand {
     SetDynamicValue {
         dynamic_slot: DynamicSlot,
         value: String,
+    },
+
+    // --- Live Show Rundown ---
+    RundownGo,
+    RundownSetHold {
+        held: bool,
+    },
+    RundownToggleHold,
+    RundownSkip {
+        cue_id: Option<crate::CueId>,
+    },
+    RundownSetCueSkipped {
+        cue_id: crate::CueId,
+        skipped: bool,
+    },
+    RundownSelectNext {
+        cue_id: crate::CueId,
+    },
+    RundownJumpAndGo {
+        cue_id: crate::CueId,
+    },
+    RundownStop,
+    RundownSetAutoAdvance {
+        enabled: bool,
+    },
+    RundownToggleAutoAdvance,
+    RundownSetAutoPreviewNext {
+        enabled: bool,
+    },
+    RundownSetName {
+        name: String,
+    },
+    RundownAddCue {
+        cue: crate::RundownCue,
+        insert_at: Option<usize>,
+    },
+    RundownUpdateCue {
+        cue: crate::RundownCue,
+    },
+    RundownRemoveCue {
+        cue_id: crate::CueId,
+    },
+    RundownReorderCue {
+        cue_id: crate::CueId,
+        new_index: usize,
+    },
+    RundownReplace {
+        definition: crate::RundownDefinition,
     },
 
     // --- Presets & Session Lifecycle ---

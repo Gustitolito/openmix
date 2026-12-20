@@ -19,6 +19,15 @@ jobs:
         os: [ windows-latest, ubuntu-latest, macos-15 ]
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify Companion module
+        working-directory: companion
+        run: |
+          npm ci --ignore-scripts
+          npm run check
+          npm test
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy

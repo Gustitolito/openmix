@@ -428,7 +428,7 @@ impl StudioEngine {
         let plan = self.plan_transition(mix, kind, Some(duration), Some(input))?;
         let index = self.require_input(input)?;
         if self.state.inputs[index].kind().is_time_based() {
-            let changed = self.modify_input_at(index, |r| play(&mut r.playback));
+            let changed = self.modify_input_at(index, play);
             if let Some(previous) = changed {
                 self.emit_transport_events(&previous, tx);
             }

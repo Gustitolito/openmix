@@ -461,11 +461,7 @@ fn report_input_audio_capability_is_ephemeral() {
 }
 
 fn playlist() -> InputSourceConfig {
-    let entry = |n: u64| PlaylistEntry {
-        path: format!("item{n}.mp4"),
-        title: format!("Item {n}"),
-        duration_ms: n * 1000,
-    };
+    let entry = |n: u64| PlaylistEntry::new(format!("item{n}.mp4"), format!("Item {n}"), n * 1000);
     InputSourceConfig::Playlist {
         items: vec![entry(1), entry(2), entry(3)],
         shuffle: false,

@@ -4,6 +4,16 @@ All notable changes to OpenMix are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-20
+
+### Added
+
+- Non-destructive media edits for files and individual playlist entries. Set marks, remove intervals from playback, jump to named cues and review suggestions from black-frame and silence detection.
+- Background exports with a choice of keyframe-aligned stream copy or frame-accurate re-encoding with audio fades. Existing files are protected against replacement.
+- A live rundown with manual and automatic advances, hold and skip controls, and elapsed and over/under timing on Desktop, the Web Controller and Multiview.
+- An [OpenMix module for Bitfocus Companion](companion/README.md) with preset banks, controls, feedback and variables using HTTP v1 and TCP tally.
+- Additive [preset](docs/contracts/preset-v1.schema.json) and [API v1](docs/contracts/api-v1.md) extensions. Previous shows load with no active rundown. See the [operator guide](docs/OPERATOR_WORKFLOWS.md).
+
 ## [1.1.0] - 2026-12-15
 
 ### Added

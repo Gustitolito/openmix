@@ -153,12 +153,16 @@ impl CdpBrowserBackend {
                 result = client.stream(rx, latest) => result,
             };
             client.session = None;
-            let _ = timeout(
-                Duration::from_secs(1),
-                client.send("Browser.close", json!({})),
-            )
+            let _ = timeout(Duration::from_secs(30), async {
+                let _ = timeout(
+                    Duration::from_secs(8),
+                    client.call("Browser.close", json!({})),
+                )
+                .await;
+                drop(client);
+                child.wait().await
+            })
             .await;
-            let _ = timeout(Duration::from_secs(3), child.wait()).await;
             result
         })
         .await;

@@ -225,6 +225,137 @@ fn layered_controller_studio() -> (StudioEngine, InputId, InputId) {
     (engine, program, program_layer)
 }
 
+fn serialize_events(events: Vec<StudioEvent>) -> Vec<String> {
+    events
+        .into_iter()
+        .map(|event| {
+            serde_json::to_string(&json!({
+                "type": "event", "revision": event.revision, "timestamp_us": event.timestamp_us,
+                "event": event.kind,
+            }))
+            .unwrap()
+        })
+        .collect()
+}
+
+fn controller_rundown_definition(
+    program: InputId,
+    overlay: InputId,
+) -> (openmix_core::RundownDefinition, [openmix_core::CueId; 4]) {
+    use openmix_core::{
+        CueAdvanceMode, CueId, RundownCue, RundownCueAction, RundownDefinition,
+        RundownMediaOperation, RundownOverlayOperation,
+    };
+
+    let opening_id = CueId::new();
+    let camera_id = CueId::new();
+    let skipped_id = CueId::new();
+    let broken_id = CueId::new();
+    let mut opening = RundownCue::new(
+        opening_id,
+        "Opening <Live>",
+        RundownCueAction::SegmentMarker,
+    );
+    opening.notes = Some("Cue <b>host</b>\nReady".into());
+    opening.planned_duration_ms = 30_000;
+    opening.advance_mode = CueAdvanceMode::AutoOnDuration;
+
+    let mut camera = RundownCue::new(
+        camera_id,
+        "Main Cam",
+        RundownCueAction::SwitchProgram {
+            input_id: program,
+            playlist_index: None,
+            cue_point_id: None,
+            overlay_action: None,
+        },
+    );
+    camera.planned_duration_ms = 45_000;
+    camera.advance_mode = CueAdvanceMode::AutoOnMediaComplete;
+
+    let mut skipped = RundownCue::new(
+        skipped_id,
+        "Skipped Break",
+        RundownCueAction::OverlayControl {
+            channel: OverlayChannel::Channel1,
+            operation: RundownOverlayOperation::In,
+            input_id: Some(overlay),
+        },
+    );
+    skipped.planned_duration_ms = 15_000;
+    skipped.skipped = true;
+
+    let broken = RundownCue::new(
+        broken_id,
+        "Broken Clip",
+        RundownCueAction::MediaPlayback {
+            input_id: InputId::new(),
+            operation: RundownMediaOperation::Play,
+            playlist_index: None,
+            cue_point_id: None,
+        },
+    );
+
+    let definition = RundownDefinition {
+        name: "<b>Evening Show</b>".into(),
+        auto_advance_enabled: false,
+        auto_preview_next: true,
+        cues: vec![opening, camera, skipped, broken],
+    };
+    (definition, [opening_id, camera_id, skipped_id, broken_id])
+}
+
+fn controller_rundown_fixture(
+    engine: &mut StudioEngine,
+    program: InputId,
+    overlay: InputId,
+    meters: &AudioMeterFrame,
+) -> Value {
+    let (definition, cue_ids) = controller_rundown_definition(program, overlay);
+    let [opening_id, _, _, broken_id] = cue_ids;
+    engine.apply(C::RundownReplace { definition }).unwrap();
+    let idle = engine.snapshot();
+    let go_events = serialize_events(engine.apply(C::RundownGo).unwrap().events);
+    engine.tick(Duration::from_secs(5));
+    let running = engine.snapshot();
+    engine.tick(Duration::from_secs(15));
+    engine.apply(C::RundownGo).unwrap();
+    engine.tick(Duration::from_secs(5));
+    let under = engine.snapshot().rundown;
+    engine
+        .apply(C::RundownSetAutoAdvance { enabled: true })
+        .unwrap();
+    engine.apply(C::RundownSetHold { held: true }).unwrap();
+    engine.tick(Duration::from_secs(52));
+    engine
+        .apply(C::RundownJumpAndGo { cue_id: opening_id })
+        .unwrap();
+    engine
+        .apply(C::RundownSelectNext { cue_id: broken_id })
+        .unwrap();
+    let fault_events = serialize_events(engine.tick(Duration::from_secs(30)).events);
+    engine.tick(Duration::from_secs(12));
+    let held_fault = engine.snapshot();
+
+    json!({
+        "cueIds": cue_ids,
+        "idle": serde_json::to_string(&json!({
+            "type": "snapshot", "revision": idle.revision, "snapshot": idle, "meters": meters,
+        })).unwrap(),
+        "goEvents": go_events,
+        "runningRefresh": serde_json::to_string(&json!({
+            "snapshot": running, "meters": meters,
+        })).unwrap(),
+        "runningSnapshot": serde_json::to_string(&json!({
+            "type": "snapshot", "revision": running.revision, "snapshot": running, "meters": meters,
+        })).unwrap(),
+        "under": under,
+        "faultEvents": fault_events,
+        "heldFault": held_fault.rundown,
+        "heldFaultRevision": held_fault.revision,
+    })
+}
+
 fn controller_script_fixture(html: &str) -> String {
     let (mut engine, program, program_layer) = layered_controller_studio();
     let snapshot: StudioSnapshot = engine.snapshot();
@@ -268,17 +399,7 @@ fn controller_script_fixture(html: &str) -> String {
         ),
     ] {
         let outcome = engine.apply(command).unwrap();
-        let frames: Vec<_> = outcome
-            .events
-            .into_iter()
-            .map(|event| {
-                serde_json::to_string(&json!({
-                    "type": "event", "revision": event.revision, "timestamp_us": event.timestamp_us,
-                    "event": event.kind,
-                }))
-                .unwrap()
-            })
-            .collect();
+        let frames = serialize_events(outcome.events);
         event_frames.insert(group.into(), json!(frames));
         if group == "overlay" {
             let state = engine.snapshot();
@@ -294,10 +415,12 @@ fn controller_script_fixture(html: &str) -> String {
     let meter_frame = serde_json::to_string(&json!({"type": "meters", "meters": meters})).unwrap();
     let refresh_response =
         serde_json::to_string(&json!({"snapshot": engine.snapshot(), "meters": meters})).unwrap();
+    let rundown = controller_rundown_fixture(&mut engine, program, snapshot.inputs[1].id, &meters);
     serde_json::to_string(&json!({
         "html": html,
         "snapshot": snapshot_frame, "events": event_frames, "tally": tally_frame,
         "meters": meter_frame, "refresh": refresh_response, "initialTally": snapshot.tally_string(),
+        "rundown": rundown,
     }))
     .unwrap()
 }
@@ -311,10 +434,10 @@ async fn controller_script_handles_real_serialized_snapshot_with_layers() {
     assert_eq!(response.status(), 200);
     let fixture = controller_script_fixture(&response.body);
     let mut node = match Command::new("node")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args([
             "--unhandled-rejections=strict",
-            "-e",
-            include_str!("controller_script.js"),
+            "tests/controller_script.js",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -402,6 +525,17 @@ async fn controller_aliases_serve_the_same_secret_free_shell_with_strict_csp() {
             "Marcar início",
             "ReplayPlayLastEventToOutput",
             "ReplayPlayAllEventsToOutput",
+            "data-view=\"rundown\"",
+            "id=\"rundown-cues\"",
+            "RundownGo",
+            "RundownHold",
+            "RundownSkip",
+            "RundownAutoAdvance",
+            "RundownStop",
+            "RundownSelectNext",
+            "Show rundown",
+            "Rundown do programa",
+            "Escaleta del programa",
         ] {
             assert!(response.body.contains(marker), "{marker}");
         }

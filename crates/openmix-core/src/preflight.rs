@@ -1,6 +1,6 @@
 //! Shared preflight diagnostics and local media relinking types.
 
-use crate::{InputId, InputRecord};
+use crate::{CueHealthIssue, CueId, InputId, InputRecord};
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -32,6 +32,7 @@ pub enum CheckCode {
     MediaInaccessible,
     MediaUnsupported,
     MediaUnchecked,
+    MediaTrimStale,
     DevicePresent,
     DeviceMissing,
     DeviceBusy,
@@ -46,6 +47,7 @@ pub enum CheckCode {
     ToolUnavailable,
     EncoderUnavailable,
     EncoderHeadroomUnknown,
+    RundownTargetMissing,
 }
 
 impl CheckCode {
@@ -56,7 +58,7 @@ impl CheckCode {
             C::MediaReadable | C::DevicePresent | C::DestinationWritable | C::ToolAvailable => {
                 Severity::Pass
             }
-            C::DiskLow => Severity::Warning,
+            C::DiskLow | C::MediaTrimStale | C::RundownTargetMissing => Severity::Warning,
             C::MediaUnchecked | C::DeviceUnknown | C::DiskUnknown | C::EncoderHeadroomUnknown => {
                 Severity::Unknown
             }
@@ -81,6 +83,7 @@ pub enum CheckTarget {
     Stream,
     Ffmpeg,
     Ffprobe,
+    RundownCue,
 }
 
 /// Explicitly typed wire data. Paths, labels and process output never cross this boundary.
@@ -106,6 +109,12 @@ pub struct CheckDetails {
     pub session_limit: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_origin: Option<ToolOrigin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cue_id: Option<CueId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rundown_issue: Option<CueHealthIssue>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -209,4 +218,47 @@ pub enum RelinkError {
     Busy,
     TimedOut,
     Protected(ProtectedRoute),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trim_stale_and_rundown_target_checks_are_nonblocking_warnings() {
+        assert_eq!(CheckCode::MediaTrimStale.severity(), Severity::Warning);
+        assert_eq!(
+            CheckCode::RundownTargetMissing.severity(),
+            Severity::Warning
+        );
+
+        let mut trim = Check::new(CheckCode::MediaTrimStale, CheckTarget::InputMedia);
+        trim.details.media_duration_ms = Some(1_250);
+        let trim_json = serde_json::to_value(&trim).unwrap();
+        assert_eq!(trim_json["code"], "media_trim_stale");
+        assert_eq!(trim_json["severity"], "warning");
+        assert_eq!(trim_json["target"], "input_media");
+        assert_eq!(trim_json["details"]["media_duration_ms"], 1_250);
+        assert!(trim_json["details"].get("cue_id").is_none());
+        assert!(trim_json["details"].get("rundown_issue").is_none());
+
+        let cue_id = CueId::new();
+        let input_id = InputId::new();
+        let mut rundown = Check::new(CheckCode::RundownTargetMissing, CheckTarget::RundownCue);
+        rundown.item_id = Some(input_id);
+        rundown.details.channel = Some(2);
+        rundown.details.cue_id = Some(cue_id);
+        rundown.details.rundown_issue = Some(CueHealthIssue::MissingInput { input_id });
+        let rundown_json = serde_json::to_value(&rundown).unwrap();
+        assert_eq!(rundown_json["code"], "rundown_target_missing");
+        assert_eq!(rundown_json["severity"], "warning");
+        assert_eq!(rundown_json["target"], "rundown_cue");
+        assert_eq!(rundown_json["details"]["channel"], 2);
+        assert_eq!(rundown_json["details"]["cue_id"], cue_id.to_string());
+        assert_eq!(
+            rundown_json["details"]["rundown_issue"]["kind"],
+            "missing_input"
+        );
+        assert!(rundown_json["details"].get("media_duration_ms").is_none());
+    }
 }

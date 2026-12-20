@@ -14,8 +14,8 @@ use crossbeam_channel::{Receiver, Sender, bounded};
 use openmix_core::preflight::ProtectedRoute;
 use openmix_core::{
     AudioBusId, CoreCommand, FrameRate, InputId, InputRecord, InputSourceConfig, InputState, MixId,
-    OutputRoutingSource, OverlayState, PlaybackState, ProductionSettings, SourceHealth,
-    StreamProtocol, StreamStatus, StudioSnapshot,
+    OutputRoutingSource, OverlayState, ProductionSettings, SourceHealth, StreamProtocol,
+    StreamStatus, StudioSnapshot,
 };
 
 use crate::{
@@ -628,7 +628,7 @@ impl SourceWorker {
                     return;
                 }
             };
-            for command in transport_changes(None, &record.playback) {
+            for command in transport_changes(None, &record) {
                 let _ = source.control(command);
             }
             if matches!(record.source, InputSourceConfig::Color { .. }) {
@@ -708,44 +708,97 @@ impl Drop for SourceWorker {
     }
 }
 
-fn transport_changes(
-    previous: Option<&PlaybackState>,
-    current: &PlaybackState,
-) -> Vec<SourceControl> {
+fn transport_changes(previous: Option<&InputRecord>, current: &InputRecord) -> Vec<SourceControl> {
     let mut updates = Vec::new();
-    if previous
-        .is_none_or(|p| (p.mark_in_ms, p.mark_out_ms) != (current.mark_in_ms, current.mark_out_ms))
-    {
-        updates.push(SourceControl::SetMarkPoints {
-            mark_in_ms: current.mark_in_ms,
-            mark_out_ms: current.mark_out_ms,
+    let prev_pb = previous.map(|p| &p.playback);
+    let curr_pb = &current.playback;
+    if let InputSourceConfig::Playlist { items, .. } = &current.source {
+        if previous.is_some_and(|p| p.source != current.source) {
+            updates.push(SourceControl::UpdatePlaylistItems(items.clone()));
+        }
+        if prev_pb.is_none_or(|p| {
+            (p.mark_in_ms, p.mark_out_ms) != (curr_pb.mark_in_ms, curr_pb.mark_out_ms)
+        }) {
+            updates.push(SourceControl::SetMarkPoints {
+                mark_in_ms: curr_pb.mark_in_ms,
+                mark_out_ms: curr_pb.mark_out_ms,
+            });
+        }
+    } else {
+        let current_trim = current.active_trim_view();
+        let trim_changed = previous.is_none_or(|p| {
+            let prev_trim = p.active_trim_view();
+            (
+                prev_trim.mark_in_ms,
+                prev_trim.mark_out_ms,
+                prev_trim.skip_segments,
+            ) != (
+                current_trim.mark_in_ms,
+                current_trim.mark_out_ms,
+                current_trim.skip_segments,
+            )
         });
+        if trim_changed {
+            updates.push(SourceControl::SetTrim {
+                mark_in_ms: current_trim.mark_in_ms,
+                mark_out_ms: current_trim.mark_out_ms,
+                skip_segments: current_trim.skip_segments.to_vec(),
+            });
+        }
     }
-    if previous.is_none_or(|p| p.loop_enabled != current.loop_enabled) {
-        updates.push(SourceControl::SetLoop(current.loop_enabled));
+    if prev_pb.is_none_or(|p| p.loop_enabled != curr_pb.loop_enabled) {
+        updates.push(SourceControl::SetLoop(curr_pb.loop_enabled));
     }
-    if previous.is_none_or(|p| p.playback_rate.to_bits() != current.playback_rate.to_bits()) {
-        updates.push(SourceControl::SetPlaybackRate(current.playback_rate));
+    if prev_pb.is_none_or(|p| p.playback_rate.to_bits() != curr_pb.playback_rate.to_bits()) {
+        updates.push(SourceControl::SetPlaybackRate(curr_pb.playback_rate));
     }
-    if let Some(index) = current.active_playlist_index
-        && previous.is_none_or(|p| p.active_playlist_index != Some(index))
+    if let Some(index) = curr_pb.active_playlist_index
+        && prev_pb.is_none_or(|p| p.active_playlist_index != Some(index))
     {
         updates.push(SourceControl::SelectPlaylistIndex(index));
     }
-    if previous.is_none_or(|p| p.position_ms != current.position_ms) {
+    if prev_pb.is_none_or(|p| p.position_ms != curr_pb.position_ms) {
         updates.push(SourceControl::Seek {
-            position_ms: current.position_ms,
+            position_ms: curr_pb.position_ms,
             mode: SeekMode::Exact,
         });
     }
-    if previous.is_none_or(|p| p.state != current.state) {
-        match current.state {
+    if prev_pb.is_none_or(|p| p.state != curr_pb.state) {
+        match curr_pb.state {
             InputState::Paused => updates.push(SourceControl::Pause),
             InputState::Running => updates.push(SourceControl::Play),
             InputState::Completed => {}
         }
     }
     updates
+}
+
+fn same_source_worker(previous: &InputSourceConfig, current: &InputSourceConfig) -> bool {
+    if previous == current {
+        return true;
+    }
+    match (previous, current) {
+        (InputSourceConfig::Call(_), InputSourceConfig::Call(_))
+        | (InputSourceConfig::WebBrowser(_), InputSourceConfig::WebBrowser(_)) => true,
+        (
+            InputSourceConfig::Playlist {
+                items: old_items,
+                shuffle: old_shuffle,
+            },
+            InputSourceConfig::Playlist {
+                items: new_items,
+                shuffle: new_shuffle,
+            },
+        ) => {
+            old_shuffle == new_shuffle
+                && old_items.len() == new_items.len()
+                && old_items
+                    .iter()
+                    .zip(new_items)
+                    .all(|(old, new)| old.path == new.path)
+        }
+        _ => false,
+    }
 }
 
 const PLAYBACK_REPORT_HISTORY: usize = 16;
@@ -756,7 +809,7 @@ struct SourceEntry {
     title_on_air: bool,
     pending: VecDeque<SourceControl>,
     reported: Option<SourceTelemetry>,
-    playback_reports: VecDeque<(InputState, u64)>,
+    playback_reports: VecDeque<(InputState, u64, Option<usize>)>,
     reported_audio: Option<bool>,
 }
 
@@ -1390,16 +1443,7 @@ impl Coordinator {
                 // A restored preset can preserve both the input ID and its
                 // source path. The previous playhead still belongs to the old show.
                 let reset_transport = new_session && record.kind().is_time_based();
-                if (!reset_transport && record.source == entry.desired.source)
-                    || matches!(
-                        (&record.source, &entry.desired.source),
-                        (InputSourceConfig::Call(_), InputSourceConfig::Call(_))
-                            | (
-                                InputSourceConfig::WebBrowser(_),
-                                InputSourceConfig::WebBrowser(_)
-                            )
-                    )
-                {
+                if !reset_transport && same_source_worker(&entry.desired.source, &record.source) {
                     sync_title(&mut entry, record, snapshot, false);
                     sync_source(&mut entry, record);
                     entry
@@ -2155,17 +2199,24 @@ fn sync_title(
 
 fn sync_source(entry: &mut SourceEntry, record: &Arc<InputRecord>) {
     let previous = &entry.desired;
-    let feedback = entry
-        .playback_reports
-        .iter()
-        .position(|report| *report == (record.playback.state, record.playback.position_ms));
-    let mut controls = transport_changes(Some(&previous.playback), &record.playback);
+    let feedback = entry.playback_reports.iter().position(|report| {
+        *report
+            == (
+                record.playback.state,
+                record.playback.position_ms,
+                record.playback.active_playlist_index,
+            )
+    });
+    let mut controls = transport_changes(Some(previous), record);
     if let Some(index) = feedback {
         entry.playback_reports.drain(..=index);
         controls.retain(|control| {
             !matches!(
                 control,
-                SourceControl::Seek { .. } | SourceControl::Play | SourceControl::Pause
+                SourceControl::Seek { .. }
+                    | SourceControl::Play
+                    | SourceControl::Pause
+                    | SourceControl::SelectPlaylistIndex(_)
             )
         });
     }
@@ -2219,12 +2270,17 @@ fn report_source(
         .as_ref()
         .is_none_or(|last| last.health != telemetry.health);
     let playback = entry.reported.as_ref().is_none_or(|last| {
-        (last.state, last.position_ms, last.duration_ms)
-            != (
-                telemetry.state,
-                telemetry.position_ms,
-                telemetry.duration_ms,
-            )
+        (
+            last.state,
+            last.position_ms,
+            last.duration_ms,
+            last.playlist_index,
+        ) != (
+            telemetry.state,
+            telemetry.position_ms,
+            telemetry.duration_ms,
+            telemetry.playlist_index,
+        )
     });
     if health
         && !matches!(entry.desired.source, InputSourceConfig::Call(_))
@@ -2245,11 +2301,21 @@ fn report_source(
         if core
             .try_send_core_in_session(
                 session_revision,
-                CoreCommand::ReportInputPlayback {
-                    id,
-                    state: telemetry.state,
-                    position_ms: telemetry.position_ms,
-                    duration_ms: telemetry.duration_ms,
+                if let Some(index) = telemetry.playlist_index {
+                    CoreCommand::ReportPlaylistPlayback {
+                        id,
+                        index,
+                        state: telemetry.state,
+                        position_ms: telemetry.position_ms,
+                        duration_ms: telemetry.duration_ms,
+                    }
+                } else {
+                    CoreCommand::ReportInputPlayback {
+                        id,
+                        state: telemetry.state,
+                        position_ms: telemetry.position_ms,
+                        duration_ms: telemetry.duration_ms,
+                    }
                 },
             )
             .is_err()
@@ -2259,9 +2325,11 @@ fn report_source(
         if entry.playback_reports.len() == PLAYBACK_REPORT_HISTORY {
             entry.playback_reports.pop_front();
         }
-        entry
-            .playback_reports
-            .push_back((telemetry.state, telemetry.position_ms));
+        entry.playback_reports.push_back((
+            telemetry.state,
+            telemetry.position_ms,
+            telemetry.playlist_index,
+        ));
     }
     if health || playback {
         entry.reported = Some(telemetry.clone());
@@ -2851,7 +2919,7 @@ mod tests {
             sync_source(&mut entry, &record);
             assert!(entry.pending.is_empty());
         }
-        assert_eq!(entry.playback_reports, [(InputState::Running, 300)]);
+        assert_eq!(entry.playback_reports, [(InputState::Running, 300, None)]);
         let playback = &mut Arc::make_mut(&mut record).playback;
         playback.position_ms = 25;
         sync_source(&mut entry, &record);
@@ -2862,5 +2930,112 @@ mod tests {
                 mode: SeekMode::Exact,
             })
         );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn trim_and_playlist_item_edits_sync_in_place_without_restarting_worker() {
+        use openmix_core::{PlaylistEntry, SkipSegment};
+        let mut core = openmix_core::StudioEngine::new(ProductionSettings::default());
+        let file_id = InputId::new();
+        let playlist_id = InputId::new();
+        for (id, source) in [
+            (
+                file_id,
+                InputSourceConfig::VideoFile {
+                    path: "clip.mp4".into(),
+                },
+            ),
+            (
+                playlist_id,
+                InputSourceConfig::Playlist {
+                    items: vec![
+                        PlaylistEntry::new("a.mp4", "A", 1_000),
+                        PlaylistEntry::new("b.mp4", "B", 1_000),
+                    ],
+                    shuffle: false,
+                },
+            ),
+        ] {
+            core.apply(CoreCommand::AddInput {
+                id: Some(id),
+                title: "Media".into(),
+                short_title: None,
+                category: openmix_core::InputCategory::default(),
+                source,
+                insert_at: None,
+                auto_assign_bus: true,
+            })
+            .unwrap();
+        }
+        let mut coordinator = Coordinator::new(
+            VideoEngineBuilder::new(),
+            core.state(),
+            OutputSinkConfig::default(),
+            bounded(32).0,
+            Arc::default(),
+        );
+        let initial = core.snapshot();
+        coordinator.sync_sources(&initial, false);
+        let file_frame = coordinator.sources[&file_id].worker.frame.clone();
+        let playlist_frame = coordinator.sources[&playlist_id].worker.frame.clone();
+
+        let mut updated = initial.clone();
+        let skip = SkipSegment {
+            start_ms: 200,
+            end_ms: 400,
+            label: Some("dead".into()),
+        };
+        for record in &mut updated.inputs {
+            let record = Arc::make_mut(record);
+            if record.id == file_id {
+                record.playback.mark_in_ms = Some(100);
+                record.playback.mark_out_ms = Some(900);
+                record.playback.skip_segments = vec![skip.clone()];
+            } else if record.id == playlist_id
+                && let InputSourceConfig::Playlist { items, .. } = &mut record.source
+            {
+                items[0].mark_in_ms = Some(150);
+                items[0].skip_segments = vec![skip.clone()];
+            }
+        }
+        coordinator.sync_sources(&updated, false);
+        assert!(Arc::ptr_eq(
+            &file_frame,
+            &coordinator.sources[&file_id].worker.frame
+        ));
+        assert!(Arc::ptr_eq(
+            &playlist_frame,
+            &coordinator.sources[&playlist_id].worker.frame
+        ));
+        assert!(matches!(
+            coordinator.sources.get_mut(&file_id).unwrap().pending.pop_front(),
+            Some(SourceControl::SetTrim {
+                mark_in_ms: Some(100),
+                mark_out_ms: Some(900),
+                skip_segments,
+            }) if skip_segments == [skip.clone()]
+        ));
+        assert!(matches!(
+            coordinator.sources.get_mut(&playlist_id).unwrap().pending.pop_front(),
+            Some(SourceControl::UpdatePlaylistItems(items))
+                if items[0].mark_in_ms == Some(150) && items[0].skip_segments == [skip]
+        ));
+
+        // Relinking a playlist entry path recreates the worker cleanly.
+        let mut relinked = updated;
+        for record in &mut relinked.inputs {
+            let record = Arc::make_mut(record);
+            if record.id == playlist_id
+                && let InputSourceConfig::Playlist { items, .. } = &mut record.source
+            {
+                items[0].path = "a-relinked.mp4".into();
+            }
+        }
+        coordinator.sync_sources(&relinked, false);
+        assert!(!Arc::ptr_eq(
+            &playlist_frame,
+            &coordinator.sources[&playlist_id].worker.frame
+        ));
     }
 }

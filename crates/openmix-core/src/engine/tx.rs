@@ -7,7 +7,7 @@ use crate::ids::{InputId, MixId};
 
 /// Collects the side effects of one `apply()` / `tick()` call. Nothing collected
 /// here is visible until `StudioEngine::commit` stamps it with the new revision.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct Tx {
     pub(super) events: Vec<StudioEventKind>,
     pub(super) audio: Vec<AudioControlDelta>,

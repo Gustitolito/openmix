@@ -14,7 +14,7 @@ OpenMix follows [Semantic Versioning](https://semver.org/) and enforces frozen `
 
 ---
 
-## Next Up — `v1.1.0` (Experience, Localization & Operational Safety)
+## Shipped — `v1.1.0` (Experience, Localization & Operational Safety)
 
 *Foundation release: establish full multilingual UX, audit and polish the Desktop & Web interfaces, harden live operational safety and crash recovery, and publish through native package managers.*
 
@@ -27,13 +27,13 @@ OpenMix follows [Semantic Versioning](https://semver.org/) and enforces frozen `
 
 ---
 
-## Planned — `v1.2.0` (Fast Media Trim/Cue Editor, Live Show Rundown & Companion)
+## Shipped — `v1.2.0` (Fast Media Trim/Cue Editor, Live Show Rundown & Companion)
 
 *Operator workflow acceleration: non-destructive clip trimming on inputs, structured live show rundowns, and native hardware deck control.*
 
-- [ ] **Per-Entry Non-Destructive Trim & Cue Editor:** Per-item Mark In/Out, skip segments (trimming black frames or dead air without re-encoding), cue/chapter points, bundled-LGPL FFmpeg automatic black-frame & silence detection, and explicit export modes distinguishing instant keyframe-aligned stream copy (`-c copy`) from frame-accurate re-encode with audio fade-in/out.
-- [ ] **Live Show Rundown Engine:** Operator-driven segment rundown (`GO` / `HOLD` / `SKIP` / `Auto-Advance`), planned vs. elapsed & over/under timers shared across Desktop UI, Multiview HUD, and Web Controller, built on a validated cue model designed to be shared with 24/7 Playout.
-- [ ] **Bitfocus Companion & Stream Deck Integration:** Official Companion module leveraging OpenMix's TCP Tally/Activators (`:8099`) and HTTP/JSON v1 API with rich feedback, preset banks, and dynamic variables.
+- [x] **Per-Entry Non-Destructive Trim & Cue Editor (#25):** Per-item Mark In/Out, skip segments (trimming black frames or dead air without re-encoding), cue/chapter points, bundled-LGPL FFmpeg automatic black-frame & silence detection, and explicit export modes distinguishing instant keyframe-aligned stream copy (`-c copy`) from frame-accurate re-encode with audio fade-in/out.
+- [x] **Live Show Rundown Engine (#26):** Operator-driven segment rundown (`GO` / `HOLD` / `SKIP` / `Auto-Advance`), planned vs. elapsed & over/under timers shared across Desktop UI, Multiview HUD, and Web Controller, built on a validated cue model designed to be shared with 24/7 Playout.
+- [x] **Bitfocus Companion & Stream Deck Integration (#27):** Official Companion module leveraging OpenMix's TCP Tally/Activators (`:8099`) and HTTP/JSON v1 API with rich feedback, preset banks, and dynamic variables.
 
 ---
 

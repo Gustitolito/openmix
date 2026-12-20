@@ -66,6 +66,10 @@ pub enum StudioEventKind {
         state: InputState,
         position_ms: u64,
     },
+    PlaylistEntryCompleted {
+        id: InputId,
+        index: usize,
+    },
     InputPlaybackCompleted {
         id: InputId,
     },
@@ -132,6 +136,21 @@ pub enum StudioEventKind {
     },
     DynamicSlotChanged {
         dynamic_slot: DynamicSlot,
+    },
+    RundownUpdated,
+    RundownStateChanged {
+        status: crate::RundownStatus,
+        active_cue_id: Option<crate::CueId>,
+        next_cue_id: Option<crate::CueId>,
+        auto_advance_enabled: bool,
+    },
+    RundownCueExecuted {
+        cue_id: crate::CueId,
+        auto_advanced: bool,
+    },
+    RundownFaultRaised {
+        cue_id: Option<crate::CueId>,
+        fault: crate::RundownFaultKind,
     },
     PresetDirtyChanged {
         dirty: bool,

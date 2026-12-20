@@ -146,7 +146,16 @@ fn schema_declares_the_serialized_top_level_fields_and_legacy_defaults() {
         "https://json-schema.org/draft/2020-12/schema"
     );
     let baseline: Value = serde_json::from_str(MINIMAL_JSON).unwrap();
-    let serialized = serde_json::to_value(StudioPreset::from_json(MINIMAL_JSON).unwrap()).unwrap();
+    let mut preset = StudioPreset::from_json(MINIMAL_JSON).unwrap();
+    assert!(
+        serde_json::to_value(&preset)
+            .unwrap()
+            .get("rundown")
+            .is_none()
+    );
+    preset.rundown.name = "Studio A".into();
+    let serialized = serde_json::to_value(preset).unwrap();
+    assert_eq!(serialized["rundown"]["name"], "Studio A");
     let expected_properties: Vec<_> = serialized.as_object().unwrap().keys().collect();
     let properties: Vec<_> = schema["properties"].as_object().unwrap().keys().collect();
     assert_eq!(properties, expected_properties);

@@ -1,0 +1,41 @@
+{
+  "name": "companion-module-openmix",
+  "version": "1.2.0",
+  "description": "Official Bitfocus Companion module for OpenMix live video switcher (HTTP/JSON v1 + TCP Tally/Activators)",
+  "type": "module",
+  "private": true,
+  "license": "Apache-2.0",
+  "main": "src/main.js",
+  "engines": {
+    "node": "^22.20 || ^26.5"
+  },
+  "files": [
+    "companion/",
+    "src/",
+    "README.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Gustitolito/openmix.git",
+    "directory": "companion"
+  },
+  "bugs": {
+    "url": "https://github.com/Gustitolito/openmix/issues"
+  },
+  "keywords": [
+    "bitfocus",
+    "companion",
+    "companion-module",
+    "openmix",
+    "video-switcher",
+    "tally",
+    "stream-deck"
+  ],
+  "dependencies": {
+    "@companion-module/base": "2.2.2"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "check": "node --check src/constants.js && node --check src/config.js && node --check src/http-client.js && node --check src/tcp-client.js && node --check src/state.js && node --check src/variables.js && node --check src/feedbacks.js && node --check src/actions.js && node --check src/presets.js && node --check src/controller.js && node --check src/main.js"
+  }
+}

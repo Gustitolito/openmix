@@ -1234,10 +1234,18 @@ fn egress_transport(
                 "-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "160k", "-ac", "2",
             ]);
     }
+    let probe = HwAccelProbe::new(backend.clone());
+    let codec = VideoCodec::H264;
+    let encoder = HwAccelProbe::encoder_candidates(EncoderPreference::AutoHw, codec)
+        .into_iter()
+        .find_map(|kind| probe.verify_encoder(kind, codec, &AtomicBool::new(false)))
+        .expect("the SRT fixture requires a working H.264 encoder");
+    cmd.args(["-t", "3", "-c:v", encoder]);
+    if encoder == "libx264" {
+        cmd.args(["-preset", "veryfast"]);
+    }
     let status = cmd
-        .args([
-            "-t", "3", "-c:v", "libx264", "-preset", "veryfast", "-g", "120", "-bf", "0",
-        ])
+        .args(["-g", "120", "-bf", "0"])
         .args(["-b:v", "6000k", "-maxrate", "6000k", "-bufsize", "12000k"])
         .args(["-f", "mpegts", "-mpegts_flags", "+resend_headers"])
         .args(["-pcr_period", "20", "-muxdelay", "0"])
@@ -1460,11 +1468,7 @@ fn vid_18_playlist_selection_and_engine_shutdown() {
     std::fs::write(&slide, png(45)).unwrap();
     let items = [blue, slide, other]
         .into_iter()
-        .map(|path| PlaylistEntry {
-            path: path.to_string_lossy().into_owned(),
-            title: "Item".into(),
-            duration_ms: 500,
-        })
+        .map(|path| PlaylistEntry::new(path.to_string_lossy().into_owned(), "Item", 500))
         .collect();
     let id = InputId::new();
     let mut core = openmix_core::StudioEngine::new(production(FPS_30));
@@ -1521,11 +1525,10 @@ fn vid_18_playlist_selection_and_engine_shutdown() {
             .as_ref()
             .is_some_and(|frame| frame.alpha == AlphaMode::Straight)
     });
-    assert!(
-        feedback.0.lock().iter().any(
-            |cmd| matches!(cmd, CoreCommand::ReportInputPlayback { id: got, .. } if *got == id)
-        )
-    );
+    assert!(feedback.0.lock().iter().any(|cmd| matches!(
+        cmd,
+        CoreCommand::ReportPlaylistPlayback { id: got, index: 1, .. } if *got == id
+    )));
     let start = Instant::now();
     engine.shutdown();
     assert!(
@@ -1533,4 +1536,632 @@ fn vid_18_playlist_selection_and_engine_shutdown() {
         "shutdown took {:?}",
         start.elapsed()
     );
+}
+
+#[derive(Debug, Default)]
+struct RecordingAudioState {
+    samples: Vec<f32>,
+    channels: u8,
+    flushes: u64,
+}
+
+#[derive(Debug, Default)]
+struct RecordingAudioBridge(Arc<Mutex<RecordingAudioState>>);
+
+#[derive(Debug)]
+struct RecordingAudioIngest {
+    id: InputId,
+    rate: u32,
+    channels: u8,
+    state: Arc<Mutex<RecordingAudioState>>,
+}
+
+impl AudioBridgeFactory for RecordingAudioBridge {
+    fn attach_input_ingest(
+        &self,
+        input_id: InputId,
+        source_sample_rate: u32,
+        channels: u8,
+    ) -> Option<Box<dyn AudioIngestStream>> {
+        self.0.lock().channels = channels;
+        Some(Box::new(RecordingAudioIngest {
+            id: input_id,
+            rate: source_sample_rate,
+            channels,
+            state: self.0.clone(),
+        }))
+    }
+
+    fn attach_bus_tap(&self, _: openmix_core::AudioBusId) -> Option<Box<dyn AudioBusTap>> {
+        None
+    }
+}
+
+impl AudioIngestStream for RecordingAudioIngest {
+    fn push_interleaved(&mut self, samples: &[f32]) -> usize {
+        let ch = usize::from(self.channels.max(1));
+        let frames = samples.len() / ch;
+        self.state
+            .lock()
+            .samples
+            .extend_from_slice(&samples[..frames * ch]);
+        frames
+    }
+    fn available_frames(&self) -> usize {
+        48_000
+    }
+    fn capacity_frames(&self) -> usize {
+        48_000
+    }
+    fn sample_rate(&self) -> u32 {
+        self.rate
+    }
+    fn channels(&self) -> u8 {
+        self.channels
+    }
+    fn input_id(&self) -> InputId {
+        self.id
+    }
+    fn flush(&mut self) {
+        self.state.lock().flushes += 1;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BandColor {
+    Red,
+    Green,
+    Black,
+    Blue,
+    White,
+    Other,
+}
+
+fn classify_band_color(frame: &VideoFrame) -> BandColor {
+    let [r, g, b, _] = rgb(frame, 32, 32);
+    if r > 170 && g < 70 && b < 70 {
+        BandColor::Red
+    } else if g > 170 && r < 70 && b < 70 {
+        BandColor::Green
+    } else if b > 170 && r < 70 && g < 70 {
+        BandColor::Blue
+    } else if r < 40 && g < 40 && b < 40 {
+        BandColor::Black
+    } else if r > 200 && g > 200 && b > 200 {
+        BandColor::White
+    } else {
+        BandColor::Other
+    }
+}
+
+fn tone_amplitude_hz(samples: &[f32], channels: usize, freq_hz: f64) -> f64 {
+    let frames = samples.len() / channels;
+    if frames == 0 {
+        return 0.0;
+    }
+    let mut re = 0.0_f64;
+    let mut im = 0.0_f64;
+    let step = std::f64::consts::TAU * freq_hz / 48_000.0;
+    for (i, frame) in samples.chunks_exact(channels).enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let phase = step * i as f64;
+        let sample = f64::from(frame[0]);
+        re += sample * phase.cos();
+        im += sample * phase.sin();
+    }
+    #[allow(clippy::cast_precision_loss)]
+    {
+        2.0 * (re * re + im * im).sqrt() / frames as f64
+    }
+}
+
+fn max_window_tone_hz(samples: &[f32], channels: usize, window_frames: usize, freq_hz: f64) -> f64 {
+    let stride = window_frames * channels;
+    if samples.len() < stride {
+        return tone_amplitude_hz(samples, channels, freq_hz);
+    }
+    samples
+        .chunks_exact(stride)
+        .map(|chunk| tone_amplitude_hz(chunk, channels, freq_hz))
+        .fold(0.0_f64, f64::max)
+}
+
+fn max_sample_step(samples: &[f32], channels: usize) -> f32 {
+    let mut max_delta = 0.0_f32;
+    let mut prev: Option<&[f32]> = None;
+    for frame in samples.chunks_exact(channels) {
+        if let Some(last) = prev {
+            for (&a, &b) in last.iter().zip(frame) {
+                max_delta = max_delta.max((b - a).abs());
+            }
+        }
+        prev = Some(frame);
+    }
+    max_delta
+}
+
+/// Generates a 2.0 s, 25 fps, 64x64 MKV (mpeg4 + 48 kHz stereo `pcm_s16le`):
+/// - `[0, 400)` ms: Red + 4000 Hz
+/// - `[400, 800)` ms: Green + 440 Hz
+/// - `[800, 1200)` ms: Black + 4000 Hz
+/// - `[1200, 1600)` ms: Blue + 440 Hz
+/// - `[1600, 2000)` ms: White + 4000 Hz
+fn banded_av_fixture(backend: &FfmpegCliBackend, dir: &Fixture, name: &str) -> PathBuf {
+    let out = dir.path().join(name);
+    let mut cmd = backend.ffmpeg();
+    let result = crate::ffmpeg::capture(
+        cmd.args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0xff0000:s=64x64:r=25:d=0.4",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x00ff00:s=64x64:r=25:d=0.4",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x000000:s=64x64:r=25:d=0.4",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x0000ff:s=64x64:r=25:d=0.4",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0xffffff:s=64x64:r=25:d=0.4",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=4000:sample_rate=48000:duration=0.4",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=0.4",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=4000:sample_rate=48000:duration=0.4",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=0.4",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=4000:sample_rate=48000:duration=0.4",
+            "-filter_complex",
+            "[0:v][1:v][2:v][3:v][4:v]concat=n=5:v=1:a=0[v];[5:a][6:a][7:a][8:a][9:a]concat=n=5:v=0:a=1,volume=5,aformat=channel_layouts=stereo[a]",
+            "-map",
+            "[v]",
+            "-map",
+            "[a]",
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "2",
+            "-g",
+            "5",
+            "-bf",
+            "0",
+            "-threads:v",
+            "1",
+            "-c:a",
+            "pcm_s16le",
+        ])
+        .arg(&out),
+        Duration::from_secs(10),
+        &AtomicBool::new(false),
+    );
+    assert!(result.is_some(), "banded AV fixture encode failed");
+    out
+}
+
+/// Generates a 1.6 s, 48 kHz stereo PCM WAV:
+/// - `[0, 400)` ms: 440 Hz
+/// - `[400, 800)` ms: 4000 Hz
+/// - `[800, 1200)` ms: 440 Hz
+/// - `[1200, 1600)` ms: 4000 Hz
+fn banded_audio_fixture(backend: &FfmpegCliBackend, dir: &Fixture, name: &str) -> PathBuf {
+    let out = dir.path().join(name);
+    let mut cmd = backend.ffmpeg();
+    let result = crate::ffmpeg::capture(
+        cmd.args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=0.4",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=4000:sample_rate=48000:duration=0.4",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=0.4",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=4000:sample_rate=48000:duration=0.4",
+            "-filter_complex",
+            "[0:a][1:a][2:a][3:a]concat=n=4:v=0:a=1,volume=5,aformat=channel_layouts=stereo[a]",
+            "-map",
+            "[a]",
+            "-c:a",
+            "pcm_s16le",
+        ])
+        .arg(&out),
+        Duration::from_secs(10),
+        &AtomicBool::new(false),
+    );
+    assert!(result.is_some(), "banded audio fixture encode failed");
+    out
+}
+
+fn poll_dt(source: &mut dyn VideoSource, dt_us: u64) -> Option<Arc<VideoFrame>> {
+    source.poll_frame(ClockTick {
+        tick_index: 0,
+        pts: crate::synthetic::ZERO_PTS,
+        dt_us,
+        missed_ticks: 0,
+    })
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn vid_20_media_trim_skip_seek_and_loop_eliminate_bleed_with_audio_ramps() {
+    let Some(backend) = ffmpeg() else {
+        return;
+    };
+    let dir = Fixture::new();
+    let path = banded_av_fixture(&backend, &dir, "banded.mkv");
+    let audio = Arc::new(RecordingAudioBridge::default());
+    let mut source = MediaFileSource::open(
+        InputId::new(),
+        path.to_str().unwrap(),
+        backend,
+        Arc::new(FrameBufferPool::default()),
+    )
+    .unwrap()
+    .with_audio_bridge(Some(audio.clone()));
+
+    let skip = openmix_core::SkipSegment {
+        start_ms: 800,
+        end_ms: 1_200,
+        label: Some("black".into()),
+    };
+    source
+        .control(SourceControl::SetTrim {
+            mark_in_ms: Some(400),
+            mark_out_ms: Some(1_600),
+            skip_segments: vec![skip],
+        })
+        .unwrap();
+    assert_eq!(source.telemetry().position_ms, 400);
+    source.control(SourceControl::Play).unwrap();
+
+    let mut colors = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while source.telemetry().state != InputState::Completed {
+        assert!(Instant::now() < deadline, "trimmed playback stalled");
+        if source.telemetry().health != SourceHealth::Ready {
+            if let Some(frame) = poll_dt(&mut source, 0) {
+                colors.push(classify_band_color(&frame));
+            }
+            thread::sleep(Duration::from_millis(4));
+            continue;
+        }
+        if let Some(frame) = poll_dt(&mut source, 40_000) {
+            colors.push(classify_band_color(&frame));
+        }
+        thread::sleep(Duration::from_millis(6));
+    }
+    assert_eq!(source.telemetry().state, InputState::Completed);
+    assert_eq!(source.telemetry().position_ms, 1_600);
+    assert!(
+        colors.contains(&BandColor::Green),
+        "expected green band: {colors:?}"
+    );
+    assert!(
+        colors.contains(&BandColor::Blue),
+        "expected blue band: {colors:?}"
+    );
+    assert!(
+        !colors
+            .iter()
+            .any(|c| matches!(c, BandColor::Red | BandColor::Black | BandColor::White)),
+        "skipped or trimmed frame leaked: {colors:?}"
+    );
+    let final_frame = poll_dt(&mut source, 40_000).expect("completed holds final valid frame");
+    assert_eq!(classify_band_color(&final_frame), BandColor::Blue);
+
+    let pcm = audio.0.lock().samples.clone();
+    assert!(
+        pcm.len() >= 20_000 * 2 && pcm.len() <= 44_000 * 2,
+        "unexpected PCM frame count: {}",
+        pcm.len() / 2
+    );
+    assert!(
+        pcm[0].abs() <= 1e-4,
+        "fade-in must start near zero: {}",
+        pcm[0]
+    );
+    assert!(
+        pcm[pcm.len() - 2].abs() <= 1e-4,
+        "fade-out must end near zero: {}",
+        pcm[pcm.len() - 2]
+    );
+    assert!(
+        max_window_tone_hz(&pcm, 2, 960, 440.0) > 0.25,
+        "expected playable 440 Hz tone"
+    );
+    assert!(
+        max_window_tone_hz(&pcm, 2, 960, 4_000.0) < 0.08,
+        "skipped/trimmed 4000 Hz tone leaked into PCM"
+    );
+    assert!(
+        max_sample_step(&pcm, 2) < 0.08,
+        "audible click discontinuity detected: {}",
+        max_sample_step(&pcm, 2)
+    );
+
+    // Seeking inside the skipped span snaps forward to skip.end_ms (1200 ms, Blue).
+    source
+        .control(SourceControl::Seek {
+            position_ms: 950,
+            mode: SeekMode::Exact,
+        })
+        .unwrap();
+    assert_eq!(source.telemetry().position_ms, 1_200);
+    wait_for(|| {
+        let frame = poll_dt(&mut source, 0);
+        source.telemetry().health == SourceHealth::Ready
+            && frame.is_some_and(|frame| classify_band_color(&frame) == BandColor::Blue)
+    });
+    assert!(audio.0.lock().flushes >= 1);
+
+    // Looping wraps cleanly back to 400 ms (Green) without skipped frames or audio clicks.
+    audio.0.lock().samples.clear();
+    source.control(SourceControl::SetLoop(true)).unwrap();
+    source.control(SourceControl::Restart).unwrap();
+    let mut saw_green_first = false;
+    let mut saw_blue = false;
+    let mut saw_green_after_wrap = false;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !saw_green_after_wrap {
+        assert!(Instant::now() < deadline, "loop wrap test stalled");
+        let dt = if source.telemetry().health == SourceHealth::Ready {
+            40_000
+        } else {
+            0
+        };
+        if let Some(frame) = poll_dt(&mut source, dt) {
+            let color = classify_band_color(&frame);
+            assert!(
+                !matches!(color, BandColor::Red | BandColor::Black | BandColor::White),
+                "leaked forbidden band during loop: {color:?}"
+            );
+            if color == BandColor::Green && !saw_blue {
+                saw_green_first = true;
+            } else if color == BandColor::Blue && saw_green_first {
+                saw_blue = true;
+            } else if color == BandColor::Green && saw_blue {
+                saw_green_after_wrap = true;
+            }
+        }
+        thread::sleep(Duration::from_millis(6));
+    }
+    let loop_pcm = audio.0.lock().samples.clone();
+    assert!(max_window_tone_hz(&loop_pcm, 2, 960, 4_000.0) < 0.08);
+    assert!(max_sample_step(&loop_pcm, 2) < 0.08);
+    source.shutdown();
+}
+
+#[test]
+fn vid_21_audio_only_trim_skip_loop_and_click_free_ramps() {
+    let Some(backend) = ffmpeg() else {
+        return;
+    };
+    let dir = Fixture::new();
+    let wav = banded_audio_fixture(&backend, &dir, "banded.wav");
+    let audio = Arc::new(RecordingAudioBridge::default());
+    let mut source = MediaFileSource::open(
+        InputId::new(),
+        wav.to_str().unwrap(),
+        backend,
+        Arc::new(FrameBufferPool::default()),
+    )
+    .unwrap()
+    .with_audio_bridge(Some(audio.clone()));
+    assert!(!source.capabilities().has_video);
+    assert!(source.capabilities().has_audio);
+
+    source
+        .control(SourceControl::SetTrim {
+            mark_in_ms: None,
+            mark_out_ms: Some(1_200),
+            skip_segments: vec![openmix_core::SkipSegment {
+                start_ms: 400,
+                end_ms: 800,
+                label: Some("tone".into()),
+            }],
+        })
+        .unwrap();
+    source.control(SourceControl::Play).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while source.telemetry().state != InputState::Completed {
+        assert!(Instant::now() < deadline, "audio-only playback stalled");
+        assert!(poll_dt(&mut source, 20_000).is_none());
+        thread::sleep(Duration::from_millis(4));
+    }
+    assert_eq!(source.telemetry().position_ms, 1_200);
+    let pcm = audio.0.lock().samples.clone();
+    assert!(
+        pcm.len() >= 30_000 * 2 && pcm.len() <= 42_000 * 2,
+        "unexpected audio-only PCM frame count: {}",
+        pcm.len() / 2
+    );
+    assert!(pcm[pcm.len() - 2].abs() <= 1e-4);
+    assert!(max_window_tone_hz(&pcm, 2, 960, 440.0) > 0.25);
+    assert!(max_window_tone_hz(&pcm, 2, 960, 4_000.0) < 0.08);
+    assert!(max_sample_step(&pcm, 2) < 0.08);
+
+    // Loop mode wraps back to 0 ms without audio bleed or clicks.
+    audio.0.lock().samples.clear();
+    source.control(SourceControl::SetLoop(true)).unwrap();
+    source.control(SourceControl::Restart).unwrap();
+    let mut wrapped = false;
+    let mut max_pos = 0;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !wrapped {
+        assert!(Instant::now() < deadline, "audio-only loop stalled");
+        let _ = poll_dt(&mut source, 20_000);
+        let pos = source.telemetry().position_ms;
+        if pos >= 800 {
+            max_pos = max_pos.max(pos);
+        } else if max_pos >= 800 && pos < 400 {
+            wrapped = true;
+        }
+        thread::sleep(Duration::from_millis(4));
+    }
+    let loop_pcm = audio.0.lock().samples.clone();
+    assert!(max_window_tone_hz(&loop_pcm, 2, 960, 4_000.0) < 0.08);
+    assert!(max_sample_step(&loop_pcm, 2) < 0.08);
+    source.shutdown();
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn vid_22_playlist_per_entry_trim_audio_only_and_still_reconfig() {
+    let Some(backend) = ffmpeg() else {
+        return;
+    };
+    let dir = Fixture::new();
+    let av = banded_av_fixture(&backend, &dir, "av.mkv");
+    let wav = banded_audio_fixture(&backend, &dir, "audio.wav");
+    let slide = dir.path().join("slide.png");
+    std::fs::write(&slide, png(123)).unwrap();
+
+    let mut entry0 = PlaylistEntry::new(av.to_string_lossy().into_owned(), "Clip 1", 2_000);
+    entry0.mark_in_ms = Some(400);
+    entry0.mark_out_ms = Some(1_600);
+    entry0.skip_segments = vec![openmix_core::SkipSegment {
+        start_ms: 800,
+        end_ms: 1_200,
+        label: Some("black".into()),
+    }];
+
+    let mut entry1 = PlaylistEntry::new(wav.to_string_lossy().into_owned(), "Audio", 1_600);
+    entry1.mark_in_ms = Some(0);
+    entry1.mark_out_ms = Some(1_200);
+    entry1.skip_segments = vec![openmix_core::SkipSegment {
+        start_ms: 400,
+        end_ms: 800,
+        label: Some("tone".into()),
+    }];
+
+    let mut entry2 = PlaylistEntry::new(slide.to_string_lossy().into_owned(), "Slide", 200);
+    entry2.skip_segments = vec![openmix_core::SkipSegment {
+        start_ms: 40,
+        end_ms: 120,
+        label: Some("ignored".into()),
+    }];
+
+    // Entry 3 leaves per-entry marks unset so input-level fallback marks govern it exclusively.
+    let entry3 = PlaylistEntry::new(av.to_string_lossy().into_owned(), "Clip 2", 2_000);
+
+    let audio = Arc::new(RecordingAudioBridge::default());
+    let mut playlist = PlaylistSource::open_with(crate::ffmpeg::PlaylistOpen {
+        id: InputId::new(),
+        items: vec![entry0, entry1, entry2, entry3],
+        shuffle: false,
+        backend,
+        pool: Arc::new(FrameBufferPool::default()),
+        audio: Some(audio.clone()),
+        reference: None,
+        cancel: Arc::new(AtomicBool::new(false)),
+        decoder: HwDecoderKind::Software,
+        events: None,
+    })
+    .unwrap();
+
+    // Input-level fallback marks (Blue band only: [1200, 1600)) must NOT override entry 0 or 1.
+    playlist
+        .control(SourceControl::SetMarkPoints {
+            mark_in_ms: Some(1_200),
+            mark_out_ms: Some(1_600),
+        })
+        .unwrap();
+    assert_eq!(playlist.telemetry().position_ms, 400);
+    playlist.control(SourceControl::Play).unwrap();
+
+    let mut entry0_colors = Vec::new();
+    let mut entry3_colors = Vec::new();
+    let mut saw_audio_only = false;
+    let mut saw_still = false;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while playlist.telemetry().state != InputState::Completed {
+        assert!(
+            Instant::now() < deadline,
+            "playlist stalled at index {}: {:?}",
+            playlist.selected_index(),
+            playlist.telemetry()
+        );
+        let index = playlist.selected_index();
+        let caps = playlist.capabilities();
+        let dt = if index == 1 {
+            saw_audio_only |= !caps.has_video && caps.has_audio;
+            20_000
+        } else if index == 2 {
+            saw_still = true;
+            40_000
+        } else if playlist.telemetry().health == SourceHealth::Ready {
+            40_000
+        } else {
+            0
+        };
+        if let Some(frame) = poll_dt(&mut playlist, dt) {
+            if index == 0 {
+                entry0_colors.push(classify_band_color(&frame));
+            } else if index == 3 {
+                entry3_colors.push(classify_band_color(&frame));
+            }
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(playlist.selected_index(), 3);
+    assert!(
+        saw_audio_only,
+        "expected audio-only reconfiguration on entry 1"
+    );
+    assert!(saw_still, "expected still-image entry 2");
+    assert!(entry0_colors.contains(&BandColor::Green));
+    assert!(entry0_colors.contains(&BandColor::Blue));
+    assert!(
+        !entry0_colors
+            .iter()
+            .any(|c| matches!(c, BandColor::Red | BandColor::Black | BandColor::White)),
+        "entry 0 leaked skipped/trimmed frame: {entry0_colors:?}"
+    );
+    assert!(entry3_colors.contains(&BandColor::Blue));
+    assert!(
+        entry3_colors.iter().all(|c| *c == BandColor::Blue),
+        "entry 3 should inherit fallback marks [1200, 1600) only: {entry3_colors:?}"
+    );
+    let pcm = audio.0.lock().samples.clone();
+    assert!(max_window_tone_hz(&pcm, 2, 960, 440.0) > 0.25);
+    assert!(
+        max_window_tone_hz(&pcm, 2, 960, 4_000.0) < 0.08,
+        "playlist leaked skipped/trimmed audio"
+    );
+    assert!(max_sample_step(&pcm, 2) < 0.08);
+    playlist.shutdown();
 }

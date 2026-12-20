@@ -1,7 +1,10 @@
 //! Multiview layouts, gap-free integer cell partitioning, the embedded procedural
 //! 5x7 glyph atlas, and allocation-free HUD quad primitives.
 
-use openmix_core::{AudioBusId, InputId, MixId, StereoMeterReading};
+use openmix_core::{
+    AudioBusId, InputId, InputRecord, InputSourceConfig, InputState, MixId, RundownStatus,
+    StereoMeterReading,
+};
 
 use crate::color::hex_to_linear;
 use crate::uniforms::HudInstanceRecord;
@@ -25,6 +28,10 @@ pub const COLOR_METER_YELLOW: u32 = 0x00FD_D835;
 pub const COLOR_METER_RED: u32 = 0x00E5_3935;
 /// Overlay channel badge colors (`Ch1..Ch4`).
 pub const COLOR_OVERLAY: [u32; 4] = [0x00FB_8C00, 0x001E_88E5, 0x0000_ACC1, 0x008E_24AA];
+/// Broadcast amber for a held rundown status badge.
+pub const COLOR_RUNDOWN_HOLD: u32 = 0x00D9_7706;
+/// Maximum sanitized ASCII characters copied from a rundown cue title into the HUD strip.
+pub const MAX_RUNDOWN_HUD_TITLE_CHARS: usize = 48;
 
 /// Multiview monitor wall arrangement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -162,6 +169,8 @@ pub struct MultiviewConfig {
     pub show_audio_meters: bool,
     pub show_tally_borders: bool,
     pub show_safe_guides: bool,
+    /// Shows the live show rundown HUD strip while a rundown is active (`Running` or `Held`).
+    pub show_rundown: bool,
     pub program_meter_bus: AudioBusId,
 }
 
@@ -174,6 +183,7 @@ impl Default for MultiviewConfig {
             show_audio_meters: true,
             show_tally_borders: true,
             show_safe_guides: true,
+            show_rundown: true,
             program_meter_bus: AudioBusId::Master,
         }
     }
@@ -306,6 +316,142 @@ pub fn write_decimal(mut value: u64, buf: &mut [u8; 8]) -> usize {
         buf[i] = rev[n - 1 - i];
     }
     len
+}
+
+/// Remaining playable milliseconds for a media input (honoring active playlist
+/// entry precedence, `mark_in_ms`, `mark_out_ms`, and `skip_segments`), or `None`
+/// when the input has no bounded end point.
+#[must_use]
+pub fn media_playable_remaining_ms(record: &InputRecord) -> Option<u64> {
+    let duration_ms = match &record.source {
+        InputSourceConfig::Playlist { items, .. } => {
+            if record.playback.duration_ms > 0 {
+                record.playback.duration_ms
+            } else {
+                let index = record.playback.active_playlist_index.unwrap_or(0);
+                items.get(index).map_or(0, |entry| entry.duration_ms)
+            }
+        }
+        _ => record.playback.duration_ms,
+    };
+    let view = record.active_trim_view();
+    let (in_ms, out_ms) = view.bounds(duration_ms);
+    if out_ms == 0 {
+        return None;
+    }
+    if record.playback.state == InputState::Completed || record.playback.position_ms >= out_ms {
+        return Some(0);
+    }
+    let pos = record.playback.position_ms.max(in_ms);
+    let skipped = view
+        .skip_segments
+        .iter()
+        .map(|s| s.end_ms.min(out_ms).saturating_sub(s.start_ms.max(pos)))
+        .fold(0_u64, u64::saturating_add);
+    Some((out_ms - pos).saturating_sub(skipped))
+}
+
+/// Short ASCII status badge label (`RUN`, `HOLD`, or `IDLE`) for a `RundownStatus`.
+#[must_use]
+pub const fn rundown_status_label(status: RundownStatus) -> &'static [u8] {
+    match status {
+        RundownStatus::Running => b"RUN",
+        RundownStatus::Held => b"HOLD",
+        RundownStatus::Idle => b"IDLE",
+    }
+}
+
+/// Formats signed milliseconds as `+MM:SS` / `-MM:SS` (or `+H:MM:SS` / `-H:MM:SS`
+/// at or above one hour) into `buf` without heap allocation.
+pub fn format_signed_duration(ms: i64, buf: &mut [u8; 13]) -> usize {
+    buf[0] = if ms < 0 { b'-' } else { b'+' };
+    let mut time = [0_u8; 12];
+    let len = format_countdown(ms.unsigned_abs() / 1000, &mut time);
+    buf[1..=len].copy_from_slice(&time[..len]);
+    len + 1
+}
+
+/// Formats the active rundown cue timer into `buf` without heap allocation:
+/// `REM MM:SS` when remaining >= 0, `+OVR MM:SS` when overtime, or `ELP MM:SS`
+/// when untimed. Returns `(len, is_overtime)`.
+pub fn format_rundown_cue_timer(
+    cue_remaining_ms: Option<i64>,
+    cue_elapsed_ms: u64,
+    buf: &mut [u8; 18],
+) -> (usize, bool) {
+    let (prefix, secs, overtime): (&[u8], u64, bool) = match cue_remaining_ms {
+        Some(rem) if rem < 0 => (b"+OVR ", rem.unsigned_abs() / 1000, true),
+        Some(rem) => (b"REM ", rem.unsigned_abs().div_ceil(1000), false),
+        None => (b"ELP ", cue_elapsed_ms / 1000, false),
+    };
+    let mut time = [0_u8; 12];
+    let time_len = format_countdown(secs, &mut time);
+    let prefix_len = prefix.len();
+    buf[..prefix_len].copy_from_slice(prefix);
+    buf[prefix_len..prefix_len + time_len].copy_from_slice(&time[..time_len]);
+    (prefix_len + time_len, overtime)
+}
+
+/// Sanitizes arbitrary Unicode text into bounded printable ASCII (`0x20..=0x7E`)
+/// without heap allocation, collapsing whitespace runs and folding common Latin
+/// diacritics. Returns `(written_len, truncated)`.
+pub fn sanitize_ascii(input: &str, out: &mut [u8]) -> (usize, bool) {
+    let mut len = 0;
+    let mut prev_space = true;
+    for ch in input.trim().chars() {
+        let Some(byte) = ascii_fold_char(ch) else {
+            continue;
+        };
+        if byte == b' ' {
+            if prev_space {
+                continue;
+            }
+            prev_space = true;
+        } else {
+            prev_space = false;
+        }
+        if len == out.len() {
+            while len > 0 && out[len - 1] == b' ' {
+                len -= 1;
+            }
+            return (len, true);
+        }
+        out[len] = byte;
+        len += 1;
+    }
+    while len > 0 && out[len - 1] == b' ' {
+        len -= 1;
+    }
+    (len, false)
+}
+
+fn ascii_fold_char(ch: char) -> Option<u8> {
+    match ch {
+        '\t' | '\n' | '\r' | ' ' | '\u{00A0}' => Some(b' '),
+        c if c.is_ascii_graphic() => Some(c as u8),
+        c if c.is_control() => None,
+        'Á' | 'À' | 'Â' | 'Ã' | 'Ä' | 'Å' => Some(b'A'),
+        'á' | 'à' | 'â' | 'ã' | 'ä' | 'å' => Some(b'a'),
+        'É' | 'È' | 'Ê' | 'Ë' => Some(b'E'),
+        'é' | 'è' | 'ê' | 'ë' => Some(b'e'),
+        'Í' | 'Ì' | 'Î' | 'Ï' => Some(b'I'),
+        'í' | 'ì' | 'î' | 'ï' => Some(b'i'),
+        'Ó' | 'Ò' | 'Ô' | 'Õ' | 'Ö' => Some(b'O'),
+        'ó' | 'ò' | 'ô' | 'õ' | 'ö' => Some(b'o'),
+        'Ú' | 'Ù' | 'Û' | 'Ü' => Some(b'U'),
+        'ú' | 'ù' | 'û' | 'ü' => Some(b'u'),
+        'Ç' => Some(b'C'),
+        'ç' => Some(b'c'),
+        'Ñ' => Some(b'N'),
+        'ñ' => Some(b'n'),
+        'Ý' | 'Ÿ' => Some(b'Y'),
+        'ý' | 'ÿ' => Some(b'y'),
+        '–' | '—' | '−' => Some(b'-'),
+        '‘' | '’' => Some(b'\''),
+        '“' | '”' => Some(b'"'),
+        '…' => Some(b'.'),
+        _ => Some(b'?'),
+    }
 }
 
 // --- Procedural glyph atlas -------------------------------------------------------------
@@ -687,5 +833,171 @@ mod tests {
         // Top row of 'A' is 0x0E -> columns 1..=3 lit.
         assert_eq!(atlas[(y * ATLAS_W + x + 1) as usize], 255);
         assert_eq!(atlas[(y * ATLAS_W + x) as usize], 0);
+    }
+
+    #[test]
+    fn multiview_config_defaults_show_rundown_true() {
+        assert!(MultiviewConfig::default().show_rundown);
+    }
+
+    #[test]
+    fn rundown_status_and_timer_formatting() {
+        assert_eq!(rundown_status_label(RundownStatus::Running), b"RUN");
+        assert_eq!(rundown_status_label(RundownStatus::Held), b"HOLD");
+        assert_eq!(rundown_status_label(RundownStatus::Idle), b"IDLE");
+
+        let mut timer = [0_u8; 18];
+        let (n, ovr) = format_rundown_cue_timer(Some(65_001), 0, &mut timer);
+        assert_eq!(&timer[..n], b"REM 01:06");
+        assert!(!ovr);
+        let (n, ovr) = format_rundown_cue_timer(Some(0), 10_000, &mut timer);
+        assert_eq!(&timer[..n], b"REM 00:00");
+        assert!(!ovr);
+        let (n, ovr) = format_rundown_cue_timer(Some(-1), 10_001, &mut timer);
+        assert_eq!(&timer[..n], b"+OVR 00:00");
+        assert!(ovr);
+        let (n, ovr) = format_rundown_cue_timer(Some(-65_000), 75_000, &mut timer);
+        assert_eq!(&timer[..n], b"+OVR 01:05");
+        assert!(ovr);
+        let (n, ovr) = format_rundown_cue_timer(Some(i64::MIN), 0, &mut timer);
+        assert!(n > 5 && ovr);
+        let (n, ovr) = format_rundown_cue_timer(None, 125_000, &mut timer);
+        assert_eq!(&timer[..n], b"ELP 02:05");
+        assert!(!ovr);
+
+        let mut signed = [0_u8; 13];
+        let n = format_signed_duration(0, &mut signed);
+        assert_eq!(&signed[..n], b"+00:00");
+        let n = format_signed_duration(75_000, &mut signed);
+        assert_eq!(&signed[..n], b"+01:15");
+        let n = format_signed_duration(-75_000, &mut signed);
+        assert_eq!(&signed[..n], b"-01:15");
+        let n = format_signed_duration(-3_665_000, &mut signed);
+        assert_eq!(&signed[..n], b"-1:01:05");
+        let n = format_signed_duration(i64::MIN, &mut signed);
+        assert_eq!(signed[0], b'-');
+        assert!(n <= signed.len());
+    }
+
+    #[test]
+    fn sanitize_ascii_folds_unicode_drops_controls_and_truncates() {
+        let mut buf = [0_u8; 48];
+        assert_eq!(sanitize_ascii("   \t\n ", &mut buf), (0, false));
+
+        let (n, trunc) = sanitize_ascii("  Abertura — Ao Vivo: Edição  ", &mut buf);
+        assert_eq!(&buf[..n], b"Abertura - Ao Vivo: Edicao");
+        assert!(!trunc);
+
+        let (n, trunc) = sanitize_ascii("Intro\x00\x1B  🎬 日本語\x7F", &mut buf);
+        assert_eq!(&buf[..n], b"Intro ? ???");
+        assert!(!trunc);
+        assert!(buf[..n].iter().all(|b| (0x20..=0x7E).contains(b)));
+
+        let mut small = [0_u8; 8];
+        let (n, trunc) = sanitize_ascii("Segment Alpha Beta", &mut small);
+        assert_eq!(&small[..n], b"Segment");
+        assert!(trunc);
+    }
+
+    #[test]
+    fn media_playable_remaining_ms_honors_trims_skips_and_playlist() {
+        use openmix_core::{
+            CoreCommand, InputCategory, PlaylistEntry, ProductionSettings, SkipSegment,
+            StudioEngine,
+        };
+
+        let mut studio = StudioEngine::new(ProductionSettings::default());
+        let video_id = InputId(uuid::Uuid::from_u128(1));
+        studio
+            .apply(CoreCommand::AddInput {
+                id: Some(video_id),
+                title: "Clip".into(),
+                short_title: None,
+                category: InputCategory::None,
+                source: InputSourceConfig::VideoFile {
+                    path: "clip.mp4".into(),
+                },
+                insert_at: None,
+                auto_assign_bus: false,
+            })
+            .unwrap();
+        let mut snapshot = studio.snapshot();
+        let rec = std::sync::Arc::make_mut(&mut snapshot.inputs[0]);
+        assert_eq!(media_playable_remaining_ms(rec), None);
+
+        rec.playback.duration_ms = 10_000;
+        rec.playback.mark_in_ms = Some(1_000);
+        rec.playback.mark_out_ms = Some(9_000);
+        rec.playback.skip_segments = vec![SkipSegment {
+            start_ms: 2_000,
+            end_ms: 4_000,
+            label: None,
+        }];
+        rec.playback.position_ms = 0;
+        assert_eq!(media_playable_remaining_ms(rec), Some(6_000));
+        rec.playback.position_ms = 1_500;
+        assert_eq!(media_playable_remaining_ms(rec), Some(5_500));
+        rec.playback.position_ms = 2_000;
+        assert_eq!(media_playable_remaining_ms(rec), Some(5_000));
+        rec.playback.position_ms = 3_000;
+        assert_eq!(media_playable_remaining_ms(rec), Some(5_000));
+        rec.playback.position_ms = 4_000;
+        assert_eq!(media_playable_remaining_ms(rec), Some(5_000));
+        rec.playback.position_ms = 9_000;
+        assert_eq!(media_playable_remaining_ms(rec), Some(0));
+        rec.playback.position_ms = 8_999;
+        rec.playback.state = InputState::Completed;
+        assert_eq!(media_playable_remaining_ms(rec), Some(0));
+
+        // Stale bounds after relinking to a shorter asset clamp without panicking.
+        rec.playback.state = InputState::Running;
+        rec.playback.duration_ms = 3_000;
+        rec.playback.mark_in_ms = Some(5_000);
+        rec.playback.mark_out_ms = Some(9_000);
+        rec.playback.position_ms = 0;
+        assert_eq!(media_playable_remaining_ms(rec), Some(0));
+        rec.playback.skip_segments[0].end_ms = 2_500;
+        assert_eq!(media_playable_remaining_ms(rec), Some(1));
+
+        // Playlist entry precedence and fallback to input-level marks.
+        let mut e0 = PlaylistEntry::new("a.mp4", "A", 12_000);
+        e0.mark_in_ms = Some(1_000);
+        e0.mark_out_ms = Some(11_000);
+        e0.skip_segments = vec![SkipSegment {
+            start_ms: 4_000,
+            end_ms: 7_000,
+            label: None,
+        }];
+        let e1 = PlaylistEntry::new("b.mp4", "B", 10_000);
+        let pl_id = InputId(uuid::Uuid::from_u128(2));
+        studio
+            .apply(CoreCommand::AddInput {
+                id: Some(pl_id),
+                title: "Playlist".into(),
+                short_title: None,
+                category: InputCategory::None,
+                source: InputSourceConfig::Playlist {
+                    items: vec![e0, e1],
+                    shuffle: false,
+                },
+                insert_at: None,
+                auto_assign_bus: false,
+            })
+            .unwrap();
+        let mut pl_snap = studio.snapshot();
+        let pl_rec = std::sync::Arc::make_mut(&mut pl_snap.inputs[1]);
+        pl_rec.playback.mark_in_ms = Some(2_000);
+        pl_rec.playback.mark_out_ms = Some(8_000);
+        pl_rec.playback.active_playlist_index = Some(0);
+        pl_rec.playback.duration_ms = 12_000;
+        pl_rec.playback.position_ms = 1_000;
+        // Entry 0 owns [1000, 11000) minus [4000, 7000) = 7000 ms.
+        assert_eq!(media_playable_remaining_ms(pl_rec), Some(7_000));
+
+        pl_rec.playback.active_playlist_index = Some(1);
+        pl_rec.playback.duration_ms = 10_000;
+        pl_rec.playback.position_ms = 2_000;
+        // Entry 1 has no marks, so it inherits input-level [2000, 8000) = 6000 ms.
+        assert_eq!(media_playable_remaining_ms(pl_rec), Some(6_000));
     }
 }

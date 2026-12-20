@@ -109,6 +109,7 @@ impl StudioEngine {
         candidate.revision = self.state.revision;
         candidate.session_revision = self.state.revision.saturating_add(1);
         candidate.preset_dirty = false;
+        candidate.rundown.reset_runtime();
         self.state = candidate;
         self.recovered = false;
         self.timers = Timers::default();

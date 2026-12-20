@@ -3,6 +3,7 @@
 use std::{collections::BTreeSet, path::Path, sync::atomic::AtomicBool, time::Duration};
 
 use openmix_core::preflight::ToolOrigin;
+use serde::Deserialize;
 
 use crate::{EncoderPreference, FfmpegCliBackend, HwAccelProbe, VideoCodec, ffmpeg, hardware};
 
@@ -11,6 +12,22 @@ pub enum LocalProbe {
     Readable,
     Unsupported,
     Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalMediaProbe {
+    pub status: LocalProbe,
+    pub duration_ms: Option<u64>,
+}
+
+impl LocalMediaProbe {
+    #[must_use]
+    pub const fn new(status: LocalProbe, duration_ms: Option<u64>) -> Self {
+        Self {
+            status,
+            duration_ms,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -90,14 +107,15 @@ fn origin(path: &Path, variable: &str) -> ToolOrigin {
     }
 }
 
-/// Check container/stream metadata without decoding or allowing referenced network protocols.
+/// Check container/stream metadata and optional duration without decoding or
+/// allowing referenced network protocols.
 #[must_use]
-pub fn local_media(
+pub fn local_media_probe(
     backend: &FfmpegCliBackend,
     path: &Path,
     audio: bool,
     cancelled: &AtomicBool,
-) -> LocalProbe {
+) -> LocalMediaProbe {
     let mut command = ffmpeg::command(&backend.ffprobe);
     command
         .args([
@@ -112,26 +130,88 @@ pub fn local_media(
             "-select_streams",
             if audio { "a" } else { "V" },
             "-show_entries",
-            "stream=codec_name",
+            "stream=codec_name,duration:format=duration",
             "-of",
-            "csv=p=0",
+            "json",
             "-i",
         ])
         .arg(path);
     // A timeout or an unavailable subprocess is indeterminate. A normal
     // probe failure or a container with no compatible stream is unsupported.
     match ffmpeg::capture_result(&mut command, Duration::from_secs(2), cancelled) {
-        Ok(bytes)
-            if String::from_utf8_lossy(&bytes).lines().any(|line| {
-                let codec = line.trim();
-                !codec.is_empty() && codec != "unknown"
-            }) =>
-        {
-            LocalProbe::Readable
-        }
-        Ok(_) | Err(ffmpeg::CaptureFailure::Exit) => LocalProbe::Unsupported,
-        Err(ffmpeg::CaptureFailure::Unknown) => LocalProbe::Unknown,
+        Ok(bytes) => parse_local_media_probe(&bytes),
+        Err(ffmpeg::CaptureFailure::Exit) => LocalMediaProbe::new(LocalProbe::Unsupported, None),
+        Err(ffmpeg::CaptureFailure::Unknown) => LocalMediaProbe::new(LocalProbe::Unknown, None),
     }
+}
+
+/// Check container/stream metadata without decoding or allowing referenced network protocols.
+#[must_use]
+pub fn local_media(
+    backend: &FfmpegCliBackend,
+    path: &Path,
+    audio: bool,
+    cancelled: &AtomicBool,
+) -> LocalProbe {
+    local_media_probe(backend, path, audio, cancelled).status
+}
+
+#[derive(Default, Deserialize)]
+struct PreflightProbeJson {
+    #[serde(default)]
+    streams: Vec<PreflightStreamJson>,
+    #[serde(default)]
+    format: PreflightFormatJson,
+}
+
+#[derive(Default, Deserialize)]
+struct PreflightFormatJson {
+    duration: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct PreflightStreamJson {
+    codec_name: Option<String>,
+    duration: Option<String>,
+}
+
+fn parse_local_media_probe(bytes: &[u8]) -> LocalMediaProbe {
+    let Ok(parsed) = serde_json::from_slice::<PreflightProbeJson>(bytes) else {
+        return LocalMediaProbe::new(LocalProbe::Unsupported, None);
+    };
+    let Some(stream) = parsed.streams.iter().find(|stream| {
+        stream
+            .codec_name
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|codec| !codec.is_empty() && codec != "unknown")
+    }) else {
+        return LocalMediaProbe::new(LocalProbe::Unsupported, None);
+    };
+    let duration_ms = parsed
+        .format
+        .duration
+        .as_deref()
+        .and_then(parse_duration_ms)
+        .or_else(|| stream.duration.as_deref().and_then(parse_duration_ms));
+    LocalMediaProbe::new(LocalProbe::Readable, duration_ms)
+}
+
+fn parse_duration_ms(raw: &str) -> Option<u64> {
+    let raw = raw.trim();
+    let (seconds, part) = raw.split_once('.').unwrap_or((raw, ""));
+    let whole = seconds.parse::<u64>().ok()?.checked_mul(1_000)?;
+    let mut millis = 0_u64;
+    for (index, digit) in part.bytes().take(3).enumerate() {
+        if !digit.is_ascii_digit() {
+            return None;
+        }
+        millis += u64::from(digit - b'0') * [100, 10, 1][index];
+    }
+    if part.bytes().skip(3).any(|digit| !digit.is_ascii_digit()) {
+        return None;
+    }
+    whole.checked_add(millis).filter(|&ms| ms > 0)
 }
 
 #[must_use]
@@ -174,16 +254,27 @@ pub fn is_still(path: &Path) -> bool {
 }
 
 #[must_use]
+pub fn playlist_media_probe(
+    backend: &FfmpegCliBackend,
+    path: &Path,
+    cancelled: &AtomicBool,
+) -> LocalMediaProbe {
+    let video = local_media_probe(backend, path, false, cancelled);
+    if video.status == LocalProbe::Unsupported
+        && !cancelled.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return local_media_probe(backend, path, true, cancelled);
+    }
+    video
+}
+
+#[must_use]
 pub fn playlist_media(
     backend: &FfmpegCliBackend,
     path: &Path,
     cancelled: &AtomicBool,
 ) -> LocalProbe {
-    let video = local_media(backend, path, false, cancelled);
-    if video == LocalProbe::Unsupported && !cancelled.load(std::sync::atomic::Ordering::Relaxed) {
-        return local_media(backend, path, true, cancelled);
-    }
-    video
+    playlist_media_probe(backend, path, cancelled).status
 }
 
 /// Discover identifiers without activating cameras or changing capture modes.
@@ -282,7 +373,50 @@ mod tests {
             local_media(&backend, &path, false, &stop),
             LocalProbe::Unsupported
         );
+        let probed = playlist_media_probe(&backend, &path, &stop);
+        assert_eq!(probed.status, LocalProbe::Readable);
+        assert!(
+            probed
+                .duration_ms
+                .is_some_and(|duration| (50..=250).contains(&duration)),
+            "unexpected probed duration: {probed:?}"
+        );
         assert_eq!(playlist_media(&backend, &path, &stop), LocalProbe::Readable);
+    }
+
+    #[test]
+    fn local_media_probe_parses_stream_and_duration_metadata() {
+        let with_format = br#"{"streams":[{"codec_name":"h264","duration":"2.0"}],"format":{"duration":"1.2509"}}"#;
+        assert_eq!(
+            parse_local_media_probe(with_format),
+            LocalMediaProbe::new(LocalProbe::Readable, Some(1_250))
+        );
+
+        let stream_fallback =
+            br#"{"streams":[{"codec_name":"aac","duration":"3.5"}],"format":{"duration":"N/A"}}"#;
+        assert_eq!(
+            parse_local_media_probe(stream_fallback),
+            LocalMediaProbe::new(LocalProbe::Readable, Some(3_500))
+        );
+
+        let zero_duration =
+            br#"{"streams":[{"codec_name":"h264"}],"format":{"duration":"0.000000"}}"#;
+        assert_eq!(
+            parse_local_media_probe(zero_duration),
+            LocalMediaProbe::new(LocalProbe::Readable, None)
+        );
+
+        let unknown_codec =
+            br#"{"streams":[{"codec_name":"unknown"}],"format":{"duration":"5.0"}}"#;
+        assert_eq!(
+            parse_local_media_probe(unknown_codec),
+            LocalMediaProbe::new(LocalProbe::Unsupported, None)
+        );
+
+        assert_eq!(
+            parse_local_media_probe(b"not json"),
+            LocalMediaProbe::new(LocalProbe::Unsupported, None)
+        );
     }
 
     #[test]

@@ -23,7 +23,8 @@ use crate::{
     FrameBufferPool, FrameInfo, FramePacer, FrameQueue, HwDecoderKind, MediaQueue, PixelFormat,
     QueuePolicy, Rational, RationalTimestamp, SourceCapabilities, SourceControl, SourceTelemetry,
     StillImageSource, VideoCodec, VideoError, VideoEvent, VideoFrame, VideoSource,
-    frame_rates::FPS_30, source::Transport,
+    frame_rates::FPS_30,
+    source::{Transport, TransportAdvance},
 };
 
 #[derive(Debug, Clone, Default)]
@@ -441,6 +442,7 @@ impl std::fmt::Debug for DecodeTarget {
 struct DecodeSession {
     child: Child,
     native_loop: bool,
+    origin_us: u64,
     frames: Arc<FrameQueue>,
     audio: Arc<MediaQueue<Vec<f32>>>,
     cancel: Arc<AtomicBool>,
@@ -463,6 +465,11 @@ impl Drop for DecodeSession {
     }
 }
 
+/// Click-free audio ramp duration (10 ms at 48 kHz = 480 frames), within SPEC-16 §2.3 (5–15 ms).
+const AUDIO_RAMP_FRAMES: u64 = 480;
+/// Short fade-out tail (5 ms at 48 kHz = 240 frames) when a discontinuity interrupts playback.
+const AUDIO_TAIL_FADE_FRAMES: usize = 240;
+
 #[derive(Debug)]
 pub struct MediaFileSource {
     id: InputId,
@@ -484,6 +491,11 @@ pub struct MediaFileSource {
     audio_pending: Option<(Vec<f32>, usize)>,
     audio_budget: u64,
     audio_start_us: Option<i64>,
+    audio_frames_delivered: u64,
+    audio_fade_in: bool,
+    audio_ramped_out: bool,
+    audio_last_frame: Vec<f32>,
+    audio_scratch: Vec<f32>,
     reference_clock: Option<Arc<dyn crate::ReferenceClock>>,
     av_sync: crate::AvSyncController,
     live_anchored: bool,
@@ -575,6 +587,11 @@ impl MediaFileSource {
             audio_pending: None,
             audio_budget: 0,
             audio_start_us: None,
+            audio_frames_delivered: 0,
+            audio_fade_in: false,
+            audio_ramped_out: true,
+            audio_last_frame: Vec::new(),
+            audio_scratch: Vec::new(),
             reference_clock: None,
             av_sync: crate::AvSyncController::default(),
             live_anchored: false,
@@ -689,6 +706,10 @@ impl MediaFileSource {
     }
 
     fn reset_session(&mut self) {
+        self.reset_session_with_flush(true);
+    }
+
+    fn reset_session_with_flush(&mut self, flush_audio: bool) {
         if let Some(session) = self.session.take() {
             self.ordinal += session.count.load(Ordering::Relaxed);
             self.stats.frames_dropped_queue += session.frames.dropped();
@@ -697,10 +718,54 @@ impl MediaFileSource {
         self.audio_pending = None;
         self.audio_budget = 0;
         self.audio_start_us = None;
+        self.audio_frames_delivered = 0;
+        self.audio_ramped_out = true;
+        self.audio_last_frame.clear();
         self.live_anchored = false;
-        if let Some(audio) = &mut self.audio {
+        if let Some(clock) = &self.reference_clock {
+            let latency = i64::from(clock.output_latency_samples()) * 1_000_000
+                / i64::from(clock.sample_rate().max(1));
+            let audio_us = clock.now_pts_us().saturating_sub(latency);
+            let video_us = i64::try_from(self.transport.position_us).unwrap_or(i64::MAX);
+            self.av_sync.reanchor(video_us, audio_us);
+        }
+        if flush_audio && let Some(audio) = &mut self.audio {
             audio.flush();
         }
+    }
+
+    fn emit_audio_tail_fade(&mut self) {
+        if self.target.live || self.audio_ramped_out || self.audio_last_frame.is_empty() {
+            return;
+        }
+        let Some(sink) = &mut self.audio else {
+            self.audio_ramped_out = true;
+            return;
+        };
+        if self
+            .audio_last_frame
+            .iter()
+            .all(|&sample| sample.abs() <= 1e-6)
+        {
+            self.audio_ramped_out = true;
+            return;
+        }
+        let channels = self.audio_last_frame.len();
+        self.audio_scratch.clear();
+        self.audio_scratch
+            .reserve(AUDIO_TAIL_FADE_FRAMES * channels);
+        for step in 0..AUDIO_TAIL_FADE_FRAMES {
+            let gain = ramp_gain(
+                u64::try_from(AUDIO_TAIL_FADE_FRAMES - 1 - step).unwrap_or(0),
+                u64::try_from(AUDIO_TAIL_FADE_FRAMES).unwrap_or(u64::MAX),
+            );
+            for &sample in &self.audio_last_frame {
+                self.audio_scratch.push(sample * gain);
+            }
+        }
+        let _ = sink.push_interleaved(&self.audio_scratch);
+        self.audio_last_frame.fill(0.0);
+        self.audio_ramped_out = true;
     }
 
     fn file_position_us(&self) -> u64 {
@@ -754,8 +819,7 @@ impl MediaFileSource {
         let native_loop = !self.target.live
             && self.transport.looping
             && self.transport.end_us().is_some()
-            && self.transport.mark_in_ms.is_none()
-            && self.transport.end_ms.is_none()
+            && !self.transport.has_active_trim()
             && origin_us == 0;
         if native_loop {
             cmd.args(["-stream_loop", "-1"]);
@@ -840,6 +904,7 @@ impl MediaFileSource {
         let mut session = DecodeSession {
             child,
             native_loop,
+            origin_us,
             frames: Arc::new(FrameQueue::new(
                 if self.target.live { 4 } else { 12 },
                 policy,
@@ -891,9 +956,30 @@ impl MediaFileSource {
                 }
             }));
         }
+        self.audio_frames_delivered = 0;
+        self.audio_ramped_out = true;
+        self.audio_last_frame.clear();
+        if !self.target.live && (origin_us > 0 || self.transport.has_active_trim()) {
+            self.audio_fade_in = true;
+        }
         self.stats.hw_decoder = Some(decoder);
         self.session = Some(session);
         Ok(())
+    }
+
+    fn audio_span_limit(&self, session: &DecodeSession) -> Option<u64> {
+        if self.target.live || session.native_loop {
+            return None;
+        }
+        self.transport
+            .next_boundary_us(self.transport.position_us)
+            .stop_us()
+            .map(|stop_us| {
+                media_span_to_output_frames(
+                    stop_us.saturating_sub(session.origin_us),
+                    self.transport.rate_milli(),
+                )
+            })
     }
 
     fn deliver_audio(&mut self, dt_us: u64) {
@@ -901,25 +987,91 @@ impl MediaFileSource {
             return;
         };
         let channels = usize::from(self.metadata.audio_channels.max(1));
+        let native_loop = session.native_loop;
+        let span_frames = self.audio_span_limit(session);
+        let audio_queue = session.audio.clone();
+        if !self.target.live
+            && self.audio_frames_delivered == 0
+            && self.audio_pending.is_none()
+            && audio_queue.is_empty()
+        {
+            self.audio_budget = 0;
+            if span_frames == Some(0) {
+                self.stats.health = SourceHealth::Ready;
+            }
+            return;
+        }
         self.audio_budget = self
             .audio_budget
             .saturating_add(dt_us.saturating_mul(48_000))
             .min(96_000_000_000);
         while self.audio_budget >= 1_000_000 {
+            let remaining_span = if let Some(limit) = span_frames {
+                let rem = limit.saturating_sub(self.audio_frames_delivered);
+                if rem == 0 {
+                    self.audio_ramped_out = true;
+                    if limit == 0 {
+                        self.stats.health = SourceHealth::Ready;
+                    }
+                    break;
+                }
+                Some(usize::try_from(rem).unwrap_or(usize::MAX))
+            } else {
+                None
+            };
             if self.audio_pending.is_none() {
-                self.audio_pending = session.audio.pop().map(|data| (data, 0));
+                self.audio_pending = audio_queue.pop().map(|data| (data, 0));
             }
             let Some((data, offset)) = &mut self.audio_pending else {
                 break;
             };
             let count = (data.len() - *offset) / channels;
             let max_frames = usize::try_from(self.audio_budget / 1_000_000).unwrap_or(usize::MAX);
-            let frames = count.min(max_frames);
-            let accepted = self.audio.as_mut().map_or(frames, |sink| {
-                sink.push_interleaved(&data[*offset..*offset + frames * channels])
-            });
+            let frames = count
+                .min(max_frames)
+                .min(remaining_span.unwrap_or(usize::MAX));
+            if frames == 0 {
+                break;
+            }
+            let raw = &data[*offset..*offset + frames * channels];
+            let frames_u64 = u64::try_from(frames).unwrap_or(u64::MAX);
+            let needs_ramp = !self.target.live
+                && !native_loop
+                && (self.audio_fade_in && self.audio_frames_delivered < AUDIO_RAMP_FRAMES
+                    || span_frames.is_some_and(|limit| {
+                        self.audio_frames_delivered.saturating_add(frames_u64)
+                            > limit.saturating_sub(AUDIO_RAMP_FRAMES)
+                    }));
+            let slice = if needs_ramp {
+                self.audio_scratch.clear();
+                self.audio_scratch.extend_from_slice(raw);
+                apply_span_ramps(
+                    &mut self.audio_scratch,
+                    channels,
+                    self.audio_frames_delivered,
+                    self.audio_fade_in,
+                    span_frames,
+                );
+                &self.audio_scratch[..]
+            } else {
+                raw
+            };
+            let accepted = self
+                .audio
+                .as_mut()
+                .map_or(frames, |sink| sink.push_interleaved(slice));
             if accepted == 0 {
                 break;
+            }
+            if !self.target.live {
+                record_delivered_audio(
+                    &mut self.audio_last_frame,
+                    &mut self.audio_frames_delivered,
+                    &mut self.audio_ramped_out,
+                    &slice[..accepted * channels],
+                    channels,
+                    span_frames,
+                );
             }
             *offset += accepted * channels;
             self.audio_budget -= u64::try_from(accepted).unwrap_or(0) * 1_000_000;
@@ -1002,6 +1154,81 @@ fn live_metadata(production: &ProductionSettings, audio: bool) -> MediaMetadata 
 
 pub(crate) fn format_seconds(us: u64) -> String {
     format!("{}.{:06}", us / 1_000_000, us % 1_000_000)
+}
+
+fn media_span_to_output_frames(media_us: u64, rate_milli: u64) -> u64 {
+    let num = u128::from(media_us).saturating_mul(48);
+    let den = u128::from(rate_milli.max(1));
+    u64::try_from(num / den).unwrap_or(u64::MAX)
+}
+
+fn record_delivered_audio(
+    last_frame: &mut Vec<f32>,
+    delivered: &mut u64,
+    ramped_out: &mut bool,
+    accepted_slice: &[f32],
+    channels: usize,
+    span_frames: Option<u64>,
+) {
+    let accepted = accepted_slice.len() / channels;
+    let last_start = (accepted - 1) * channels;
+    last_frame.clear();
+    last_frame.extend_from_slice(&accepted_slice[last_start..last_start + channels]);
+    *delivered = delivered.saturating_add(u64::try_from(accepted).unwrap_or(0));
+    *ramped_out = span_frames.is_some_and(|limit| *delivered >= limit)
+        || last_frame.iter().all(|&sample| sample.abs() <= 1e-6);
+}
+
+fn ramp_gain(step: u64, total: u64) -> f32 {
+    if total <= 1 {
+        return 0.0;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let t = (step as f64 / (total - 1) as f64).clamp(0.0, 1.0);
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        (0.5 * (1.0 - (std::f64::consts::PI * t).cos())) as f32
+    }
+}
+
+fn apply_span_ramps(
+    samples: &mut [f32],
+    channels: usize,
+    start_frame: u64,
+    fade_in: bool,
+    span_frames: Option<u64>,
+) {
+    let in_ramp = if fade_in {
+        match span_frames {
+            Some(limit) => AUDIO_RAMP_FRAMES.min((limit / 2).max(1)),
+            None => AUDIO_RAMP_FRAMES,
+        }
+    } else {
+        0
+    };
+    let out_ramp = match span_frames {
+        Some(limit) if limit > 0 => AUDIO_RAMP_FRAMES.min(limit.saturating_sub(in_ramp).max(1)),
+        _ => 0,
+    };
+    for (index, frame) in samples.chunks_exact_mut(channels).enumerate() {
+        let frame_pos = start_frame.saturating_add(u64::try_from(index).unwrap_or(0));
+        let mut gain = 1.0_f32;
+        if in_ramp > 0 && frame_pos < in_ramp {
+            gain *= ramp_gain(frame_pos, in_ramp);
+        }
+        if let Some(limit) = span_frames
+            && out_ramp > 0
+            && frame_pos >= limit.saturating_sub(out_ramp)
+        {
+            let remaining_after = limit.saturating_sub(frame_pos.saturating_add(1));
+            gain *= ramp_gain(remaining_after, out_ramp);
+        }
+        if (gain - 1.0).abs() > f32::EPSILON {
+            for sample in frame {
+                *sample *= gain;
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -1223,6 +1450,92 @@ mod tests {
     }
 
     #[test]
+    fn skip_segments_disable_native_loop_without_marks() {
+        let Some(backend) = crate::tests::ffmpeg() else {
+            return;
+        };
+        let fixture = crate::tests::Fixture::new();
+        let path = fixture.path().join("skip-loop.mp4");
+        capture(
+            backend
+                .ffmpeg()
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=s=64x64:r=25",
+                    "-frames:v",
+                    "10",
+                    "-c:v",
+                    "mpeg4",
+                    "-threads:v",
+                    "1",
+                ])
+                .arg(&path),
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+        )
+        .expect("create skip-loop fixture");
+        let mut source = MediaFileSource::open(
+            InputId::new(),
+            path.to_str().unwrap(),
+            backend,
+            Arc::new(FrameBufferPool::default()),
+        )
+        .unwrap();
+        let poll = |source: &mut MediaFileSource| {
+            source.poll_frame(ClockTick {
+                tick_index: 0,
+                pts: crate::synthetic::ZERO_PTS,
+                dt_us: 0,
+                missed_ticks: 0,
+            })
+        };
+        source.control(SourceControl::SetLoop(true)).unwrap();
+        source.control(SourceControl::Play).unwrap();
+        poll(&mut source);
+        assert!(source.session.as_ref().unwrap().native_loop);
+        source
+            .control(SourceControl::SetTrim {
+                mark_in_ms: None,
+                mark_out_ms: None,
+                skip_segments: vec![openmix_core::SkipSegment {
+                    start_ms: 120,
+                    end_ms: 240,
+                    label: None,
+                }],
+            })
+            .unwrap();
+        assert!(source.session.is_none());
+        poll(&mut source);
+        assert!(!source.session.as_ref().unwrap().native_loop);
+    }
+
+    #[test]
+    fn audio_span_ramps_start_and_end_at_zero_without_step_clicks() {
+        const FRAMES: usize = 2_400; // 50 ms at 48 kHz
+        let mut samples = vec![0.8_f32; FRAMES * 2];
+        apply_span_ramps(&mut samples, 2, 0, true, Some(2_400));
+        assert!(samples[0].abs() <= 1e-6 && samples[1].abs() <= 1e-6);
+        assert!(
+            samples[samples.len() - 2].abs() <= 1e-6 && samples[samples.len() - 1].abs() <= 1e-6
+        );
+        assert!((samples[1_200 * 2] - 0.8).abs() <= 1e-5);
+        for pair in samples.as_chunks::<2>().0.windows(2) {
+            assert!((pair[1][0] - pair[0][0]).abs() < 0.01);
+        }
+
+        // Short span (< 2 * AUDIO_RAMP_FRAMES) still stays click-free and zero-bounded.
+        let mut short = vec![0.8_f32; 200 * 2];
+        apply_span_ramps(&mut short, 2, 0, true, Some(200));
+        assert!(short[0].abs() <= 1e-6);
+        assert!(short[short.len() - 2].abs() <= 1e-6);
+        assert!((short[99 * 2] - 0.8).abs() <= 1e-5);
+    }
+
+    #[test]
     fn backend_clones_reuse_verified_encoders() {
         let Ok(backend) = FfmpegCliBackend::probe() else {
             return;
@@ -1294,22 +1607,40 @@ impl VideoSource for MediaFileSource {
         let decoder_position = self.transport.position_us;
         let before = self.file_position_us();
         let previous_rate = self.transport.rate_milli();
+        let previous_state = self.transport.state;
         self.transport.position_us = before;
         if !self.transport.control(&cmd) {
             self.transport.position_us = decoder_position;
             return Err(self.unsupported("media transport"));
         }
         let marked_native_loop = self.session.as_ref().is_some_and(|s| s.native_loop)
-            && (self.transport.mark_in_ms.is_some() || self.transport.end_ms.is_some());
+            && self.transport.has_active_trim();
+        let became_completed = previous_state != InputState::Completed
+            && self.transport.state == InputState::Completed;
+        if self.held.as_ref().is_some_and(|held| {
+            let held_us = u64::try_from(held.pts.to_micros().max(0)).unwrap_or(0);
+            !self.transport.is_playable_us(held_us)
+        }) {
+            self.held = None;
+        }
         if before != self.transport.position_us
             || previous_rate != self.transport.rate_milli()
             || marked_native_loop
+            || became_completed
             || matches!(cmd, SourceControl::Seek { .. } | SourceControl::Restart)
         {
-            self.reset_session();
-            self.stats.health = SourceHealth::Buffering;
+            self.emit_audio_tail_fade();
+            self.reset_session_with_flush(!became_completed);
+            if !became_completed {
+                self.audio_fade_in = true;
+                self.stats.health = SourceHealth::Buffering;
+            }
         } else {
             self.transport.position_us = decoder_position;
+            if matches!(cmd, SourceControl::Pause) {
+                self.emit_audio_tail_fade();
+                self.audio_fade_in = true;
+            }
         }
         if matches!(cmd, SourceControl::Pause | SourceControl::Play) {
             self.audio_start_us = None;
@@ -1356,6 +1687,7 @@ impl VideoSource for MediaFileSource {
     }
 
     fn shutdown(&mut self) {
+        self.emit_audio_tail_fade();
         self.reset_session();
     }
 }
@@ -1408,8 +1740,15 @@ impl MediaFileSource {
             }
         } else if running || self.stats.health != SourceHealth::Ready {
             let position = self.transport.position_us;
+            let span_stop = (!session.native_loop)
+                .then(|| self.transport.next_boundary_us(position).stop_us())
+                .flatten();
+            let target_us = match span_stop {
+                Some(stop) => position.min(stop.saturating_sub(1)),
+                None => position,
+            };
             let target = RationalTimestamp::from_micros(
-                i64::try_from(position)
+                i64::try_from(target_us)
                     .unwrap_or(i64::MAX)
                     .saturating_add(1),
             );
@@ -1417,19 +1756,28 @@ impl MediaFileSource {
                 self.pacer
                     .select_frame(&session.frames, target, self.metadata.rate)
             {
-                if self
-                    .held
-                    .as_ref()
-                    .is_none_or(|last| !Arc::ptr_eq(last, &frame))
-                {
-                    session.last_frame = Instant::now();
+                let frame_us = u64::try_from(frame.pts.to_micros().max(0)).unwrap_or(0);
+                let allowed = session.native_loop
+                    || (span_stop.is_none_or(|stop| frame_us < stop)
+                        && self.transport.is_playable_us(frame_us));
+                if allowed {
+                    if self
+                        .held
+                        .as_ref()
+                        .is_none_or(|last| !Arc::ptr_eq(last, &frame))
+                    {
+                        session.last_frame = Instant::now();
+                    }
+                    self.held = Some(frame);
+                    self.stats.health = SourceHealth::Ready;
                 }
-                self.held = Some(frame);
-                self.stats.health = SourceHealth::Ready;
             }
         }
         self.stats.frames_presented += u64::from(self.held.is_some());
-        let finished = session.finished.load(Ordering::Acquire) && session.frames.is_empty();
+        let finished = session.finished.load(Ordering::Acquire)
+            && session.frames.is_empty()
+            && (self.metadata.width > 0
+                || (session.audio.is_empty() && self.audio_pending.is_none()));
         let failed = session
             .child
             .try_wait()
@@ -1482,14 +1830,33 @@ impl MediaFileSource {
             if !finished && (self.transport.looping || !wrapped) {
                 return;
             }
-        } else if self.transport.advance(dt_us) {
-            self.reset_session();
-            return;
-        } else if !finished || self.metadata.duration_ms != 0 {
+            self.emit_audio_tail_fade();
+            let advance = self.transport.finish();
+            self.audio_fade_in = matches!(advance, TransportAdvance::Looped);
+            self.reset_session_with_flush(false);
             return;
         }
-        self.transport.finish();
-        self.reset_session();
+        match self.transport.advance_step(dt_us) {
+            TransportAdvance::Continue => {
+                if finished && self.metadata.duration_ms == 0 {
+                    self.emit_audio_tail_fade();
+                    let advance = self.transport.finish();
+                    self.audio_fade_in = matches!(advance, TransportAdvance::Looped);
+                    self.reset_session_with_flush(false);
+                }
+            }
+            TransportAdvance::Skipped | TransportAdvance::Looped => {
+                self.emit_audio_tail_fade();
+                self.audio_fade_in = true;
+                self.reset_session_with_flush(false);
+                self.stats.health = SourceHealth::Buffering;
+            }
+            TransportAdvance::Completed => {
+                self.emit_audio_tail_fade();
+                self.audio_fade_in = false;
+                self.reset_session_with_flush(false);
+            }
+        }
     }
 
     fn file_elapsed(&mut self, fallback_dt: u64) -> u64 {
@@ -1557,7 +1924,10 @@ impl PlaylistSource {
         let index = *order
             .first()
             .ok_or_else(|| probe_error("<playlist>", "playlist is empty"))?;
-        let (item, image_transport) = open_item(&init, index)?;
+        let (mut item, mut image_transport) = open_item(&init, index)?;
+        if let Some(entry) = init.items.get(index) {
+            apply_entry_trim(item.as_mut(), image_transport.as_mut(), entry, (None, None))?;
+        }
         Ok(Self {
             id: init.id,
             order,
@@ -1578,21 +1948,19 @@ impl PlaylistSource {
 
     fn select(&mut self, index: usize, running: bool) -> Result<(), VideoError> {
         let (mut item, mut image) = open_item(&self.init, index)?;
-        let mut apply = |cmd| {
-            if let Some(transport) = &mut image {
-                transport.control(&cmd);
-                Ok(())
-            } else {
-                item.control(cmd)
-            }
-        };
-        apply(SourceControl::SetPlaybackRate(self.rate))?;
-        apply(SourceControl::SetMarkPoints {
-            mark_in_ms: self.marks.0,
-            mark_out_ms: self.marks.1,
-        })?;
+        let entry = &self.init.items[index];
+        if let Some(transport) = &mut image {
+            transport.control(&SourceControl::SetPlaybackRate(self.rate));
+        } else {
+            item.control(SourceControl::SetPlaybackRate(self.rate))?;
+        }
+        apply_entry_trim(item.as_mut(), image.as_mut(), entry, self.marks)?;
         if running {
-            apply(SourceControl::Play)?;
+            if let Some(transport) = &mut image {
+                transport.control(&SourceControl::Play);
+            } else {
+                item.control(SourceControl::Play)?;
+            }
         }
         self.item.shutdown();
         self.item = item;
@@ -1600,6 +1968,32 @@ impl PlaylistSource {
         self.index = index;
         Ok(())
     }
+}
+
+fn apply_entry_trim(
+    item: &mut dyn VideoSource,
+    image_transport: Option<&mut Transport>,
+    entry: &PlaylistEntry,
+    fallback_marks: (Option<u64>, Option<u64>),
+) -> Result<(), VideoError> {
+    if let Some(transport) = image_transport {
+        // Still-image entries continue using their display duration and ignore trim/skip edits.
+        transport.duration_ms = if entry.duration_ms == 0 {
+            5_000
+        } else {
+            entry.duration_ms
+        };
+        transport.mark_in_ms = None;
+        transport.end_ms = None;
+        transport.skip_segments.clear();
+        return Ok(());
+    }
+    let view = entry.trim_view(fallback_marks.0, fallback_marks.1);
+    item.control(SourceControl::SetTrim {
+        mark_in_ms: view.mark_in_ms,
+        mark_out_ms: view.mark_out_ms,
+        skip_segments: view.skip_segments.to_vec(),
+    })
 }
 
 #[derive(Debug)]
@@ -1678,7 +2072,50 @@ impl VideoSource for PlaylistSource {
             SourceControl::SetMarkPoints {
                 mark_in_ms,
                 mark_out_ms,
-            } => self.marks = (mark_in_ms, mark_out_ms),
+            } => {
+                self.marks = (mark_in_ms, mark_out_ms);
+                if let Some(entry) = self.init.items.get(self.index) {
+                    return apply_entry_trim(
+                        self.item.as_mut(),
+                        self.image_transport.as_mut(),
+                        entry,
+                        self.marks,
+                    );
+                }
+                return Ok(());
+            }
+            SourceControl::UpdatePlaylistItems(items) => {
+                if items.is_empty() {
+                    return Ok(());
+                }
+                self.init.items = items;
+                if self.index >= self.init.items.len() {
+                    self.index = 0;
+                }
+                if let Some(entry) = self.init.items.get(self.index) {
+                    return apply_entry_trim(
+                        self.item.as_mut(),
+                        self.image_transport.as_mut(),
+                        entry,
+                        self.marks,
+                    );
+                }
+                return Ok(());
+            }
+            SourceControl::SetTrim {
+                mark_in_ms,
+                mark_out_ms,
+                skip_segments,
+            } => {
+                if self.image_transport.is_some() {
+                    return Ok(());
+                }
+                return self.item.control(SourceControl::SetTrim {
+                    mark_in_ms,
+                    mark_out_ms,
+                    skip_segments,
+                });
+            }
             _ => {}
         }
         if let Some(transport) = &mut self.image_transport
@@ -1696,14 +2133,24 @@ impl VideoSource for PlaylistSource {
             t.advance(tick.dt_us);
         }
         if was_running && self.telemetry().state == InputState::Completed {
-            let next = self
-                .order
-                .iter()
-                .position(|i| *i == self.index)
-                .and_then(|i| self.order.get(i + 1).copied())
-                .or_else(|| self.looping.then(|| self.order[0]));
-            if let Some(index) = next {
-                let _ = self.select(index, true);
+            let mut current = self.index;
+            for _ in 0..self.order.len() {
+                let next = self
+                    .order
+                    .iter()
+                    .position(|i| *i == current)
+                    .and_then(|i| self.order.get(i + 1).copied())
+                    .or_else(|| self.looping.then(|| self.order[0]));
+                let Some(index) = next else {
+                    break;
+                };
+                if self.select(index, true).is_err() {
+                    break;
+                }
+                current = index;
+                if self.telemetry().state == InputState::Running {
+                    break;
+                }
             }
         }
         frame
@@ -1711,6 +2158,7 @@ impl VideoSource for PlaylistSource {
 
     fn telemetry(&self) -> SourceTelemetry {
         let mut stats = self.item.telemetry();
+        stats.playlist_index = Some(self.index);
         if let Some(transport) = &self.image_transport {
             transport.telemetry(&mut stats);
         }

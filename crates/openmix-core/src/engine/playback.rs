@@ -11,26 +11,47 @@ use crate::num::{floor_to_u64, u64_to_f64};
 use super::tx::Tx;
 use super::{Dispatch, StudioEngine};
 
-/// Seeks within bounds; seeking a `Completed` input before its end pauses it.
-pub(super) fn seek(playback: &mut PlaybackState, position_ms: u64) {
-    let end = playback.effective_end_ms();
-    let position = if end > 0 {
-        position_ms.min(end)
-    } else {
-        position_ms
-    };
-    playback.position_ms = position;
-    if playback.state == InputState::Completed && (end == 0 || position < end) {
-        playback.state = InputState::Paused;
+use crate::{TrimPosition, TrimView};
+
+fn position(view: TrimView<'_>, target: u64, duration: u64) -> u64 {
+    match view.resolve(target, duration) {
+        TrimPosition::At(p) => p,
+        TrimPosition::End => view.bounds(duration).1,
     }
 }
 
-/// Starts playback, restarting from the in-point when completed / at the end.
-pub(super) fn play(playback: &mut PlaybackState) {
-    if playback.state == InputState::Completed || playback.at_end() {
-        seek(playback, playback.start_position_ms());
+fn seek(record: &mut InputRecord, target: u64) {
+    let duration = record.playback.duration_ms;
+    let view = record.active_trim_view();
+    let end = view.bounds(duration).1;
+    let next = position(view, target, duration);
+    record.playback.position_ms = next;
+    if record.playback.state == InputState::Completed && (end == 0 || next < end) {
+        record.playback.state = InputState::Paused;
     }
-    playback.state = InputState::Running;
+}
+
+pub(super) fn play(record: &mut InputRecord) {
+    let p = &record.playback;
+    let start = if p.state == InputState::Completed
+        || record
+            .active_trim_view()
+            .resolve(p.position_ms, p.duration_ms)
+            == TrimPosition::End
+    {
+        0
+    } else {
+        p.position_ms
+    };
+    seek(record, start);
+    record.playback.state = InputState::Running;
+}
+
+fn invalid_trim(detail: &str) -> CoreError {
+    CoreError::InvalidParameter {
+        field: "trim",
+        detail: detail.into(),
+    }
 }
 
 fn pause(playback: &mut PlaybackState) {
@@ -58,7 +79,7 @@ impl StudioEngine {
     ) -> Result<Dispatch, CoreError> {
         match cmd {
             CoreCommand::PlayInput { id } => {
-                self.update_transport(id, tx, |r| play(&mut r.playback))?;
+                self.update_transport(id, tx, play)?;
             }
             CoreCommand::PauseInput { id } => {
                 self.update_transport(id, tx, |r| pause(&mut r.playback))?;
@@ -68,18 +89,28 @@ impl StudioEngine {
                     if r.playback.state == InputState::Running {
                         pause(&mut r.playback);
                     } else {
-                        play(&mut r.playback);
+                        play(r);
                     }
                 })?;
             }
             CoreCommand::RestartInput { id } => {
                 self.update_transport(id, tx, |r| {
-                    let start = r.playback.start_position_ms();
-                    seek(&mut r.playback, start);
+                    seek(r, 0);
                 })?;
             }
             CoreCommand::SeekInput { id, position_ms } => {
-                self.update_transport(id, tx, |r| seek(&mut r.playback, position_ms))?;
+                self.update_transport(id, tx, |r| {
+                    // v1 supports inspecting pre-roll while paused on a single source.
+                    if r.playback.state == InputState::Paused
+                        && r.playback.skip_segments.is_empty()
+                        && !matches!(r.source, InputSourceConfig::Playlist { .. })
+                        && position_ms < r.playback.start_position_ms()
+                    {
+                        r.playback.position_ms = position_ms;
+                    } else {
+                        seek(r, position_ms);
+                    }
+                })?;
             }
             CoreCommand::SetInputLoop { id, enabled } => {
                 self.update_input_config(id, tx, |r| r.playback.loop_enabled = enabled)?;
@@ -94,11 +125,31 @@ impl StudioEngine {
                 mark_in_ms,
                 mark_out_ms,
             } => {
-                self.require_input(id)?;
+                let index = self.require_input(id)?;
                 PlaybackState::validate_marks(mark_in_ms, mark_out_ms)?;
+                let record = &self.state.inputs[index];
+                let playback = &record.playback;
+                let duration = if let InputSourceConfig::Playlist { items, .. } = &record.source {
+                    for item in items {
+                        item.trim_view(mark_in_ms, mark_out_ms).validate(0)?;
+                    }
+                    0
+                } else {
+                    playback.duration_ms
+                };
+                crate::trim::TrimView {
+                    mark_in_ms,
+                    mark_out_ms,
+                    skip_segments: &playback.skip_segments,
+                    cues: &playback.cues,
+                }
+                .validate(duration)?;
                 self.update_input_config(id, tx, |r| {
                     r.playback.mark_in_ms = mark_in_ms;
                     r.playback.mark_out_ms = mark_out_ms;
+                    if r.playback.state == InputState::Running {
+                        seek(r, r.playback.position_ms);
+                    }
                 })?;
             }
             CoreCommand::SetInputAutoPlayback {
@@ -113,6 +164,87 @@ impl StudioEngine {
                     r.playback.auto_pause_on_transition_out = auto_pause_out;
                 })?;
             }
+            other => return self.dispatch_trim(other, tx),
+        }
+        Ok(Dispatch::Handled)
+    }
+
+    fn dispatch_trim(&mut self, cmd: CoreCommand, tx: &mut Tx) -> Result<Dispatch, CoreError> {
+        match cmd {
+            CoreCommand::SetInputTrim {
+                input,
+                entry,
+                mark_in_ms,
+                mark_out_ms,
+                skip_segments,
+                cues,
+            } => {
+                let r = &self.state.inputs[self.require_input(input)?];
+                let p = &r.playback;
+                let mut view = TrimView {
+                    mark_in_ms,
+                    mark_out_ms,
+                    skip_segments: &skip_segments,
+                    cues: &cues,
+                };
+                let active = entry.is_none() || entry == Some(p.active_playlist_index.unwrap_or(0));
+                let duration = match (&r.source, entry) {
+                    (InputSourceConfig::Playlist { items, .. }, Some(index)) => {
+                        let item = items
+                            .get(index)
+                            .ok_or_else(|| invalid_trim("unknown playlist entry"))?;
+                        view.mark_in_ms = mark_in_ms.or(p.mark_in_ms);
+                        view.mark_out_ms = mark_out_ms.or(p.mark_out_ms);
+                        if active && p.duration_ms > 0 {
+                            p.duration_ms
+                        } else {
+                            item.duration_ms
+                        }
+                    }
+                    (
+                        InputSourceConfig::VideoFile { .. }
+                        | InputSourceConfig::AudioFile { .. }
+                        | InputSourceConfig::ImageSequence { .. },
+                        None,
+                    ) => p.duration_ms,
+                    _ => return Err(invalid_trim("expected a file or playlist entry")),
+                };
+                view.validate(duration)?;
+                self.update_input_config(input, tx, move |r| {
+                    if let (InputSourceConfig::Playlist { items, .. }, Some(index)) =
+                        (&mut r.source, entry)
+                    {
+                        let item = &mut items[index];
+                        item.mark_in_ms = mark_in_ms;
+                        item.mark_out_ms = mark_out_ms;
+                        item.skip_segments = skip_segments;
+                        item.cues = cues;
+                    } else {
+                        r.playback.mark_in_ms = mark_in_ms;
+                        r.playback.mark_out_ms = mark_out_ms;
+                        r.playback.skip_segments = skip_segments;
+                        r.playback.cues = cues;
+                    }
+                    if active {
+                        seek(r, r.playback.position_ms);
+                    }
+                })?;
+            }
+            CoreCommand::JumpToCue { input, .. }
+            | CoreCommand::NextCue { input }
+            | CoreCommand::PreviousCue { input } => {
+                let r = &self.state.inputs[self.require_input(input)?];
+                let cues = r.active_trim_view().cues;
+                let current = r.playback.position_ms;
+                let target = match cmd {
+                    CoreCommand::JumpToCue { cue, .. } => cues.iter().find(|c| c.id == cue),
+                    CoreCommand::NextCue { .. } => cues.iter().find(|c| c.position_ms > current),
+                    _ => cues.iter().rev().find(|c| c.position_ms < current),
+                }
+                .ok_or_else(|| invalid_trim("no matching cue point"))?
+                .position_ms;
+                self.update_transport(input, tx, |r| seek(r, target))?;
+            }
             other => return self.dispatch_telemetry(other, tx),
         }
         Ok(Dispatch::Handled)
@@ -120,6 +252,36 @@ impl StudioEngine {
 
     fn dispatch_telemetry(&mut self, cmd: CoreCommand, tx: &mut Tx) -> Result<Dispatch, CoreError> {
         match cmd {
+            CoreCommand::ReportPlaylistPlayback {
+                id,
+                index,
+                state,
+                position_ms,
+                duration_ms,
+            } => {
+                let r = &self.state.inputs[self.require_input(id)?];
+                let InputSourceConfig::Playlist { items, .. } = &r.source else {
+                    return Err(CoreError::NotAPlaylistInput(id));
+                };
+                if index >= items.len() {
+                    return Err(invalid_trim("unknown playlist entry"));
+                }
+                if let Some(previous) = r.playback.active_playlist_index
+                    && previous != index
+                    && r.playback.state == InputState::Running
+                {
+                    tx.event(StudioEventKind::PlaylistEntryCompleted {
+                        id,
+                        index: previous,
+                    });
+                }
+                self.update_transport(id, tx, |r| {
+                    r.playback.active_playlist_index = Some(index);
+                    r.playback.state = state;
+                    r.playback.position_ms = position_ms;
+                    r.playback.duration_ms = duration_ms;
+                })?;
+            }
             CoreCommand::ReportInputPlayback {
                 id,
                 state,
@@ -166,8 +328,7 @@ impl StudioEngine {
                 self.update_transport(id, tx, |r| {
                     r.playback.active_playlist_index = Some(index);
                     r.playback.duration_ms = duration_ms;
-                    let start = r.playback.start_position_ms();
-                    seek(&mut r.playback, start);
+                    seek(r, 0);
                 })?;
             }
             other => return Ok(Dispatch::Unhandled(other)),
@@ -226,11 +387,10 @@ impl StudioEngine {
         }
         let changed = self.modify_input_at(index, |r| {
             if restart {
-                let start = r.playback.start_position_ms();
-                seek(&mut r.playback, start);
+                seek(r, 0);
             }
             if autoplay {
-                play(&mut r.playback);
+                play(r);
             }
         });
         if let Some(previous) = changed {
@@ -299,11 +459,13 @@ impl StudioEngine {
 
     fn advance_playhead(record: &InputRecord, whole_ms: u64) -> Advance {
         let playback = &record.playback;
-        let position = playback.position_ms.saturating_add(whole_ms);
-        let end = playback.effective_end_ms();
-        if end == 0 || position < end {
-            return Advance::Continue(position);
+        let view = record.active_trim_view();
+        if let TrimPosition::At(pos) =
+            view.advance(playback.position_ms, whole_ms, playback.duration_ms)
+        {
+            return Advance::Continue(pos);
         }
+        let end = view.bounds(playback.duration_ms).1;
         let items = match &record.source {
             InputSourceConfig::Playlist { items, .. } => items.as_slice(),
             _ => &[],
@@ -311,13 +473,26 @@ impl StudioEngine {
         let current = playback.active_playlist_index.unwrap_or(0);
         if let Some(next) = items.get(current + 1) {
             return Advance::Wrapped {
-                position_ms: 0,
+                position_ms: position(
+                    next.trim_view(playback.mark_in_ms, playback.mark_out_ms),
+                    0,
+                    next.duration_ms,
+                ),
                 item: Some((current + 1, next.duration_ms)),
             };
         }
         if playback.loop_enabled {
             return Advance::Wrapped {
-                position_ms: playback.start_position_ms(),
+                position_ms: items.first().map_or_else(
+                    || position(view, 0, playback.duration_ms),
+                    |first| {
+                        position(
+                            first.trim_view(playback.mark_in_ms, playback.mark_out_ms),
+                            0,
+                            first.duration_ms,
+                        )
+                    },
+                ),
                 item: items.first().map(|first| (0, first.duration_ms)),
             };
         }
@@ -334,6 +509,14 @@ impl StudioEngine {
                 position_ms
             }
             Advance::Wrapped { position_ms, item } => {
+                if item.is_some()
+                    && let Some(previous) = self.state.inputs[index].playback.active_playlist_index
+                {
+                    tx.event(StudioEventKind::PlaylistEntryCompleted {
+                        id,
+                        index: previous,
+                    });
+                }
                 self.modify_input_at(index, |r| {
                     r.playback.position_ms = position_ms;
                     if let Some((item_index, duration_ms)) = item {

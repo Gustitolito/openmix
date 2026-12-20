@@ -76,6 +76,8 @@ pub struct StudioApp {
     pub(crate) browser: Option<BrowserDraft>,
     browser_preview: Option<InputId>,
     pub(crate) data: Option<DataDraft>,
+    pub(crate) trim_editor: crate::dialogs::trim::Editor,
+    pub(crate) rundown_editor: crate::dialogs::rundown::Editor,
     pub(crate) replay: ReplayDraft,
     pub(crate) call_server: CallServerConfig,
     pub(crate) call_server_draft: CallServerConfig,
@@ -125,6 +127,8 @@ impl StudioApp {
             browser: None,
             browser_preview: None,
             data: None,
+            trim_editor: crate::dialogs::trim::Editor::default(),
+            rundown_editor: crate::dialogs::rundown::Editor::default(),
             replay: ReplayDraft::default(),
             call_server,
             call_server_draft: CallServerConfig::default(),
@@ -503,6 +507,12 @@ impl StudioApp {
                     ],
                 ))
                 .on_hover_text(tr(Message::DesktopActiveSources));
+            }
+            if ui.button(tr(Message::TrimTitle)).clicked() {
+                self.state.open_modal = Some(ActiveModal::Trim);
+            }
+            if ui.button(tr(Message::RunTitle)).clicked() {
+                self.state.open_modal = Some(ActiveModal::Rundown);
             }
             self.replay_button(ui, tr(Message::Replay), snapshot.replay.recording);
             if ui.button(tr(Message::Ptz)).clicked() {
@@ -1034,6 +1044,15 @@ impl StudioApp {
             {
                 return;
             }
+            if self.state.open_modal == Some(ActiveModal::Rundown)
+                && modifiers.command
+                && !modifiers.alt
+                && !modifiers.shift
+                && let Some(cmd) = rundown_key(key)
+            {
+                self.core(cmd);
+                return;
+            }
             if key == Key::Q
                 && (modifiers.ctrl || modifiers.mac_cmd)
                 && !modifiers.alt
@@ -1267,4 +1286,13 @@ pub(crate) fn timecode(ms: u64) -> String {
         seconds / 60 % 60,
         seconds % 60
     )
+}
+
+fn rundown_key(key: Key) -> Option<CoreCommand> {
+    match key {
+        Key::Enter => Some(CoreCommand::RundownGo),
+        Key::H => Some(CoreCommand::RundownToggleHold),
+        Key::K => Some(CoreCommand::RundownSkip { cue_id: None }),
+        _ => None,
+    }
 }

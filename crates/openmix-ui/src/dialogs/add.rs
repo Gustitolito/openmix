@@ -155,15 +155,14 @@ impl AddInputDraft {
                 *path = value;
             }
             (InputSourceConfig::Playlist { items, .. }, FileDialogKind::SelectMediaFile) => {
-                items.push(PlaylistEntry {
-                    path: value,
-                    title: path
-                        .file_stem()
+                items.push(PlaylistEntry::new(
+                    value,
+                    path.file_stem()
                         .unwrap_or_default()
                         .to_string_lossy()
                         .into_owned(),
-                    duration_ms: 0,
-                });
+                    0,
+                ));
             }
             _ => {}
         }
@@ -1054,11 +1053,7 @@ fn source_form(
                 browse = Some(FileDialogKind::SelectMediaFile);
             }
             if ui.button(tr(Message::DlgAddPlaylistItem)).clicked() {
-                items.push(PlaylistEntry {
-                    path: String::new(),
-                    title: String::new(),
-                    duration_ms: 0,
-                });
+                items.push(PlaylistEntry::new("", "", 0));
             }
             ui.checkbox(shuffle, tr(Message::DlgShuffle));
         }

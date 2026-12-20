@@ -27,6 +27,7 @@ pub mod overlay;
 pub mod preflight;
 pub mod preset;
 pub mod replay;
+pub mod rundown;
 pub use ids::ReplayEventId;
 pub use preset::ReplayPreset;
 pub use replay::*;
@@ -34,6 +35,7 @@ pub mod snapshot;
 pub mod store;
 pub mod switcher;
 pub mod title;
+pub mod trim;
 pub mod visual;
 
 mod graph;
@@ -89,6 +91,13 @@ pub use crate::preset::{
     PresetFormat, PresetMetadata, PresetMigrationReport, StreamChannelPreset, StudioPreset,
     SwitcherPreset, deserialize_preset, serialize_preset,
 };
+pub use crate::rundown::{
+    CueAdvanceMode, CueHealthIssue, MAX_CUE_DURATION_MS, MAX_RUNDOWN_CUES, MAX_RUNDOWN_NAME_CHARS,
+    MAX_RUNDOWN_NOTES_CHARS, MAX_RUNDOWN_TITLE_CHARS, PairedOverlayAction, RundownCue,
+    RundownCueAction, RundownDataRowOperation, RundownDefinition, RundownFault, RundownFaultKind,
+    RundownMediaOperation, RundownOverlayOperation, RundownPreset, RundownState, RundownStatus,
+    RundownTransitionOverride, cue_media_playable_duration_ms,
+};
 pub use crate::snapshot::StudioSnapshot;
 pub use crate::store::StudioStore;
 pub use crate::switcher::{
@@ -96,6 +105,7 @@ pub use crate::switcher::{
     StingerConfig, TBarState, TallyState, TransitionBankState, TransitionDirection,
     TransitionDriver, TransitionKind, TransitionSlotConfig,
 };
+pub use crate::trim::{CueId, CuePoint, SkipSegment, TrimPosition, TrimView};
 pub use crate::visual::{
     AspectFitMode, BorderConfig, ChromaKeyConfig, ColorCorrectionConfig, CropRect, LayerConfig,
     LayerStack, LumaKeyConfig, Transform2D3D, layer_slots_serde,

@@ -77,6 +77,17 @@ fn private_source(source: &Source) -> bool {
     }
 }
 
+fn scrub_trim(skips: &mut [openmix_core::SkipSegment], cues: &mut [openmix_core::CuePoint]) {
+    for skip in skips {
+        if let Some(label) = &mut skip.label {
+            scrub(label);
+        }
+    }
+    for cue in cues {
+        scrub(&mut cue.label);
+    }
+}
+
 fn sanitize(preset: &mut StudioPreset) {
     // Profiles and labels may contain entire private endpoints.
     "Recovered".clone_into(&mut preset.metadata.name);
@@ -88,6 +99,13 @@ fn sanitize(preset: &mut StudioPreset) {
     }
     preset.outputs_config.recording_profile.clear();
     scrub(&mut preset.outputs_config.virtual_camera_name);
+    scrub(&mut preset.rundown.name);
+    for cue in &mut preset.rundown.cues {
+        scrub(&mut cue.title);
+        if let Some(notes) = &mut cue.notes {
+            scrub(notes);
+        }
+    }
     for bus in &mut preset.audio.buses {
         scrub(&mut bus.name);
     }
@@ -103,9 +121,17 @@ fn sanitize(preset: &mut StudioPreset) {
         if private_source(&input.source) {
             // Keep IDs, graph references, mixer settings and transforms.
             input.source = Source::Blank;
+            input.playback.skip_segments.clear();
+            input.playback.cues.clear();
             input.title = format!("Offline {}", input.slot.index() + 1);
             input.short_title.clone_from(&input.title);
             input.dynamic_fields = openmix_core::InputDynamicFields::default();
+        }
+        scrub_trim(&mut input.playback.skip_segments, &mut input.playback.cues);
+        if let Source::Playlist { items, .. } = &mut input.source {
+            for item in items {
+                scrub_trim(&mut item.skip_segments, &mut item.cues);
+            }
         }
         scrub(&mut input.title);
         scrub(&mut input.short_title);

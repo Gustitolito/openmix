@@ -40,6 +40,19 @@ pub(super) fn commands(r: &Resolve<'_>) -> Result<Vec<C>, ApiError> {
                 input: rack[index].id,
             }]);
         }
+        "NextCue" => return Ok(vec![C::NextCue { input: r.id()? }]),
+        "PreviousCue" => return Ok(vec![C::PreviousCue { input: r.id()? }]),
+        "JumpToCue" => {
+            return Ok(vec![C::JumpToCue {
+                input: r.id()?,
+                cue: openmix_core::CueId(
+                    r.value
+                        .trim()
+                        .parse()
+                        .map_err(|_| ApiError::invalid("Value", "expected cue UUID"))?,
+                ),
+            }]);
+        }
         "AddInput" => return Ok(vec![add_source(r)?]),
         _ => {}
     }

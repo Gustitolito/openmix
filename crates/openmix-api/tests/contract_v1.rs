@@ -133,7 +133,7 @@ async fn version_and_health_preserve_auth_and_advertise_the_contract() {
                 "switcher", "overlays", "audio_mixer", "recording", "iso_recording", "streaming",
                 "openmix_call", "fullscreen_outputs", "web_controller", "animated_titles",
                 "live_data_sources", "instant_replay", "virtual_camera", "web_browser", "ptz",
-                "media_plugins", "app_audio",
+                "media_plugins", "app_audio", "media_trim", "media_cues", "rundown",
             ],
         })
     );
@@ -362,4 +362,64 @@ async fn exchange(tcp: &mut BufReader<TcpStream>, command: &str) -> String {
         .await
         .unwrap();
     line(tcp).await
+}
+
+#[tokio::test]
+async fn operator_actions_require_auth_and_share_rundown_and_trim_state() {
+    use openmix_core::{CueId, InputId, RundownCue, RundownCueAction};
+    let f = Fixture::start().await;
+    let addr = f.server.http_addr;
+    let post = async |resource: &str, body: Value| {
+        let response = http(
+            addr,
+            "POST",
+            &format!("{PREFIX}/{resource}"),
+            &format!("{AUTH}Content-Type: application/json\r\n"),
+            &body.to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), 200, "{resource}: {:?}", response.json());
+        response.json()
+    };
+    for url in ["rundown", "media-jobs/analysis/1"] {
+        assert_eq!(
+            get(&f.server, &format!("{PREFIX}/{url}")).await.status(),
+            401
+        );
+    }
+    let clip = InputId::new();
+    let add = CoreCommand::AddInput {
+        id: Some(clip),
+        title: "Film".into(),
+        short_title: None,
+        category: InputCategory::None,
+        source: InputSourceConfig::VideoFile {
+            path: "film.mp4".into(),
+        },
+        insert_at: None,
+        auto_assign_bus: false,
+    };
+    post("command", json!({"kind":"core","command":add})).await;
+    let point = CueId::new();
+    post(&format!("inputs/{clip}/trim"),json!({"mark_in_ms":100,"mark_out_ms":3200,"skip_segments":[{"start_ms":300,"end_ms":800}],"cues":[{"id":point,"position_ms":350,"label":"Intro"}]})).await;
+    post(
+        "command",
+        json!({"kind":"function","Function":"JumpToCue","Input":clip,"Value":point}),
+    )
+    .await;
+    assert_eq!(
+        f.get("state").await.json()["inputs"][1]["playback"]["position_ms"],
+        800
+    );
+    let cue = RundownCue::new(CueId::new(), "Welcome", RundownCueAction::SegmentMarker);
+    post("rundown/cues", json!({"cue":cue})).await;
+    post("command", json!({"kind":"function","Function":"RundownGo"})).await;
+    let active = f.get("rundown").await.json();
+    assert_eq!(active["status"], "running");
+    assert_eq!(active["active_cue_id"], json!(cue.id));
+    post("rundown/hold", json!({"enabled":true})).await;
+    assert_eq!(f.get("state").await.json()["rundown"]["status"], "held");
+    post("rundown/stop", json!({})).await;
+    assert_eq!(f.get("rundown").await.json()["status"], "idle");
+    f.stop().await;
 }

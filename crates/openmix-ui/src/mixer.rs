@@ -15,6 +15,7 @@ use crate::palette::{
 };
 
 const STRIP_CHROME_HEIGHT: f32 = 200.0;
+const MIN_METER_HEIGHT: f32 = 32.0;
 
 #[derive(Debug)]
 struct Strip<'a> {
@@ -101,7 +102,8 @@ impl StudioApp {
         let strip_width = (width + 18.0).max(88.0);
 
         let tallies = frame.snapshot.tally_string().into_bytes();
-        let meter_height = (ui.available_height() - STRIP_CHROME_HEIGHT).clamp(32.0, 170.0);
+        let meter_height =
+            (ui.available_height() - STRIP_CHROME_HEIGHT).clamp(MIN_METER_HEIGHT, 170.0);
         egui::ScrollArea::both()
             .id_salt("mixer strips")
             .auto_shrink([false, false])
@@ -198,6 +200,10 @@ impl StudioApp {
             .corner_radius(4)
             .inner_margin(4)
             .show(&mut column, |ui| {
+                // Keep the controls visible when the fader reaches its minimum height.
+                if meter_height <= MIN_METER_HEIGHT {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                }
                 ui.set_width(strip_width - 8.0);
                 let title = match target {
                     AudioTarget::Bus(bus) => format(

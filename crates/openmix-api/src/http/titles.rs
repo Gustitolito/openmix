@@ -43,7 +43,10 @@ pub(super) async fn sources(State(state): State<Arc<ServerState>>) -> Response {
         .into_response()
 }
 
-async fn read<T: DeserializeOwned>(state: &ServerState, request: Request) -> Result<T, ApiError> {
+pub(super) async fn read<T: DeserializeOwned>(
+    state: &ServerState,
+    request: Request,
+) -> Result<T, ApiError> {
     if !has_json_content_type(request.headers()) {
         return Err(ApiError::UnsupportedMediaType);
     }
@@ -52,7 +55,7 @@ async fn read<T: DeserializeOwned>(state: &ServerState, request: Request) -> Res
         .map_err(|_| ApiError::invalid("body", "invalid request JSON"))
 }
 
-async fn execute(state: &ServerState, command: Result<C, ApiError>) -> Response {
+pub(super) async fn execute(state: &ServerState, command: Result<C, ApiError>) -> Response {
     let result = async {
         let command = command?;
         let id = match &command {

@@ -157,11 +157,7 @@ impl ApiDispatcher {
             "StartVirtualCamera" | "StopVirtualCamera" | "ToggleVirtualCamera"
         );
         // Runtime actions and replay use one target independently of the switcher mix list.
-        let single_target = camera
-            || matches!(
-                entry.category,
-                Category::Replay | Category::Ptz | Category::Browser
-            );
+        let single_target = camera || single_target(entry.category, entry.name);
         for mix in mixes
             .into_iter()
             .take(if single_target { 1 } else { usize::MAX })
@@ -210,7 +206,8 @@ impl ApiDispatcher {
                 Category::Output => output::commands(&context)?,
                 Category::Preset => vec![CoreCommand::ResetStudio],
                 Category::Dynamic => vec![context.dynamic()?],
-                Category::Automation => Vec::new(),
+                Category::Automation if entry.name == "ClearPendingTriggers" => Vec::new(),
+                Category::Automation => vec![rundown_command(entry.name, value)?],
             };
             for command in commands {
                 let mut outcome = self.dispatch(command).await?;
@@ -425,4 +422,47 @@ fn on_off(name: &str, current: bool) -> bool {
     } else {
         !current
     }
+}
+
+fn rundown_command(name: &str, value: &str) -> Result<CoreCommand, ApiError> {
+    use openmix_core::CoreCommand as C;
+    let value = value.trim();
+    Ok(match name {
+        "RundownGo" => C::RundownGo,
+        "RundownHold" => C::RundownToggleHold,
+        "RundownHoldOn" | "RundownHoldOff" => C::RundownSetHold {
+            held: name.ends_with("On"),
+        },
+        "RundownSkip" => C::RundownSkip {
+            cue_id: if value.is_empty() {
+                None
+            } else {
+                Some(openmix_core::CueId(value.parse().map_err(|_| {
+                    ApiError::invalid("Value", "expected cue UUID")
+                })?))
+            },
+        },
+        "RundownAutoAdvance" => C::RundownToggleAutoAdvance,
+        "RundownAutoAdvanceOn" | "RundownAutoAdvanceOff" => C::RundownSetAutoAdvance {
+            enabled: name.ends_with("On"),
+        },
+        "RundownSelectNext" => C::RundownSelectNext {
+            cue_id: openmix_core::CueId(
+                value
+                    .parse()
+                    .map_err(|_| ApiError::invalid("Value", "expected cue UUID"))?,
+            ),
+        },
+        "RundownStop" => C::RundownStop,
+        _ => return Err(ApiError::invalid("Function", "unknown rundown action")),
+    })
+}
+
+fn single_target(category: Category, name: &str) -> bool {
+    name.starts_with("Rundown")
+        || matches!(name, "JumpToCue" | "NextCue" | "PreviousCue")
+        || matches!(
+            category,
+            Category::Replay | Category::Ptz | Category::Browser
+        )
 }

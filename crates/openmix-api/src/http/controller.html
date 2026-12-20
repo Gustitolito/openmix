@@ -109,7 +109,7 @@ h2 { font-size: 1rem; }
 .tabs button { flex: 1 0 auto; }
 main:not([data-view="switcher"]) #switcher, main:not([data-view="audio"]) #audio,
 main:not([data-view="titles"]) #titles, main:not([data-view="replay"]) #replay,
-main:not([data-view="ptz"]) #ptz { display: none; }
+main:not([data-view="ptz"]) #ptz, main:not([data-view="rundown"]) #rundown { display: none; }
 #ptz-pad { display: grid; grid-template-columns: repeat(3, minmax(0, 5rem)); gap: .4rem; }
 #ptz-pad button, #ptz-rockers button { min-height: 3rem; touch-action: none; }
 #ptz-up { grid-column: 2; }
@@ -155,6 +155,52 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
 .replay-event { padding: .55rem 0; border-top: 1px solid var(--line); }
 .replay-event strong { flex: 1; min-width: 5rem; overflow-wrap: anywhere; }
 .replay-event small { color: var(--muted); }
+#rundown .section-head { flex-wrap: wrap; }
+.rundown-title-group { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .6rem; min-width: 0; }
+.rundown-name { color: var(--muted); font-size: .88rem; overflow-wrap: anywhere; }
+#rundown-status[data-state="running"] { background: var(--green); }
+#rundown-status[data-state="held"] { background: #503711; color: #ffd47c; }
+.rundown-fault { margin-bottom: .7rem; border-color: var(--amber); background: #3b2a10; color: #ffe2a1; }
+.rundown-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem; margin-bottom: .7rem; }
+.rundown-controls button { overflow-wrap: anywhere; }
+#rundown-go { grid-column: 1 / -1; min-height: 52px; background: #215726; border-color: var(--green); font-weight: 800; }
+#rundown-stop { border-color: var(--red); }
+.rundown-timers { display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; margin-bottom: .7rem; }
+.rundown-timer-group { background: var(--card); border: 1px solid var(--line); border-radius: .45rem; padding: .55rem .65rem; min-width: 0; }
+.rundown-timer-group h3 { margin: 0 0 .4rem; font-size: .78rem; color: var(--muted); }
+.rundown-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.5rem), 1fr)); gap: .4rem; }
+.rundown-metric { display: grid; gap: .15rem; min-width: 0; padding: .35rem .45rem; border-radius: .35rem; background: var(--bg); border: 1px solid var(--line); }
+.rundown-metric span { color: var(--muted); font-size: .72rem; overflow-wrap: anywhere; }
+.rundown-metric output { font: 700 1.02rem ui-monospace, monospace; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rundown-metric[data-overtime="true"] { border-color: var(--red); background: #3f1c1d; }
+.rundown-metric[data-overtime="true"] span, .rundown-metric[data-overtime="true"] output,
+.rundown-metric[data-variance="over"] output { color: #ffb4b1; }
+.rundown-metric[data-variance="under"] output { color: #9be09f; }
+#rundown-cues { display: grid; gap: .45rem; }
+.rundown-cue { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .6rem; padding: .6rem .65rem; background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: .45rem; min-width: 0; }
+.rundown-cue[data-live="true"] { border-color: var(--red); background: #462426; }
+.rundown-cue[data-next="true"] { border-left-color: #549958; background: #243c29; }
+.rundown-cue[data-live="true"][data-next="true"] { border-color: var(--red); border-left-color: var(--amber); background: #462426; }
+.rundown-cue[data-skipped="true"] { opacity: .68; border-style: dashed; }
+.rundown-cue[data-fault="true"] { border-color: var(--amber); }
+.rundown-cue-main { flex: 1 1 12rem; min-width: 0; display: grid; gap: .25rem; }
+.rundown-cue-head { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .4rem; }
+.rundown-index { color: var(--muted); font-size: .78rem; font-variant-numeric: tabular-nums; }
+.rundown-cue-title { overflow-wrap: anywhere; }
+.rundown-badges { display: inline-flex; flex-wrap: wrap; gap: .25rem; }
+.rundown-badge { border-radius: 1rem; padding: .1rem .45rem; font-size: .7rem; font-weight: 750; }
+.rundown-badge[data-badge="live"] { background: #a92826; color: #fff; }
+.rundown-badge[data-badge="next"] { background: var(--green); color: #fff; }
+.rundown-badge[data-badge="skipped"] { background: #343941; color: var(--text); border: 1px dashed var(--line); }
+.rundown-badge[data-badge="fault"] { background: #503711; color: #ffd47c; border: 1px solid var(--amber); }
+.rundown-cue-meta { display: flex; flex-wrap: wrap; gap: .2rem .55rem; color: var(--muted); font-size: .78rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.rundown-notes { color: var(--muted); font-size: .78rem; overflow-wrap: anywhere; white-space: pre-line; }
+.rundown-arm { flex: 0 0 auto; font-size: .85rem; padding-inline: .65rem; }
+@media (min-width: 700px) {
+  .rundown-controls { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  #rundown-go { grid-column: auto; min-height: 48px; }
+  .rundown-timers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 </style>
 </head>
 <body>
@@ -187,6 +233,7 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
     <button type="button" data-view="titles" data-text="titles" aria-controls="titles" aria-pressed="false">Titles</button>
     <button type="button" data-view="replay" data-text="replay" aria-controls="replay" aria-pressed="false">Replay</button>
     <button type="button" data-view="ptz" data-text="ptz" aria-controls="ptz" aria-pressed="false">PTZ</button>
+    <button type="button" data-view="rundown" data-text="runTitle" aria-controls="rundown" aria-pressed="false">Show rundown</button>
   </nav>
   <section class="panel" id="switcher" aria-labelledby="switcher-title">
     <div class="section-head">
@@ -272,6 +319,43 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
     </div>
     <label><input type="checkbox" id="ptz-save"> <span data-text="ptzSave">Save Mode</span></label>
     <div id="ptz-presets"></div>
+  </section>
+  <section class="panel" id="rundown" aria-labelledby="rundown-title">
+    <div class="section-head">
+      <div class="rundown-title-group">
+        <h2 id="rundown-title" data-text="runTitle">Show rundown</h2>
+        <span class="rundown-name" id="rundown-name" hidden></span>
+      </div>
+      <span class="status" id="rundown-status" role="status" data-state="idle">Idle</span>
+    </div>
+    <p class="notice rundown-fault" id="rundown-fault" role="status" hidden></p>
+    <div class="rundown-controls" role="group" aria-labelledby="rundown-title">
+      <button type="button" id="rundown-go" data-text="runGo" disabled>GO</button>
+      <button type="button" id="rundown-hold" aria-pressed="false" disabled>Hold</button>
+      <button type="button" id="rundown-skip" data-text="runSkip" disabled>Skip</button>
+      <button type="button" id="rundown-auto" data-text="runAuto" aria-pressed="false" disabled>Auto-advance</button>
+      <button type="button" id="rundown-stop" data-text="runStop" disabled>Stop</button>
+    </div>
+    <div class="rundown-timers">
+      <div class="rundown-timer-group">
+        <h3 data-text="runCue">Cue</h3>
+        <div class="rundown-metrics">
+          <div class="rundown-metric"><span data-text="runPlanned">Planned</span><output id="rundown-cue-planned" aria-live="off">—</output></div>
+          <div class="rundown-metric"><span data-text="runElapsed">Elapsed</span><output id="rundown-cue-elapsed" aria-live="off">00:00</output></div>
+          <div class="rundown-metric" id="rundown-cue-remaining-box" data-overtime="false"><span id="rundown-cue-remaining-label" data-text="runRemaining">Remaining</span><output id="rundown-cue-remaining" aria-live="off">—</output></div>
+        </div>
+      </div>
+      <div class="rundown-timer-group">
+        <h3 data-text="runShow">Show</h3>
+        <div class="rundown-metrics">
+          <div class="rundown-metric"><span data-text="runPlanned">Planned</span><output id="rundown-show-planned" aria-live="off">00:00</output></div>
+          <div class="rundown-metric"><span data-text="runElapsed">Elapsed</span><output id="rundown-show-elapsed" aria-live="off">00:00</output></div>
+          <div class="rundown-metric" id="rundown-show-variance-box" data-variance="even"><span data-text="runVariance">Over / under</span><output id="rundown-show-variance" aria-live="off">00:00</output></div>
+        </div>
+      </div>
+    </div>
+    <div id="rundown-cues"></div>
+    <p class="empty" id="rundown-empty" data-text="runEmpty" hidden>Add a cue to prepare the show.</p>
   </section>
 </main>
 <dialog id="login" aria-labelledby="login-title">
@@ -897,7 +981,10 @@ for (const control of $('ptz').querySelectorAll('[data-hold]')) {
   control.addEventListener('blur', () => stopPtz());
 }
 window.addEventListener('blur', () => stopPtz());
-document.addEventListener('visibilitychange', () => { if (document.hidden) stopPtz(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopPtz();
+  else if ($('controller').dataset.view === 'rundown' && rundownIsActive(studio?.rundown)) refreshRundown();
+});
 $('ptz-camera').addEventListener('change', () => stopPtz());
 $('ptz-speed').oninput = () => {
   $('ptz-speed-value').value = hundredths.format(Number($('ptz-speed').value));
@@ -950,6 +1037,207 @@ async function refreshVirtualCamera() {
 $('virtual-cam').onclick = () => run('ToggleVirtualCamera', {}, refreshVirtualCamera);
 setInterval(refreshVirtualCamera, 2000);
 
+const rundownViews = new Map();
+let rundownRevision = -1;
+let rundownBarrier = 0;
+let rundownRequest;
+
+function rundownIsActive(rundown) {
+  return rundown?.status === 'running' || rundown?.status === 'held';
+}
+function effectiveNextCueId(rundown) {
+  if (!rundown) return null;
+  if (rundown.next_cue_id) return rundown.next_cue_id;
+  if (rundown.status === 'idle') {
+    return rundown.definition?.cues?.find((cue) => !cue.skipped)?.id ?? null;
+  }
+  return null;
+}
+function formatClock(ms) {
+  const total = Math.floor(Math.max(0, Number(ms) || 0) / 1000);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  const mm = String(minutes).padStart(2, '0');
+  const ss = String(seconds).padStart(2, '0');
+  return hours > 0 ? String(hours).padStart(2, '0') + ':' + mm + ':' + ss : mm + ':' + ss;
+}
+function formatSignedClock(ms) {
+  const value = Number(ms) || 0;
+  if (value === 0) return '00:00';
+  return (value > 0 ? '+' : '-') + formatClock(Math.abs(value));
+}
+function rundownCueActionText(action) {
+  if (!action || typeof action !== 'object') return t('runAction');
+  const target = action.input_id ? inputs.get(action.input_id)?.title : undefined;
+  let kind;
+  switch (action.kind) {
+    case 'switch_program': kind = t('runSwitch'); break;
+    case 'overlay_control': kind = t('runOverlay'); break;
+    case 'media_playback': kind = t('runMedia'); break;
+    case 'segment_marker': kind = t('runMarker'); break;
+    default: kind = t('runAction'); break;
+  }
+  return target ? kind + ' · ' + target : kind;
+}
+function rundownAdvanceText(mode) {
+  switch (mode) {
+    case 'auto_on_duration': return t('runAtTime');
+    case 'auto_on_media_complete': return t('runAtEnd');
+    default: return t('runManual');
+  }
+}
+function runRundown(name, params = {}) {
+  const sent = run(name, params, (ok) => { if (ok) requestRefresh(); });
+  if (sent) rundownBarrier += 1;
+  return sent;
+}
+$('rundown-go').onclick = () => runRundown('RundownGo');
+$('rundown-hold').onclick = () => runRundown('RundownHold');
+$('rundown-skip').onclick = () => runRundown('RundownSkip');
+$('rundown-auto').onclick = () => runRundown('RundownAutoAdvance');
+$('rundown-stop').onclick = () => runRundown('RundownStop');
+
+function makeRundownCue(cueId) {
+  const root = node('article', 'rundown-cue');
+  root.dataset.cueId = cueId;
+  const main = node('div', 'rundown-cue-main');
+  const head = node('div', 'rundown-cue-head');
+  const index = node('span', 'rundown-index');
+  const title = node('strong', 'rundown-cue-title');
+  const badges = node('span', 'rundown-badges');
+  const liveBadge = node('span', 'rundown-badge');
+  liveBadge.dataset.badge = 'live';
+  const nextBadge = node('span', 'rundown-badge');
+  nextBadge.dataset.badge = 'next';
+  const skippedBadge = node('span', 'rundown-badge');
+  skippedBadge.dataset.badge = 'skipped';
+  const faultBadge = node('span', 'rundown-badge');
+  faultBadge.dataset.badge = 'fault';
+  badges.append(liveBadge, nextBadge, skippedBadge, faultBadge);
+  head.append(index, title, badges);
+  const meta = node('div', 'rundown-cue-meta');
+  const duration = node('span');
+  const action = node('span');
+  const advance = node('span');
+  meta.append(duration, action, advance);
+  const notes = node('p', 'rundown-notes');
+  notes.hidden = true;
+  main.append(head, meta, notes);
+  const arm = button('', () => runRundown('RundownSelectNext', { Value: cueId }));
+  arm.className = 'rundown-arm';
+  root.append(main, arm);
+  return { root, index, title, liveBadge, nextBadge, skippedBadge, faultBadge, duration, action, advance, notes, arm };
+}
+function renderRundown() {
+  const rundown = studio?.rundown;
+  const cues = Array.isArray(rundown?.definition?.cues) ? rundown.definition.cues : [];
+  const status = rundown?.status === 'running' ? 'running' : rundown?.status === 'held' ? 'held' : 'idle';
+  const active = status !== 'idle';
+  const held = status === 'held';
+  const ready = online() && Boolean(rundown);
+  const nextId = effectiveNextCueId(rundown);
+  const showName = rundown?.definition?.name?.trim() ?? '';
+  $('rundown-name').textContent = showName;
+  $('rundown-name').hidden = !showName;
+  const statusBadge = $('rundown-status');
+  statusBadge.dataset.state = status;
+  statusBadge.textContent = t(status === 'running' ? 'runRunning' : status === 'held' ? 'runHeld' : 'runIdle');
+  const fault = rundown?.fault;
+  const faultBanner = $('rundown-fault');
+  if (fault) {
+    faultBanner.textContent = t('runFault') + (fault.detail ? ' · ' + fault.detail : '');
+    faultBanner.hidden = false;
+  } else {
+    faultBanner.textContent = '';
+    faultBanner.hidden = true;
+  }
+  $('rundown-go').disabled = !ready || !nextId;
+  const holdButton = $('rundown-hold');
+  holdButton.textContent = t(held ? 'runResume' : 'runHold');
+  holdButton.disabled = !ready || !active;
+  pressed(holdButton, held);
+  $('rundown-skip').disabled = !ready || !nextId;
+  const autoButton = $('rundown-auto');
+  autoButton.disabled = !ready;
+  pressed(autoButton, Boolean(rundown?.definition?.auto_advance_enabled));
+  $('rundown-stop').disabled = !ready || !active;
+
+  $('rundown-cue-planned').textContent = rundown?.cue_planned_ms > 0 ? formatClock(rundown.cue_planned_ms) : '—';
+  $('rundown-cue-elapsed').textContent = formatClock(rundown?.cue_elapsed_ms ?? 0);
+  const rem = rundown?.cue_remaining_ms;
+  const overtime = rem != null && rem < 0;
+  $('rundown-cue-remaining-box').dataset.overtime = String(overtime);
+  $('rundown-cue-remaining-label').textContent = t(overtime ? 'runOvertime' : 'runRemaining');
+  $('rundown-cue-remaining').textContent = rem == null ? '—' : (overtime ? '+' + formatClock(-rem) : formatClock(rem));
+
+  $('rundown-show-planned').textContent = formatClock(rundown?.show_planned_total_ms ?? 0);
+  $('rundown-show-elapsed').textContent = formatClock(rundown?.show_elapsed_ms ?? 0);
+  const variance = Number(rundown?.show_variance_ms) || 0;
+  $('rundown-show-variance-box').dataset.variance = variance > 0 ? 'over' : variance < 0 ? 'under' : 'even';
+  $('rundown-show-variance').textContent = formatSignedClock(variance);
+
+  const byId = new Map(cues.map((cue, idx) => [cue.id, { cue, idx }]));
+  const cueFaults = rundown?.cue_faults;
+  reconcile($('rundown-cues'), rundownViews, cues.map((cue) => cue.id), makeRundownCue, (view, id) => {
+    const { cue, idx } = byId.get(id);
+    const isLive = rundown?.active_cue_id === id;
+    const isNext = nextId === id;
+    const isSkipped = Boolean(cue.skipped);
+    const hasFault = Boolean((cueFaults && Object.hasOwn(cueFaults, id)) || fault?.cue_id === id);
+    view.root.dataset.live = String(isLive);
+    view.root.dataset.next = String(isNext);
+    view.root.dataset.skipped = String(isSkipped);
+    view.root.dataset.fault = String(hasFault);
+    view.index.textContent = '#' + (idx + 1);
+    view.title.textContent = cue.title;
+    view.title.title = cue.title;
+    view.liveBadge.textContent = t('runLive');
+    view.liveBadge.hidden = !isLive;
+    view.nextBadge.textContent = t('runNext');
+    view.nextBadge.hidden = !isNext;
+    view.skippedBadge.textContent = t('runSkipped');
+    view.skippedBadge.hidden = !isSkipped;
+    view.faultBadge.textContent = t('runFault');
+    view.faultBadge.hidden = !hasFault;
+    view.duration.textContent = cue.planned_duration_ms > 0 ? formatClock(cue.planned_duration_ms) : '—';
+    view.action.textContent = rundownCueActionText(cue.action);
+    view.advance.textContent = rundownAdvanceText(cue.advance_mode);
+    const cueNotes = cue.notes?.trim() ?? '';
+    view.notes.textContent = cueNotes;
+    view.notes.hidden = !cueNotes;
+    view.arm.textContent = t('runArm');
+    label(view.arm, t('runArm') + ' · #' + (idx + 1) + ' ' + cue.title);
+    view.arm.disabled = !ready || isSkipped;
+    pressed(view.arm, isNext);
+  }, (view) => view.root);
+  $('rundown-empty').hidden = !rundown || cues.length > 0;
+}
+async function refreshRundown() {
+  if (!online() || !rundownIsActive(studio?.rundown) || rundownRequest) return;
+  const current = epoch;
+  const currentSocket = socket;
+  const barrier = rundownBarrier;
+  const token = {};
+  rundownRequest = token;
+  try {
+    const response = await api('/api/v1/rundown');
+    if (!response.ok) return;
+    const next = await response.json();
+    if (current !== epoch || socket !== currentSocket || !online() || barrier !== rundownBarrier) return;
+    if (!studio || !next || typeof next !== 'object' || typeof next.status !== 'string' ||
+      !next.definition || !Array.isArray(next.definition.cues)) return;
+    studio.rundown = next;
+    renderRundown();
+  } catch { /* Reconnect and authoritative WS snapshots recover temporary failures. */ }
+  finally { if (rundownRequest === token) rundownRequest = undefined; }
+}
+setInterval(() => {
+  if (!document.hidden && $('controller').dataset.view === 'rundown' && rundownIsActive(studio?.rundown)) {
+    refreshRundown();
+  }
+}, 500);
+
 function renderSnapshot() {
   inputs = new Map((studio?.inputs ?? []).map((record) => [record.id, record]));
   const ordered = [...inputs.values()].sort((a, b) => a.slot - b.slot);
@@ -974,6 +1262,7 @@ function renderSnapshot() {
   renderSources();
   renderReplay();
   renderPtz();
+  renderRundown();
   renderVirtualCamera();
   refreshVirtualCamera();
   if (studio && ((!sources.length && studio.data_sources?.length) || (titleViews.size && !templates))) loadSources();
@@ -1008,6 +1297,9 @@ function snapshotTally(snapshot) {
 function applySnapshot(snapshot, readings) {
   if (studio && snapshot.revision < replayRevision) snapshot.replay = studio.replay;
   else replayRevision = snapshot.revision;
+  if (studio && snapshot.revision < rundownRevision) snapshot.rundown = studio.rundown;
+  else rundownRevision = snapshot.revision;
+  rundownBarrier += 1;
   studio = snapshot;
   meters = readings;
   baseline = revision = tallyRevision = snapshot.revision;
@@ -1023,8 +1315,13 @@ function applyTally(data, frameRevision, index) {
   Object.assign(studio.mixes[index], { program: data.program, preview: data.preview });
   renderSwitcher();
 }
-function applyEvent(event, frameRevision) {
+function applyEvent(event, frameRevision, hasRundown = false) {
   const [kind, data] = typeof event === 'string' ? [event] : Object.entries(event)[0];
+  if (kind.startsWith('Rundown')) {
+    rundownBarrier += 1;
+    if (!hasRundown) requestRefresh();
+    return;
+  }
   const bus = studio.mixes[mixIds.indexOf(data?.mix)];
   switch (kind) {
     case 'TallyChanged':
@@ -1158,7 +1455,15 @@ function receive(frame) {
           studio.replay = frame.replay;
           renderReplay();
         }
-        applyEvent(frame.event, frame.revision);
+        let hasRundown = false;
+        if (frame.rundown && (frame.rundown_revision ?? frame.revision) >= rundownRevision) {
+          rundownRevision = frame.rundown_revision ?? frame.revision;
+          rundownBarrier += 1;
+          studio.rundown = frame.rundown;
+          renderRundown();
+          hasRundown = true;
+        }
+        applyEvent(frame.event, frame.revision, hasRundown);
       }
       break;
     case 'tally':
@@ -1200,6 +1505,9 @@ function stop() {
   clearTimeout(refreshTimer);
   refreshTimer = null;
   refreshing = refreshNeeded = false;
+  rundownRequest = undefined;
+  rundownBarrier += 1;
+  rundownRevision = -1;
   const oldSocket = socket;
   socket = undefined;
   oldSocket?.close();
@@ -1231,6 +1539,7 @@ function retry(current) {
   renderSources();
   renderReplay();
   renderPtz();
+  renderRundown();
   renderVirtualCamera();
   for (const strip of strips.values()) {
     strip.dragging = null;
@@ -1298,6 +1607,8 @@ async function connect(current) {
       clearTimeout(refreshTimer);
       refreshTimer = null;
       refreshing = refreshNeeded = false;
+      rundownRequest = undefined;
+      rundownBarrier += 1;
       retry(current);
     };
   } catch {
@@ -1342,6 +1653,7 @@ function localize() {
   renderSources();
   renderReplay();
   renderPtz();
+  renderRundown();
   renderVirtualCamera();
   for (const strip of strips.values()) {
     localizeStrip(strip);
@@ -1382,6 +1694,7 @@ for (const tab of $('views').querySelectorAll('button')) {
     if (tab.dataset.view !== 'ptz') stopPtz();
     $('controller').dataset.view = tab.dataset.view;
     if (tab.dataset.view === 'titles') loadSources();
+    if (tab.dataset.view === 'rundown' && rundownIsActive(studio?.rundown)) refreshRundown();
     for (const item of $('views').querySelectorAll('button')) pressed(item, item === tab);
   };
 }

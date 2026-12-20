@@ -39,6 +39,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.2.0" date="2026-12-20">
+      <description>
+        <p>Trim clips without changing the originals, prepare cues and run a live show with shared timers. Control the studio from Bitfocus Companion.</p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-15">
       <description>
         <p>Choose English, Brazilian Portuguese or Spanish. Check media and devices before going live, confirm interruptions and recover unsaved sessions with outputs off.</p>

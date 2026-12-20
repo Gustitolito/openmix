@@ -242,11 +242,7 @@ fn rack_script() -> Vec<CoreCommand> {
             list,
             "List",
             InputSourceConfig::Playlist {
-                items: vec![openmix_core::PlaylistEntry {
-                    path: "x.mp4".to_owned(),
-                    title: "X".to_owned(),
-                    duration_ms: 300,
-                }],
+                items: vec![openmix_core::PlaylistEntry::new("x.mp4", "X", 300)],
                 shuffle: false,
             },
         ),

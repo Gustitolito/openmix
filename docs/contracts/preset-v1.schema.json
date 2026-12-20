@@ -29,7 +29,11 @@
     "transitions": {"$ref": "#/$defs/TransitionBankState"},
     "audio": {"$ref": "#/$defs/AudioControlState"},
     "dynamic_slots": {"$ref": "#/$defs/DynamicSlotsState"},
-    "outputs_config": {"$ref": "#/$defs/OutputsConfigPreset"}
+    "outputs_config": {"$ref": "#/$defs/OutputsConfigPreset"},
+    "rundown": {
+      "$ref": "#/$defs/RundownDefinition",
+      "description": "Optional live show rundown definition (alias RundownPreset); defaults to the empty default rundown when omitted and is omitted on serialization when matching RundownDefinition::default()."
+    }
   },
   "required": ["metadata", "production", "inputs", "switcher", "overlays", "transitions", "audio", "dynamic_slots", "outputs_config"],
   "$defs": {
@@ -239,6 +243,26 @@
         "bottom": {"type": "number"}
       },
       "required": ["left", "top", "right", "bottom"]
+    },
+    "CueAdvanceMode": {
+      "type": "string",
+      "enum": ["manual", "auto_on_duration", "auto_on_media_complete"]
+    },
+    "CueId": {"type": "string", "format": "uuid"},
+    "CuePoint": {
+      "type": "object",
+      "description": "Labeled cue/chapter point anchored to media start in milliseconds. Runtime validation requires cues sorted by (position_ms, id) with unique ids.",
+      "properties": {
+        "id": {"$ref": "#/$defs/CueId"},
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Non-empty printable label (trimmed non-empty, at most 128 characters, no control characters)."
+        },
+        "position_ms": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615}
+      },
+      "required": ["id", "label", "position_ms"]
     },
     "DataBindingTargetKind": {
       "type": "string",
@@ -793,6 +817,52 @@
       },
       "required": ["channel", "effect", "duration_ms", "is_stinger", "layout"]
     },
+    "PairedOverlayAction": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "overlay_in"},
+            "channel": {"$ref": "#/$defs/OverlayChannel"},
+            "input_id": {"$ref": "#/$defs/InputId"}
+          },
+          "required": ["kind", "channel", "input_id"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "overlay_out"},
+            "channel": {"$ref": "#/$defs/OverlayChannel"}
+          },
+          "required": ["kind", "channel"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "overlay_toggle"},
+            "channel": {"$ref": "#/$defs/OverlayChannel"},
+            "input_id": {"$ref": "#/$defs/InputId"}
+          },
+          "required": ["kind", "channel", "input_id"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "overlay_off"},
+            "channel": {"$ref": "#/$defs/OverlayChannel"}
+          },
+          "required": ["kind", "channel"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "clear_all"},
+            "immediate": {"type": "boolean", "default": false}
+          },
+          "required": ["kind"]
+        }
+      ]
+    },
     "PlaybackPreset": {
       "type": "object",
       "properties": {
@@ -810,6 +880,20 @@
             {"type": "null"}
           ]
         },
+        "skip_segments": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/SkipSegment"},
+          "maxItems": 512,
+          "default": [],
+          "description": "Optional sorted, non-overlapping skip segments for single-file inputs (video_file, audio_file, image_sequence); omitted on serialization when empty."
+        },
+        "cues": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/CuePoint"},
+          "maxItems": 512,
+          "default": [],
+          "description": "Optional cue/chapter points sorted by (position_ms, id) with unique ids for single-file inputs (video_file, audio_file, image_sequence); omitted on serialization when empty."
+        },
         "auto_play_on_transition": {"type": "boolean"},
         "auto_restart_on_transition": {"type": "boolean"},
         "auto_pause_on_transition_out": {"type": "boolean"}
@@ -821,7 +905,37 @@
       "properties": {
         "path": {"type": "string"},
         "title": {"type": "string"},
-        "duration_ms": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615}
+        "duration_ms": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+        "mark_in_ms": {
+          "anyOf": [
+            {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+            {"type": "null"}
+          ],
+          "default": null,
+          "description": "Optional per-entry in-point in milliseconds; unset/null falls back to the input-level playback.mark_in_ms (omitted on serialization when null)."
+        },
+        "mark_out_ms": {
+          "anyOf": [
+            {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+            {"type": "null"}
+          ],
+          "default": null,
+          "description": "Optional per-entry out-point in milliseconds (must be > mark_in_ms when both are set); unset/null falls back to the input-level playback.mark_out_ms (omitted on serialization when null)."
+        },
+        "skip_segments": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/SkipSegment"},
+          "maxItems": 512,
+          "default": [],
+          "description": "Optional per-entry sorted, non-overlapping skip segments; omitted on serialization when empty."
+        },
+        "cues": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/CuePoint"},
+          "maxItems": 512,
+          "default": [],
+          "description": "Optional per-entry cue/chapter points sorted by (position_ms, id) with unique ids; omitted on serialization when empty."
+        }
       },
       "required": ["path", "title", "duration_ms"]
     },
@@ -959,6 +1073,217 @@
       "type": "string",
       "enum": ["ram", "disk"]
     },
+    "RundownCue": {
+      "type": "object",
+      "description": "One persistent cue inside a RundownDefinition. Runtime validation also enforces unique cue ids across the rundown, non-null input_id for overlay_control in/toggle, and a media-capable action when advance_mode is auto_on_media_complete.",
+      "properties": {
+        "id": {"$ref": "#/$defs/CueId"},
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Non-empty printable cue title (trimmed non-empty, at most MAX_RUNDOWN_TITLE_CHARS = 128 characters, no control characters)."
+        },
+        "notes": {
+          "anyOf": [
+            {"type": "string", "maxLength": 1024},
+            {"type": "null"}
+          ],
+          "default": null,
+          "description": "Optional operator notes (at most MAX_RUNDOWN_NOTES_CHARS = 1024 characters, printable plus \\n and \\t; omitted on serialization when null)."
+        },
+        "planned_duration_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 604800000,
+          "default": 0,
+          "description": "Planned segment duration in milliseconds (0 = untimed; at most MAX_CUE_DURATION_MS = 604800000, 7 days)."
+        },
+        "advance_mode": {
+          "$ref": "#/$defs/CueAdvanceMode",
+          "default": "manual",
+          "description": "Auto-advance trigger mode; auto_on_media_complete requires a media-capable cue action."
+        },
+        "skipped": {"type": "boolean", "default": false},
+        "transition": {
+          "anyOf": [
+            {"$ref": "#/$defs/RundownTransitionOverride"},
+            {"type": "null"}
+          ],
+          "default": null,
+          "description": "Optional transition override for switch_program cues (omitted on serialization when null)."
+        },
+        "action": {"$ref": "#/$defs/RundownCueAction"}
+      },
+      "required": ["id", "title", "action"]
+    },
+    "RundownCueAction": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "switch_program"},
+            "input_id": {"$ref": "#/$defs/InputId"},
+            "playlist_index": {
+              "anyOf": [
+                {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+                {"type": "null"}
+              ],
+              "default": null,
+              "description": "Optional 0-based playlist entry index to pre-select (omitted on serialization when null)."
+            },
+            "cue_point_id": {
+              "anyOf": [
+                {"$ref": "#/$defs/CueId"},
+                {"type": "null"}
+              ],
+              "default": null,
+              "description": "Optional cue point UUID to pre-seek before taking Program (omitted on serialization when null)."
+            },
+            "overlay_action": {
+              "anyOf": [
+                {"$ref": "#/$defs/PairedOverlayAction"},
+                {"type": "null"}
+              ],
+              "default": null,
+              "description": "Optional overlay operation paired atomically with the switch (omitted on serialization when null)."
+            }
+          },
+          "required": ["kind", "input_id"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "overlay_control"},
+            "channel": {"$ref": "#/$defs/OverlayChannel"},
+            "operation": {"$ref": "#/$defs/RundownOverlayOperation"},
+            "input_id": {
+              "anyOf": [
+                {"$ref": "#/$defs/InputId"},
+                {"type": "null"}
+              ],
+              "default": null,
+              "description": "Target input UUID; runtime validation requires non-null input_id when operation is in or toggle, and ignores it for out or off (omitted on serialization when null)."
+            }
+          },
+          "required": ["kind", "channel", "operation"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "media_playback"},
+            "input_id": {"$ref": "#/$defs/InputId"},
+            "operation": {"$ref": "#/$defs/RundownMediaOperation"},
+            "playlist_index": {
+              "anyOf": [
+                {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+                {"type": "null"}
+              ],
+              "default": null,
+              "description": "Optional 0-based playlist entry index (omitted on serialization when null)."
+            },
+            "cue_point_id": {
+              "anyOf": [
+                {"$ref": "#/$defs/CueId"},
+                {"type": "null"}
+              ],
+              "default": null,
+              "description": "Optional cue point UUID to jump to (omitted on serialization when null)."
+            }
+          },
+          "required": ["kind", "input_id", "operation"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "title_animation"},
+            "input_id": {"$ref": "#/$defs/InputId"},
+            "phase": {"$ref": "#/$defs/TitlePlaybackPhase"}
+          },
+          "required": ["kind", "input_id", "phase"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "data_source_row"},
+            "source_id": {"$ref": "#/$defs/DataSourceId"},
+            "operation": {"$ref": "#/$defs/RundownDataRowOperation"}
+          },
+          "required": ["kind", "source_id", "operation"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "segment_marker"}
+          },
+          "required": ["kind"]
+        }
+      ]
+    },
+    "RundownDataRowOperation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "mode": {"const": "select"},
+            "row": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615}
+          },
+          "required": ["mode", "row"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mode": {"const": "step"},
+            "delta": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647}
+          },
+          "required": ["mode", "delta"]
+        }
+      ]
+    },
+    "RundownDefinition": {
+      "type": "object",
+      "description": "Persistent live show rundown definition (aliased as RundownPreset). All fields are omissible via serde defaults; ephemeral execution state is excluded from presets and resets to disarmed idle on load.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 128,
+          "default": "",
+          "description": "Optional rundown name (at most MAX_RUNDOWN_NAME_CHARS = 128 printable characters, no control characters)."
+        },
+        "auto_advance_enabled": {"type": "boolean", "default": false},
+        "auto_preview_next": {"type": "boolean", "default": true},
+        "cues": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/RundownCue"},
+          "maxItems": 2048,
+          "default": [],
+          "description": "Ordered rundown cues (at most MAX_RUNDOWN_CUES = 2048 cues, with unique CueId values)."
+        }
+      }
+    },
+    "RundownMediaOperation": {
+      "type": "string",
+      "enum": ["play", "restart", "pause"]
+    },
+    "RundownOverlayOperation": {
+      "type": "string",
+      "enum": ["in", "out", "toggle", "off"]
+    },
+    "RundownTransitionOverride": {
+      "type": "object",
+      "properties": {
+        "kind": {"$ref": "#/$defs/TransitionKind"},
+        "duration_ms": {
+          "anyOf": [
+            {"type": "integer", "minimum": 0, "maximum": 30000},
+            {"type": "null"}
+          ],
+          "default": null,
+          "description": "Optional transition duration in milliseconds (0..=30000, MAX_DURATION_MS; omitted on serialization when null)."
+        }
+      },
+      "required": ["kind"]
+    },
     "ScreenCaptureTarget": {
       "oneOf": [
         {
@@ -990,6 +1315,23 @@
           "additionalProperties": false
         }
       ]
+    },
+    "SkipSegment": {
+      "type": "object",
+      "description": "Half-open [start_ms, end_ms) span in milliseconds skipped during playback. Runtime validation requires start_ms < end_ms, sorted non-overlapping spans within effective [mark_in_ms, mark_out_ms], and positive remaining playable duration.",
+      "properties": {
+        "start_ms": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+        "end_ms": {"type": "integer", "minimum": 1, "maximum": 18446744073709551615},
+        "label": {
+          "anyOf": [
+            {"type": "string", "maxLength": 128},
+            {"type": "null"}
+          ],
+          "default": null,
+          "description": "Optional printable label (at most 128 characters, no control characters; omitted on serialization when null)."
+        }
+      },
+      "required": ["start_ms", "end_ms"]
     },
     "SlotNumber": {"type": "integer", "minimum": 1, "maximum": 4294967295},
     "SoloMode": {

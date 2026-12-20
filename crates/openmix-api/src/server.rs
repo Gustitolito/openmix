@@ -60,6 +60,8 @@ pub(crate) struct ServerState {
     pub tcp_clients: Arc<AtomicUsize>,
     pub sessions: TaskTracker,
     pub tickets: TicketCache,
+    pub media_jobs: openmix_video::media_job::MediaJobService,
+    pub export_validations: Arc<Semaphore>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -142,6 +144,12 @@ impl ApiServer {
             )
         });
         let state = Arc::new(ServerState {
+            media_jobs: openmix_video::media_job::MediaJobService::new(
+                openmix_video::FfmpegCliBackend::new(openmix_video::FfmpegPaths::default()),
+            ),
+            export_validations: Arc::new(Semaphore::new(
+                openmix_video::media_job::DEFAULT_MAX_EXPORT_JOBS,
+            )),
             started_at: Instant::now(),
             connections: Arc::new(Semaphore::new(
                 config.max_connections.min(Semaphore::MAX_PERMITS),

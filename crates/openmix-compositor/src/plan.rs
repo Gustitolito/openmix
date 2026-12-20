@@ -10,17 +10,19 @@ use std::collections::HashMap;
 use bytemuck::Pod;
 use openmix_core::{
     AspectFitMode, AudioMeterFrame, FullscreenState, InputId, InputRecord, InputSourceConfig,
-    MixId, OutputRoutingSource, OverlayChannelState, OverlayState, StudioSnapshot, TestPatternKind,
-    TransitionKind,
+    MixId, OutputRoutingSource, OverlayChannelState, OverlayState, RundownState, RundownStatus,
+    StudioSnapshot, TestPatternKind, TransitionKind,
 };
 
 use crate::color::hex_to_linear;
 use crate::config::{CompositorConfig, ReadbackFormat};
 use crate::format::{ColorRange, CompositorPixelFormat, FrameColorInfo};
 use crate::multiview::{
-    COLOR_IDLE, COLOR_LABEL_TEXT, COLOR_OVERLAY, COLOR_PREVIEW_GREEN, COLOR_PROGRAM_RED, CellRect,
-    HUD_CAPACITY, HudBuilder, MAX_CELLS, MultiviewCellSource, MultiviewConfig, format_countdown,
-    write_decimal,
+    COLOR_IDLE, COLOR_LABEL_TEXT, COLOR_METER_GREEN, COLOR_OVERLAY, COLOR_PREVIEW_GREEN,
+    COLOR_PROGRAM_RED, COLOR_RUNDOWN_HOLD, CellRect, ELLIPSIS_CODE, GLYPH_H, GLYPH_W, HUD_CAPACITY,
+    HudBuilder, MAX_CELLS, MAX_RUNDOWN_HUD_TITLE_CHARS, MultiviewCellSource, MultiviewConfig,
+    format_countdown, format_rundown_cue_timer, format_signed_duration,
+    media_playable_remaining_ms, rundown_status_label, sanitize_ascii, write_decimal,
 };
 use crate::transform::Placement;
 use crate::transition::{
@@ -1478,6 +1480,9 @@ impl CompositorPlan {
                 aspect,
             );
         }
+        if self.config.multiview.show_rundown && snapshot.rundown.is_active() {
+            self.build_rundown_hud(&mut HudBuilder::new(&mut hud), snapshot);
+        }
         self.hud = hud;
         let end = self.hud.len() as u32;
         if end > start {
@@ -1588,19 +1593,14 @@ impl CompositorPlan {
             let text_y = bar[1] + ((label_h - 7.0 * scale) * 0.5).floor().max(0.0);
             let text_color = hex_to_linear(COLOR_LABEL_TEXT, 1.0);
             let mut timer_x = bar[2] - pad;
-            if let Some(record) = record {
-                let end = record.playback.effective_end_ms();
-                if record.playback.duration_ms > 0 {
-                    let rem_s = end
-                        .saturating_sub(record.playback.position_ms)
-                        .div_ceil(1000);
-                    let mut buf = [0_u8; 12];
-                    let n = format_countdown(rem_s, &mut buf);
-                    let width = n as f32 * HudBuilder::advance(scale);
-                    timer_x = bar[2] - pad - width;
-                    hud.text(timer_x, text_y, scale, &[&buf[..n]], width, text_color);
-                    timer_x -= pad;
-                }
+            if let Some(rem_ms) = record.and_then(media_playable_remaining_ms) {
+                let rem_s = rem_ms.div_ceil(1000);
+                let mut buf = [0_u8; 12];
+                let n = format_countdown(rem_s, &mut buf);
+                let width = n as f32 * HudBuilder::advance(scale);
+                timer_x = bar[2] - pad - width;
+                hud.text(timer_x, text_y, scale, &[&buf[..n]], width, text_color);
+                timer_x -= pad;
             }
             let text_x = bar[0] + pad;
             let max_w = (timer_x - text_x).max(0.0);
@@ -1703,6 +1703,284 @@ impl CompositorPlan {
             hud.frame(rect, border, hex_to_linear(hex, 1.0));
         }
     }
+
+    fn rundown_strip_geom(&self) -> Option<RundownStripGeom> {
+        let (w, h) = (self.config.width as f32, self.config.height as f32);
+        let border = if self.config.multiview.show_tally_borders {
+            self.px(3.0)
+        } else {
+            0.0
+        };
+        let pad = self.px(4.0);
+        let margin_x = (w * 0.05).round().max(border + pad).min(w * 0.25);
+        let margin_y = (h * 0.015).round().max(border + pad).min(h * 0.25);
+        let avail_w = w - 2.0 * margin_x;
+        let avail_h = h - 2.0 * margin_y;
+        if avail_w < GLYPH_W as f32 || avail_h < GLYPH_H as f32 {
+            return None;
+        }
+        let pad_x = self.px(6.0).min(avail_w * 0.1);
+        let pad_y = self.px(3.0).min(avail_h * 0.15);
+        let strip_h = self.px(26.0).max(GLYPH_H as f32 + 2.0 * pad_y).min(avail_h);
+        let scale = ((strip_h - 2.0 * pad_y) / GLYPH_H as f32).floor().max(1.0);
+        if GLYPH_H as f32 * scale > strip_h {
+            return None;
+        }
+        let strip = [margin_x, margin_y, w - margin_x, margin_y + strip_h];
+        let content_x0 = strip[0] + pad_x;
+        let content_x1 = strip[2] - pad_x;
+        if content_x1 <= content_x0 {
+            return None;
+        }
+        let adv = HudBuilder::advance(scale);
+        let text_y = strip[1] + ((strip_h - GLYPH_H as f32 * scale) * 0.5).floor().max(0.0);
+        let badge_pad_x = pad_x.min((adv * 0.5).floor().max(1.0));
+        let badge_pad_y = (text_y - strip[1])
+            .min(strip[3] - (text_y + GLYPH_H as f32 * scale))
+            .min(self.px(2.0))
+            .max(0.0);
+        Some(RundownStripGeom {
+            strip,
+            pill_y: [
+                (text_y - badge_pad_y).max(strip[1]),
+                (text_y + GLYPH_H as f32 * scale + badge_pad_y).min(strip[3]),
+            ],
+            content_x0,
+            content_x1,
+            text_y,
+            scale,
+            adv,
+            gap: (adv * 1.5).round().max(pad_x),
+            badge_pad_x,
+        })
+    }
+
+    fn build_rundown_hud(&self, hud: &mut HudBuilder<'_>, snapshot: &StudioSnapshot) {
+        let Some(geom) = self.rundown_strip_geom() else {
+            return;
+        };
+        let rundown = &snapshot.rundown;
+        hud.rect(
+            geom.strip[0],
+            geom.strip[1],
+            geom.strip[2],
+            geom.strip[3],
+            [0.02, 0.02, 0.03, 0.82],
+        );
+
+        let status_hex = match rundown.status {
+            RundownStatus::Running => COLOR_PREVIEW_GREEN,
+            RundownStatus::Held => COLOR_RUNDOWN_HOLD,
+            RundownStatus::Idle => COLOR_IDLE,
+        };
+        let accent_hex = if rundown.has_fault() || rundown.is_overtime() {
+            COLOR_PROGRAM_RED
+        } else {
+            status_hex
+        };
+        if geom.strip[3] - geom.strip[1] >= GLYPH_H as f32 * geom.scale + 2.0 {
+            hud.rect(
+                geom.strip[0],
+                geom.strip[3] - 1.0,
+                geom.strip[2],
+                geom.strip[3],
+                hex_to_linear(accent_hex, 1.0),
+            );
+        }
+
+        let text_color = hex_to_linear(COLOR_LABEL_TEXT, 1.0);
+        let mut x = draw_rundown_pill(
+            hud,
+            geom,
+            geom.content_x0,
+            rundown_status_label(rundown.status),
+            hex_to_linear(status_hex, 1.0),
+        ) + geom.gap;
+        if rundown.has_fault() && x < geom.content_x1 {
+            x = draw_rundown_pill(hud, geom, x, b"FLT", hex_to_linear(COLOR_PROGRAM_RED, 1.0))
+                + geom.gap;
+        }
+
+        // Right-aligned show over/under (`+/-MM:SS`).
+        let mut right_limit = geom.content_x1;
+        let mut var_buf = [0_u8; 13];
+        let var_len = format_signed_duration(rundown.show_variance_ms, &mut var_buf);
+        let var_color = match rundown.show_variance_ms.cmp(&0) {
+            std::cmp::Ordering::Greater => hex_to_linear(COLOR_PROGRAM_RED, 1.0),
+            std::cmp::Ordering::Less => hex_to_linear(COLOR_METER_GREEN, 1.0),
+            std::cmp::Ordering::Equal => text_color,
+        };
+        let full_var_w = (4 + var_len) as f32 * geom.adv;
+        let short_var_w = var_len as f32 * geom.adv;
+        if x + full_var_w <= right_limit {
+            let vx = right_limit - full_var_w;
+            hud.text(
+                vx,
+                geom.text_y,
+                geom.scale,
+                &[b"SHW ", &var_buf[..var_len]],
+                full_var_w + 0.5,
+                var_color,
+            );
+            right_limit = (vx - geom.gap).max(x);
+        } else if x + short_var_w <= right_limit {
+            let vx = right_limit - short_var_w;
+            hud.text(
+                vx,
+                geom.text_y,
+                geom.scale,
+                &[&var_buf[..var_len]],
+                short_var_w + 0.5,
+                var_color,
+            );
+            right_limit = (vx - geom.gap).max(x);
+        }
+
+        draw_rundown_fields(hud, geom, rundown, x, right_limit, text_color);
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RundownStripGeom {
+    strip: [f32; 4],
+    pill_y: [f32; 2],
+    content_x0: f32,
+    content_x1: f32,
+    text_y: f32,
+    scale: f32,
+    adv: f32,
+    gap: f32,
+    badge_pad_x: f32,
+}
+
+fn draw_rundown_pill(
+    hud: &mut HudBuilder<'_>,
+    geom: RundownStripGeom,
+    x: f32,
+    label: &[u8],
+    bg: [f32; 4],
+) -> f32 {
+    let text_w = label.len() as f32 * geom.adv;
+    let inked_w = (text_w - geom.scale).max(0.0);
+    let pill_w = inked_w + 2.0 * geom.badge_pad_x;
+    let white = [1.0, 1.0, 1.0, 1.0];
+    if x + pill_w <= geom.content_x1 {
+        hud.rect(x, geom.pill_y[0], x + pill_w, geom.pill_y[1], bg);
+        hud.text(
+            x + geom.badge_pad_x,
+            geom.text_y,
+            geom.scale,
+            &[label],
+            text_w + 0.5,
+            white,
+        );
+        x + pill_w
+    } else {
+        let rem = (geom.content_x1 - x).max(0.0);
+        x + hud.text(x, geom.text_y, geom.scale, &[label], rem, white)
+    }
+}
+
+fn draw_rundown_fields(
+    hud: &mut HudBuilder<'_>,
+    geom: RundownStripGeom,
+    rundown: &RundownState,
+    mut x: f32,
+    right_limit: f32,
+    text_color: [f32; 4],
+) {
+    let mut cue_digits = [0_u8; 8];
+    let mut total_digits = [0_u8; 8];
+    let mut rem_w = (right_limit - x).max(0.0);
+    if rem_w >= geom.adv {
+        let drawn = if let Some(num) = rundown.active_cue_number() {
+            let n1 = write_decimal(num as u64, &mut cue_digits);
+            let n2 = write_decimal(rundown.definition.cues.len() as u64, &mut total_digits);
+            hud.text(
+                x,
+                geom.text_y,
+                geom.scale,
+                &[b"CUE ", &cue_digits[..n1], b"/", &total_digits[..n2]],
+                rem_w,
+                text_color,
+            )
+        } else {
+            hud.text(x, geom.text_y, geom.scale, &[b"CUE --"], rem_w, text_color)
+        };
+        x += drawn + geom.gap;
+    }
+
+    let mut timer_buf = [0_u8; 18];
+    let (timer_len, is_overtime) = format_rundown_cue_timer(
+        rundown.cue_remaining_ms,
+        rundown.cue_elapsed_ms,
+        &mut timer_buf,
+    );
+    let timer_color = if is_overtime {
+        hex_to_linear(COLOR_PROGRAM_RED, 1.0)
+    } else {
+        text_color
+    };
+    rem_w = (right_limit - x).max(0.0);
+    if rem_w >= geom.adv {
+        let drawn = hud.text(
+            x,
+            geom.text_y,
+            geom.scale,
+            &[&timer_buf[..timer_len]],
+            rem_w,
+            timer_color,
+        );
+        x += drawn + geom.gap;
+    }
+
+    let mut next_digits = [0_u8; 8];
+    rem_w = (right_limit - x).max(0.0);
+    if rem_w >= geom.adv {
+        let drawn = if let Some(next) = rundown.effective_next_cue_number() {
+            let nn = write_decimal(next as u64, &mut next_digits);
+            hud.text(
+                x,
+                geom.text_y,
+                geom.scale,
+                &[b"NXT #", &next_digits[..nn]],
+                rem_w,
+                text_color,
+            )
+        } else {
+            hud.text(x, geom.text_y, geom.scale, &[b"NXT --"], rem_w, text_color)
+        };
+        x += drawn + geom.gap;
+    }
+
+    rem_w = (right_limit - x).max(0.0);
+    if rem_w >= 4.0 * geom.adv
+        && let Some(active) = rundown.active_cue()
+    {
+        let mut title_buf = [0_u8; MAX_RUNDOWN_HUD_TITLE_CHARS];
+        let (title_len, truncated) = sanitize_ascii(&active.title, &mut title_buf);
+        if title_len > 0 {
+            if truncated {
+                hud.text(
+                    x,
+                    geom.text_y,
+                    geom.scale,
+                    &[b"| ", &title_buf[..title_len], &[ELLIPSIS_CODE]],
+                    rem_w,
+                    text_color,
+                );
+            } else {
+                hud.text(
+                    x,
+                    geom.text_y,
+                    geom.scale,
+                    &[b"| ", &title_buf[..title_len]],
+                    rem_w,
+                    text_color,
+                );
+            }
+        }
+    }
 }
 
 const fn frame_source_mode(format: CompositorPixelFormat) -> u32 {
@@ -1722,5 +2000,304 @@ const fn pattern_id(pattern: TestPatternKind) -> u32 {
         TestPatternKind::Checkerboard => 2,
         TestPatternKind::MovingSweep => 3,
         TestPatternKind::Grid => 4,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::hint::black_box;
+    use std::sync::Arc;
+
+    use openmix_core::{
+        CoreCommand, CueId, InputCategory, PlaylistEntry, ProductionSettings, RundownCue,
+        RundownCueAction, RundownDefinition, RundownFault, RundownFaultKind, SkipSegment,
+        StudioEngine,
+    };
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::multiview::{GLYPH_CELL_H, GLYPH_CELL_W, MultiviewLayout};
+
+    fn plan_for(width: u32, height: u32, multiview: MultiviewConfig) -> CompositorPlan {
+        let cfg = CompositorConfig {
+            width,
+            height,
+            multiview,
+            ..CompositorConfig::default()
+        };
+        CompositorPlan::new(PlanConfig::from_compositor(&cfg, 256))
+    }
+
+    fn decode_glyphs_left_to_right(records: &[HudInstanceRecord]) -> Vec<u8> {
+        let mut glyphs: Vec<(f32, u8)> = records
+            .iter()
+            .filter(|rec| rec.glyph[2] > rec.glyph[0])
+            .map(|rec| {
+                let col = rec.glyph[0] as u32 / GLYPH_CELL_W;
+                let row = rec.glyph[1] as u32 / GLYPH_CELL_H;
+                (rec.rect[0], 0x20_u8 + (row * 16 + col) as u8)
+            })
+            .collect();
+        glyphs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        glyphs.into_iter().map(|(_, code)| code).collect()
+    }
+
+    fn active_rundown_snapshot(title: &str) -> StudioSnapshot {
+        let mut studio = StudioEngine::new(ProductionSettings::default());
+        for n in 1_u128..=4 {
+            studio
+                .apply(CoreCommand::AddInput {
+                    id: Some(InputId(Uuid::from_u128(n))),
+                    title: format!("Cam {n}"),
+                    short_title: None,
+                    category: InputCategory::None,
+                    source: InputSourceConfig::Color {
+                        rgba: [20, 40, 80, 255],
+                    },
+                    insert_at: None,
+                    auto_assign_bus: n == 1,
+                })
+                .unwrap();
+        }
+        let mut snapshot = studio.snapshot();
+        let c1 = CueId(Uuid::from_u128(101));
+        let c2 = CueId(Uuid::from_u128(102));
+        let mut cue1 = RundownCue::new(c1, title, RundownCueAction::SegmentMarker);
+        cue1.planned_duration_ms = 30_000;
+        let mut cue2 = RundownCue::new(c2, "Next Segment", RundownCueAction::SegmentMarker);
+        cue2.planned_duration_ms = 45_000;
+        snapshot.rundown = RundownState {
+            definition: RundownDefinition {
+                name: "Evening News".into(),
+                auto_advance_enabled: true,
+                auto_preview_next: true,
+                cues: vec![cue1, cue2],
+            }
+            .into(),
+            status: RundownStatus::Running,
+            active_cue_id: Some(c1),
+            next_cue_id: Some(c2),
+            cue_planned_ms: 30_000,
+            cue_elapsed_ms: 5_000,
+            cue_remaining_ms: Some(25_000),
+            show_planned_total_ms: 75_000,
+            show_elapsed_ms: 5_000,
+            show_variance_ms: -8_000,
+            fault: None,
+            cue_faults: std::sync::Arc::default(),
+        };
+        snapshot
+    }
+
+    #[test]
+    fn idle_rundown_preserves_default_hud_instances() {
+        let snapshot = StudioSnapshot::new(ProductionSettings::default());
+        assert!(!snapshot.rundown.is_active());
+
+        let meters = AudioMeterFrame::default();
+        let mut default_plan = plan_for(1920, 1080, MultiviewConfig::default());
+        let mut hidden_plan = plan_for(
+            1920,
+            1080,
+            MultiviewConfig {
+                show_rundown: false,
+                ..MultiviewConfig::default()
+            },
+        );
+        default_plan.prepare_tick(&snapshot, &meters);
+        hidden_plan.prepare_tick(&snapshot, &meters);
+        assert_eq!(default_plan.hud_instances(), hidden_plan.hud_instances());
+    }
+
+    #[test]
+    fn active_rundown_strip_renders_fields_within_safe_margins_and_toggles() {
+        let mut snapshot = active_rundown_snapshot("Abertura — Ao Vivo 🎬 日本語");
+        let meters = AudioMeterFrame::default();
+
+        let mut plan_on = plan_for(1920, 1080, MultiviewConfig::default());
+        let mut plan_off = plan_for(
+            1920,
+            1080,
+            MultiviewConfig {
+                show_rundown: false,
+                ..MultiviewConfig::default()
+            },
+        );
+        plan_on.prepare_tick(&snapshot, &meters);
+        plan_off.prepare_tick(&snapshot, &meters);
+        let base_len = plan_off.hud_instances().len();
+        let strip_records = &plan_on.hud_instances()[base_len..];
+        assert!(!strip_records.is_empty(), "expected rundown glyphs");
+
+        let geom = plan_on.rundown_strip_geom().unwrap();
+        for rec in strip_records {
+            assert!(rec.rect[0] >= geom.strip[0] && rec.rect[2] <= geom.strip[2]);
+            assert!(rec.rect[1] >= geom.strip[1] && rec.rect[3] <= geom.strip[3]);
+            assert!(rec.rect[0] < rec.rect[2] && rec.rect[1] < rec.rect[3]);
+        }
+
+        let text = String::from_utf8(decode_glyphs_left_to_right(strip_records)).unwrap();
+        assert!(
+            text.starts_with("RUNCUE1/2REM00:25NXT#2|Abertura-AoVivo????"),
+            "{text}"
+        );
+        assert!(text.ends_with("SHW-00:08"), "{text}");
+
+        // Switch to Held + overtime + fault + no next cue.
+        snapshot.rundown.status = RundownStatus::Held;
+        snapshot.rundown.next_cue_id = None;
+        snapshot.rundown.cue_remaining_ms = Some(-12_000);
+        snapshot.rundown.show_variance_ms = 15_000;
+        snapshot.rundown.fault = Some(RundownFault {
+            cue_id: snapshot.rundown.active_cue_id,
+            kind: RundownFaultKind::InvalidTarget,
+            detail: "missing".into(),
+        });
+        plan_on.prepare_tick(&snapshot, &meters);
+        plan_off.prepare_tick(&snapshot, &meters);
+        let held_records = &plan_on.hud_instances()[plan_off.hud_instances().len()..];
+        let held_text = String::from_utf8(decode_glyphs_left_to_right(held_records)).unwrap();
+        assert!(
+            held_text.starts_with("HOLDFLTCUE1/2+OVR00:12NXT--"),
+            "{held_text}"
+        );
+        assert!(held_text.ends_with("SHW+00:15"), "{held_text}");
+    }
+
+    #[test]
+    fn rundown_hud_zero_alloc_and_bounded_across_layouts_and_resolutions() {
+        let long_title = "Abertura — Especial Ao Vivo 🎬 日本語 ".repeat(6);
+        let mut snapshot = active_rundown_snapshot(&long_title);
+        let meters = AudioMeterFrame::default();
+
+        for (w, h) in [(1920, 1080), (1280, 720), (641, 361), (64, 64)] {
+            for layout in MultiviewLayout::ALL {
+                let mut plan = plan_for(
+                    w,
+                    h,
+                    MultiviewConfig {
+                        layout,
+                        ..MultiviewConfig::default()
+                    },
+                );
+                let stats = plan.prepare_tick(&snapshot, &meters);
+                assert_eq!(stats.dropped_draws, 0, "{layout:?} {w}x{h}");
+                assert!(stats.hud_instances as usize <= HUD_CAPACITY);
+                if let Some(geom) = plan.rundown_strip_geom() {
+                    assert!(geom.strip[0] >= 0.0 && geom.strip[2] <= w as f32);
+                    assert!(geom.strip[1] >= 0.0 && geom.strip[3] <= h as f32);
+                }
+            }
+        }
+
+        let mut plan = plan_for(1920, 1080, MultiviewConfig::default());
+        plan.prepare_tick(&snapshot, &meters);
+        let counts = allocation_counter::measure(|| {
+            for (tick, layout) in (0_u32..48).zip(MultiviewLayout::ALL.into_iter().cycle()) {
+                plan.config.multiview.layout = layout;
+                snapshot.clock_us = u64::from(tick) * 16_667;
+                snapshot.rundown.cue_elapsed_ms = u64::from(tick) * 500;
+                snapshot.rundown.cue_remaining_ms = Some(10_000 - i64::from(tick) * 500);
+                snapshot.rundown.show_variance_ms = i64::from(tick) * 250 - 2_000;
+                let stats = black_box(plan.prepare_tick(&snapshot, &meters));
+                assert_eq!(stats.dropped_draws, 0);
+                assert!(stats.hud_instances > 0);
+                assert!(stats.hud_instances as usize <= HUD_CAPACITY);
+            }
+        });
+        assert_eq!(counts.count_total, 0, "{counts:?}");
+    }
+
+    #[test]
+    fn multiview_media_timer_uses_effective_playable_remaining() {
+        let mut studio = StudioEngine::new(ProductionSettings::default());
+        let clip_id = InputId(Uuid::from_u128(201));
+        studio
+            .apply(CoreCommand::AddInput {
+                id: Some(clip_id),
+                title: "Clip".into(),
+                short_title: Some("CL".into()),
+                category: InputCategory::None,
+                source: InputSourceConfig::VideoFile {
+                    path: "clip.mp4".into(),
+                },
+                insert_at: None,
+                auto_assign_bus: false,
+            })
+            .unwrap();
+        let mut entry = PlaylistEntry::new("pl.mp4", "PL", 40_000);
+        entry.mark_in_ms = Some(2_000);
+        entry.mark_out_ms = Some(32_000);
+        entry.skip_segments = vec![SkipSegment {
+            start_ms: 10_000,
+            end_ms: 20_000,
+            label: None,
+        }];
+        let pl_id = InputId(Uuid::from_u128(202));
+        studio
+            .apply(CoreCommand::AddInput {
+                id: Some(pl_id),
+                title: "Playlist".into(),
+                short_title: Some("PL".into()),
+                category: InputCategory::None,
+                source: InputSourceConfig::Playlist {
+                    items: vec![entry],
+                    shuffle: false,
+                },
+                insert_at: None,
+                auto_assign_bus: false,
+            })
+            .unwrap();
+        let mut snapshot = studio.snapshot();
+        {
+            let clip = Arc::make_mut(&mut snapshot.inputs[0]);
+            clip.playback.duration_ms = 65_000;
+            clip.playback.mark_in_ms = Some(5_000);
+            clip.playback.mark_out_ms = Some(55_000);
+            clip.playback.skip_segments = vec![SkipSegment {
+                start_ms: 10_000,
+                end_ms: 30_000,
+                label: None,
+            }];
+            clip.playback.position_ms = 5_000;
+        }
+        {
+            let pl = Arc::make_mut(&mut snapshot.inputs[1]);
+            pl.playback.active_playlist_index = Some(0);
+            pl.playback.duration_ms = 40_000;
+            pl.playback.position_ms = 2_000;
+        }
+
+        let mut plan = plan_for(
+            1920,
+            1080,
+            MultiviewConfig {
+                layout: MultiviewLayout::Grid2x2,
+                show_tally_borders: false,
+                show_audio_meters: false,
+                show_safe_guides: false,
+                show_rundown: false,
+                ..MultiviewConfig::default()
+            },
+        );
+        plan.prepare_tick(&snapshot, &AudioMeterFrame::default());
+        // Cell 0 is top-left [0, 960) x [0, 540), cell 1 is top-right [960, 1920) x [0, 540).
+        let cell0: Vec<HudInstanceRecord> = plan
+            .hud_instances()
+            .iter()
+            .copied()
+            .filter(|r| r.rect[0] < 960.0 && r.rect[1] < 540.0)
+            .collect();
+        let cell1: Vec<HudInstanceRecord> = plan
+            .hud_instances()
+            .iter()
+            .copied()
+            .filter(|r| r.rect[0] >= 960.0 && r.rect[1] < 540.0)
+            .collect();
+        let text0 = String::from_utf8(decode_glyphs_left_to_right(&cell0)).unwrap();
+        let text1 = String::from_utf8(decode_glyphs_left_to_right(&cell1)).unwrap();
+        // Raw end - pos would be 00:50 and 00:30; playable remaining is 00:30 and 00:20.
+        assert_eq!(text0, "1CL00:30");
+        assert_eq!(text1, "2PL00:20");
     }
 }

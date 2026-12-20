@@ -8,6 +8,7 @@ use crate::audio::InputAudioState;
 use crate::call::CallSourceConfig;
 use crate::error::CoreError;
 use crate::ids::{FrameRate, InputId, MixId, SlotNumber};
+use crate::trim::{CuePoint, SkipSegment, TrimView};
 use crate::validate::{float_range, int_range};
 use crate::visual::{
     AspectFitMode, ChromaKeyConfig, ColorCorrectionConfig, CropRect, LayerStack, LumaKeyConfig,
@@ -248,6 +249,7 @@ impl InputSourceConfig {
             Self::Mix { mix } if *mix == MixId::Main => Err(CoreError::FeedbackMixProhibited),
 
             Self::Call(config) => config.validate(),
+            Self::Playlist { items, .. } => items.iter().try_for_each(PlaylistEntry::validate),
             _ => Ok(()),
         }
     }
@@ -303,6 +305,53 @@ pub struct PlaylistEntry {
     pub path: String,
     pub title: String,
     pub duration_ms: u64,
+    /// Per-entry in-point; unset falls back to the input-level mark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark_in_ms: Option<u64>,
+    /// Per-entry out-point; unset falls back to the input-level mark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark_out_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skip_segments: Vec<SkipSegment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cues: Vec<CuePoint>,
+}
+
+impl PlaylistEntry {
+    /// Entry without trim, skip or cue edits.
+    #[must_use]
+    pub fn new(path: impl Into<String>, title: impl Into<String>, duration_ms: u64) -> Self {
+        Self {
+            path: path.into(),
+            title: title.into(),
+            duration_ms,
+            mark_in_ms: None,
+            mark_out_ms: None,
+            skip_segments: Vec::new(),
+            cues: Vec::new(),
+        }
+    }
+
+    /// Trim view where unset entry marks fall back to the input-level marks;
+    /// skips and cues belong to the entry exclusively.
+    #[must_use]
+    pub fn trim_view(
+        &self,
+        fallback_in_ms: Option<u64>,
+        fallback_out_ms: Option<u64>,
+    ) -> TrimView<'_> {
+        TrimView {
+            mark_in_ms: self.mark_in_ms.or(fallback_in_ms),
+            mark_out_ms: self.mark_out_ms.or(fallback_out_ms),
+            skip_segments: &self.skip_segments,
+            cues: &self.cues,
+        }
+    }
+
+    /// Validates the entry's own edits (fallback marks are clamped at runtime).
+    pub fn validate(&self) -> Result<(), CoreError> {
+        self.trim_view(None, None).validate(0)
+    }
 }
 
 /// Transport/playback state of an input.
@@ -341,6 +390,12 @@ pub struct PlaybackState {
     pub mark_in_ms: Option<u64>,
     /// Optional out-point clamp (must be `> mark_in` if both set).
     pub mark_out_ms: Option<u64>,
+    /// Sorted, non-overlapping skip spans (single-file inputs only).
+    #[serde(default)]
+    pub skip_segments: Vec<SkipSegment>,
+    /// Cue/chapter points sorted by `(position_ms, id)` (single-file inputs only).
+    #[serde(default)]
+    pub cues: Vec<CuePoint>,
     /// Start running when entering Program/Overlay.
     pub auto_play_on_transition: bool,
     /// Seek to `mark_in`/`0` when entering Program/Overlay.
@@ -368,6 +423,8 @@ impl PlaybackState {
             playback_rate: 1.0,
             mark_in_ms: None,
             mark_out_ms: None,
+            skip_segments: Vec::new(),
+            cues: Vec::new(),
             auto_play_on_transition: true,
             auto_restart_on_transition: false,
             auto_pause_on_transition_out: true,
@@ -386,7 +443,10 @@ impl PlaybackState {
         } else {
             InputState::Running
         };
-        self.position_ms = self.start_position_ms();
+        self.position_ms = match self.trim_view().start_position(0) {
+            crate::TrimPosition::At(p) => p,
+            crate::TrimPosition::End => self.mark_out_ms.unwrap_or(0),
+        };
         self.duration_ms = 0;
         self.active_playlist_index = None;
         if let InputSourceConfig::Playlist { items, .. } = source
@@ -394,6 +454,11 @@ impl PlaybackState {
         {
             self.active_playlist_index = Some(0);
             self.duration_ms = first.duration_ms;
+            let view = first.trim_view(self.mark_in_ms, self.mark_out_ms);
+            self.position_ms = match view.start_position(first.duration_ms) {
+                crate::TrimPosition::At(p) => p,
+                crate::TrimPosition::End => view.bounds(first.duration_ms).1,
+            };
         }
     }
 
@@ -416,6 +481,17 @@ impl PlaybackState {
         end > 0 && self.position_ms >= end
     }
 
+    /// Input-level trim view (single-file inputs).
+    #[must_use]
+    pub fn trim_view(&self) -> TrimView<'_> {
+        TrimView {
+            mark_in_ms: self.mark_in_ms,
+            mark_out_ms: self.mark_out_ms,
+            skip_segments: &self.skip_segments,
+            cues: &self.cues,
+        }
+    }
+
     /// Validates a playback rate.
     pub fn validate_rate(rate: f32) -> Result<(), CoreError> {
         float_range("playback_rate", rate, Self::MIN_RATE, Self::MAX_RATE)
@@ -426,7 +502,8 @@ impl PlaybackState {
         mark_in_ms: Option<u64>,
         mark_out_ms: Option<u64>,
     ) -> Result<(), CoreError> {
-        if let (Some(mark_in), Some(mark_out)) = (mark_in_ms, mark_out_ms)
+        let mark_in = mark_in_ms.unwrap_or(0);
+        if let Some(mark_out) = mark_out_ms
             && mark_out <= mark_in
         {
             return Err(CoreError::InvalidParameter {
@@ -501,6 +578,27 @@ impl InputRecord {
     #[must_use]
     pub const fn kind(&self) -> InputKind {
         self.source.kind()
+    }
+
+    /// Trim view governing the item currently selected for playback: the active
+    /// playlist entry (unset marks fall back to the input-level marks) or the
+    /// input-level settings for single-file inputs.
+    #[must_use]
+    pub fn active_trim_view(&self) -> TrimView<'_> {
+        let playback = &self.playback;
+        if let InputSourceConfig::Playlist { items, .. } = &self.source {
+            let index = playback.active_playlist_index.unwrap_or(0);
+            return match items.get(index) {
+                Some(entry) => entry.trim_view(playback.mark_in_ms, playback.mark_out_ms),
+                None => TrimView {
+                    mark_in_ms: playback.mark_in_ms,
+                    mark_out_ms: playback.mark_out_ms,
+                    skip_segments: &[],
+                    cues: &[],
+                },
+            };
+        }
+        playback.trim_view()
     }
 
     /// Outgoing graph edges (every populated layer source regardless of

@@ -6,9 +6,11 @@ mod output;
 pub(crate) mod preflight;
 pub(crate) mod ptz;
 mod replay;
+pub(crate) mod rundown;
 mod settings;
 mod shortcuts;
 mod title;
+pub(crate) mod trim;
 
 pub(crate) use add::AddInputDraft;
 pub(crate) use browser::BrowserDraft;
@@ -34,6 +36,8 @@ impl StudioApp {
             return;
         };
         let title = match modal {
+            ActiveModal::Trim => Message::TrimTitle,
+            ActiveModal::Rundown => Message::RunTitle,
             ActiveModal::Preflight => Message::PreflightTitle,
             ActiveModal::AddInput => Message::DesktopAddInput,
             ActiveModal::Ptz { .. } => Message::DesktopPtzController,
@@ -57,7 +61,7 @@ impl StudioApp {
             .default_width(match modal {
                 ActiveModal::TitleEditor { .. } | ActiveModal::Browser { .. } => 620.0,
                 ActiveModal::DataSources => 680.0,
-                ActiveModal::ReplayController => 760.0,
+                ActiveModal::Trim | ActiveModal::Rundown | ActiveModal::ReplayController => 760.0,
                 ActiveModal::Preflight | ActiveModal::AddInput | ActiveModal::OutputSettings(_) => {
                     720.0
                 }
@@ -67,7 +71,9 @@ impl StudioApp {
                 match modal {
                     ActiveModal::TitleEditor { .. } => 920.0_f32,
                     ActiveModal::DataSources => 720.0,
-                    ActiveModal::ReplayController => 840.0,
+                    ActiveModal::Trim | ActiveModal::Rundown | ActiveModal::ReplayController => {
+                        840.0
+                    }
                     ActiveModal::AddInput
                     | ActiveModal::Browser { .. }
                     | ActiveModal::OutputSettings(_) => 640.0,
@@ -123,6 +129,8 @@ impl StudioApp {
 
     fn modal_body(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, modal: ActiveModal) {
         match modal {
+            ActiveModal::Trim => self.trim_panel(ui, snapshot),
+            ActiveModal::Rundown => self.rundown_panel(ui, snapshot),
             ActiveModal::Preflight => self.preflight_panel(ui, snapshot),
             ActiveModal::ConfirmInterrupt | ActiveModal::ProtectedInput => {
                 self.interrupt_dialog(ui, modal);

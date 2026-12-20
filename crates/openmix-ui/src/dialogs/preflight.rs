@@ -114,6 +114,13 @@ impl StudioApp {
                 if let Some(input) = check.item_id.and_then(|id| snapshot.input_by_id(id)) {
                     ui.label(&input.title);
                 }
+                if let Some(cue) = check
+                    .details
+                    .cue_id
+                    .and_then(|id| snapshot.rundown.cue_by_id(id))
+                {
+                    ui.label(&cue.title);
+                }
                 details(ui, check);
                 if let Some(issue) = issue {
                     ui.label(issue.path.display().to_string());
@@ -257,6 +264,7 @@ const fn check_message(code: CheckCode) -> M {
         C::MediaInaccessible => M::PreflightMediaInaccessible,
         C::MediaUnsupported => M::PreflightMediaUnsupported,
         C::MediaUnchecked => M::PreflightMediaUnchecked,
+        C::MediaTrimStale => M::TrimStale,
         C::DevicePresent => M::PreflightDevicePresent,
         C::DeviceMissing => M::PreflightDeviceMissing,
         C::DeviceBusy => M::PreflightDeviceBusy,
@@ -271,6 +279,7 @@ const fn check_message(code: CheckCode) -> M {
         C::ToolUnavailable => M::PreflightToolUnavailable,
         C::EncoderUnavailable => M::PreflightEncoderUnavailable,
         C::EncoderHeadroomUnknown => M::PreflightEncoderUnknown,
+        C::RundownTargetMissing => M::RunFault,
     }
 }
 
@@ -290,6 +299,7 @@ const fn target_message(target: CheckTarget) -> M {
         T::Stream => M::PreflightStream,
         T::Ffmpeg => M::PreflightFfmpeg,
         T::Ffprobe => M::PreflightFfprobe,
+        T::RundownCue => M::RunCue,
     }
 }
 

@@ -6,10 +6,13 @@ use std::{
 };
 
 use openmix_core::{
-    InputRecord, InputSourceConfig, StudioSnapshot,
+    FrameRate, InputRecord, InputSourceConfig, StudioSnapshot,
     preflight::{CheckCode as C, CheckTarget, MediaField, MediaTarget, RelinkEdit},
 };
-use openmix_video::{FfmpegCliBackend, preflight::LocalProbe};
+use openmix_video::{
+    FfmpegCliBackend,
+    preflight::{LocalMediaProbe, LocalProbe},
+};
 
 const MAX_DIRECTORY_ENTRIES: usize = 4096;
 
@@ -24,6 +27,21 @@ pub(super) enum Kind {
     TitleImage,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ProbeResult {
+    pub code: C,
+    pub duration_ms: Option<u64>,
+}
+
+impl ProbeResult {
+    const fn status(code: C) -> Self {
+        Self {
+            code,
+            duration_ms: None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Asset {
     pub target: Option<MediaTarget>,
@@ -32,6 +50,7 @@ pub(super) struct Asset {
     pub kind: Kind,
     pub item: openmix_core::InputId,
     pub channel: Option<u32>,
+    sequence_fps: Option<FrameRate>,
     template_root: Option<PathBuf>,
     binding_error: bool,
 }
@@ -54,6 +73,7 @@ impl Asset {
             kind,
             item: input.id,
             channel: None,
+            sequence_fps: None,
             template_root: None,
             binding_error: false,
         }
@@ -69,11 +89,13 @@ pub(super) fn assets(snapshot: &StudioSnapshot, stop: &AtomicBool) -> Vec<Asset>
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        let (path, kind) = match &input.source {
-            InputSourceConfig::VideoFile { path } => (path, Kind::Video),
-            InputSourceConfig::Image { path } => (path, Kind::Image),
-            InputSourceConfig::ImageSequence { directory, .. } => (directory, Kind::Sequence),
-            InputSourceConfig::AudioFile { path } => (path, Kind::Audio),
+        let (path, kind, sequence_fps) = match &input.source {
+            InputSourceConfig::VideoFile { path } => (path, Kind::Video, None),
+            InputSourceConfig::Image { path } => (path, Kind::Image, None),
+            InputSourceConfig::ImageSequence { directory, fps } => {
+                (directory, Kind::Sequence, Some(*fps))
+            }
+            InputSourceConfig::AudioFile { path } => (path, Kind::Audio, None),
             InputSourceConfig::Title { template_path } => {
                 title_assets(input, template_path, &mut result);
                 continue;
@@ -105,6 +127,7 @@ pub(super) fn assets(snapshot: &StudioSnapshot, stop: &AtomicBool) -> Vec<Asset>
             kind,
             CheckTarget::InputMedia,
         );
+        asset.sequence_fps = sequence_fps;
         if let Some(stinger) = snapshot
             .transitions
             .stingers
@@ -202,132 +225,214 @@ pub(super) fn probe(
     backend: &FfmpegCliBackend,
     ffprobe: bool,
     stop: &AtomicBool,
-) -> C {
+) -> ProbeResult {
     if stop.load(Ordering::Relaxed) {
-        return C::MediaUnchecked;
+        return ProbeResult::status(C::MediaUnchecked);
     }
     if !local_path(&asset.path) {
-        return C::MediaUnsupported;
+        return ProbeResult::status(C::MediaUnsupported);
     }
     if let Some(root) = &asset.template_root {
         if root.as_os_str().is_empty() {
-            return C::MediaUnsupported;
+            return ProbeResult::status(C::MediaUnsupported);
         }
         if let (Ok(root), Ok(image)) = (root.canonicalize(), asset.path.canonicalize())
             && !image.starts_with(root)
         {
-            return C::MediaUnsupported;
+            return ProbeResult::status(C::MediaUnsupported);
         }
     }
-    let result = probe_path(&asset.path, asset.kind, backend, ffprobe, stop);
-    if result == C::MediaReadable && asset.binding_error {
-        return C::MediaUnsupported;
+    let result = probe_path(
+        &asset.path,
+        asset.kind,
+        asset.sequence_fps,
+        backend,
+        ffprobe,
+        stop,
+    );
+    if result.code == C::MediaReadable && asset.binding_error {
+        return ProbeResult::status(C::MediaUnsupported);
     }
     result
+}
+
+pub(super) fn stale_trim_duration(
+    snapshot: &StudioSnapshot,
+    asset: &Asset,
+    probed_duration_ms: Option<u64>,
+) -> Option<u64> {
+    if !matches!(
+        asset.kind,
+        Kind::Video | Kind::Audio | Kind::Sequence | Kind::Playlist
+    ) {
+        return None;
+    }
+    let input = snapshot.input_by_id(asset.item)?;
+    let (view, snapshot_duration_ms) = match (&input.source, &asset.target) {
+        (
+            InputSourceConfig::Playlist { items, .. },
+            Some(MediaTarget {
+                field: MediaField::PlaylistEntry(index),
+                ..
+            }),
+        ) => {
+            let entry = items.get(*index)?;
+            let duration = if input.playback.active_playlist_index == Some(*index)
+                && input.playback.duration_ms > 0
+            {
+                input.playback.duration_ms
+            } else {
+                entry.duration_ms
+            };
+            (
+                entry.trim_view(input.playback.mark_in_ms, input.playback.mark_out_ms),
+                duration,
+            )
+        }
+        (
+            InputSourceConfig::VideoFile { .. }
+            | InputSourceConfig::AudioFile { .. }
+            | InputSourceConfig::ImageSequence { .. },
+            Some(MediaTarget {
+                field: MediaField::Source,
+                ..
+            }),
+        ) => (input.playback.trim_view(), input.playback.duration_ms),
+        _ => return None,
+    };
+    let duration_ms = probed_duration_ms
+        .filter(|&ms| ms > 0)
+        .or((snapshot_duration_ms > 0).then_some(snapshot_duration_ms))?;
+    view.is_stale(duration_ms).then_some(duration_ms)
 }
 
 fn probe_path(
     path: &Path,
     kind: Kind,
+    sequence_fps: Option<FrameRate>,
     backend: &FfmpegCliBackend,
     ffprobe: bool,
     stop: &AtomicBool,
-) -> C {
+) -> ProbeResult {
     if !local_path(path) {
-        return C::MediaUnsupported;
+        return ProbeResult::status(C::MediaUnsupported);
     }
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
-        Err(error) => return io_code(&error),
+        Err(error) => return ProbeResult::status(io_code(&error)),
     };
     if kind == Kind::Sequence {
-        return sequence(path, stop);
+        return sequence(path, sequence_fps, stop);
     }
     if !metadata.is_file() {
-        return C::MediaUnsupported;
+        return ProbeResult::status(C::MediaUnsupported);
     }
     if let Err(error) = File::open(path).and_then(|mut file| file.read(&mut [0])) {
-        return io_code(&error);
+        return ProbeResult::status(io_code(&error));
     }
     let result = match kind {
         Kind::Playlist if openmix_video::preflight::is_still(path) => {
-            openmix_video::preflight::image_media(path, false)
+            LocalMediaProbe::new(openmix_video::preflight::image_media(path, false), None)
         }
         Kind::Video | Kind::Audio | Kind::Playlist if ffprobe => {
             // Give FFprobe an absolute path so relative filenames cannot be parsed
             // as an input protocol. Reject symlinks that resolve off the local disk.
             let Ok(path) = path.canonicalize() else {
-                return C::MediaInaccessible;
+                return ProbeResult::status(C::MediaInaccessible);
             };
             if !local_path(&path) {
-                return C::MediaUnsupported;
+                return ProbeResult::status(C::MediaUnsupported);
             }
             let path = windows_path(path);
             if kind == Kind::Playlist {
-                openmix_video::preflight::playlist_media(backend, &path, stop)
+                openmix_video::preflight::playlist_media_probe(backend, &path, stop)
             } else {
-                openmix_video::preflight::local_media(backend, &path, kind == Kind::Audio, stop)
+                openmix_video::preflight::local_media_probe(
+                    backend,
+                    &path,
+                    kind == Kind::Audio,
+                    stop,
+                )
             }
         }
-        Kind::Video | Kind::Audio | Kind::Playlist => LocalProbe::Unknown,
+        Kind::Video | Kind::Audio | Kind::Playlist => {
+            LocalMediaProbe::new(LocalProbe::Unknown, None)
+        }
         Kind::Image | Kind::TitleImage => {
             if kind == Kind::TitleImage && metadata.len() > 16 * 1024 * 1024 {
-                return C::MediaUnsupported;
+                return ProbeResult::status(C::MediaUnsupported);
             }
-            openmix_video::preflight::image_media(path, kind == Kind::TitleImage)
+            LocalMediaProbe::new(
+                openmix_video::preflight::image_media(path, kind == Kind::TitleImage),
+                None,
+            )
         }
         Kind::Template if openmix_video::inspect_local_title_images(path).is_ok() => {
-            LocalProbe::Readable
+            LocalMediaProbe::new(LocalProbe::Readable, None)
         }
-        Kind::Template => LocalProbe::Unsupported,
+        Kind::Template => LocalMediaProbe::new(LocalProbe::Unsupported, None),
         Kind::Sequence => unreachable!(),
     };
-    match result {
-        LocalProbe::Readable => C::MediaReadable,
-        LocalProbe::Unsupported => C::MediaUnsupported,
-        LocalProbe::Unknown => C::MediaUnchecked,
+    match result.status {
+        LocalProbe::Readable => ProbeResult {
+            code: C::MediaReadable,
+            duration_ms: result.duration_ms,
+        },
+        LocalProbe::Unsupported => ProbeResult::status(C::MediaUnsupported),
+        LocalProbe::Unknown => ProbeResult::status(C::MediaUnchecked),
     }
 }
 
-fn sequence(path: &Path, stop: &AtomicBool) -> C {
+fn sequence(path: &Path, fps: Option<FrameRate>, stop: &AtomicBool) -> ProbeResult {
     let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
-        Err(error) => return io_code(&error),
+        Err(error) => return ProbeResult::status(io_code(&error)),
     };
-    let mut found = false;
+    let mut frames = 0_usize;
     for (index, entry) in entries.enumerate() {
         if stop.load(Ordering::Relaxed) || index >= MAX_DIRECTORY_ENTRIES {
-            return C::MediaUnchecked;
+            return ProbeResult::status(C::MediaUnchecked);
         }
         let entry = match entry {
             Ok(entry) => entry,
-            Err(error) => return io_code(&error),
+            Err(error) => return ProbeResult::status(io_code(&error)),
         };
         let path = entry.path();
         if openmix_video::preflight::is_still(&path) {
             let metadata = match fs::metadata(&path) {
                 Ok(metadata) => metadata,
-                Err(error) => return io_code(&error),
+                Err(error) => return ProbeResult::status(io_code(&error)),
             };
             if !metadata.is_file() {
                 continue;
             }
             if let Err(error) = File::open(&path).and_then(|mut file| file.read(&mut [0])) {
-                return io_code(&error);
+                return ProbeResult::status(io_code(&error));
             }
             if !matches!(
                 openmix_video::preflight::image_media(&path, false),
                 LocalProbe::Readable
             ) {
-                return C::MediaUnsupported;
+                return ProbeResult::status(C::MediaUnsupported);
             }
-            found = true;
+            frames += 1;
         }
     }
-    if found {
-        C::MediaReadable
+    if frames > 0 {
+        let duration_ms = fps
+            .filter(|rate| rate.is_valid())
+            .map(|rate| {
+                let ms =
+                    (frames as u128 * 1_000 * u128::from(rate.den)).div_ceil(u128::from(rate.num));
+                u64::try_from(ms).unwrap_or(u64::MAX)
+            })
+            .filter(|&ms| ms > 0);
+        ProbeResult {
+            code: C::MediaReadable,
+            duration_ms,
+        }
     } else {
-        C::MediaUnsupported
+        ProbeResult::status(C::MediaUnsupported)
     }
 }
 
@@ -351,7 +456,9 @@ pub(super) fn validate_replacement(
     }
     let path = replacement.canonicalize().ok()?;
     let path = windows_path(path);
-    if probe_path(&path, asset.kind, backend, true, stop) != C::MediaReadable {
+    if probe_path(&path, asset.kind, asset.sequence_fps, backend, true, stop).code
+        != C::MediaReadable
+    {
         return None;
     }
     let target = asset.target.clone()?;
@@ -410,7 +517,7 @@ pub(super) fn validate_templates(
         !dependencies.is_empty()
             && dependencies
                 .iter()
-                .all(|asset| probe(asset, backend, false, stop) == C::MediaReadable)
+                .all(|asset| probe(asset, backend, false, stop).code == C::MediaReadable)
     })
 }
 
@@ -438,14 +545,16 @@ mod tests {
             probe_path(
                 &directory.path().join("missing.png"),
                 Kind::Image,
+                None,
                 &backend,
                 false,
                 &stop
-            ),
+            )
+            .code,
             C::MediaMissing
         );
         assert_eq!(
-            probe_path(directory.path(), Kind::Image, &backend, false, &stop),
+            probe_path(directory.path(), Kind::Image, None, &backend, false, &stop).code,
             C::MediaUnsupported
         );
         assert_eq!(
@@ -455,13 +564,91 @@ mod tests {
         let malformed = directory.path().join("malformed.png");
         fs::write(&malformed, b"not a PNG").unwrap();
         assert_eq!(
-            probe_path(&malformed, Kind::Playlist, &backend, false, &stop),
+            probe_path(&malformed, Kind::Playlist, None, &backend, false, &stop).code,
             C::MediaUnsupported
         );
         assert_eq!(
-            probe_path(&malformed, Kind::Image, &backend, false, &stop),
+            probe_path(&malformed, Kind::Image, None, &backend, false, &stop).code,
             C::MediaUnsupported
         );
+    }
+
+    #[test]
+    fn stale_trim_duration_uses_probed_or_fallback_duration_and_playlist_inheritance() {
+        use openmix_core::{
+            CoreCommand, InputCategory, InputId, PlaylistEntry, ProductionSettings, SkipSegment,
+            StudioEngine,
+        };
+
+        let mut engine = StudioEngine::new(ProductionSettings::default());
+        let video_id = InputId::new();
+        engine
+            .apply(CoreCommand::AddInput {
+                id: Some(video_id),
+                title: "Clip".into(),
+                short_title: None,
+                category: InputCategory::None,
+                source: InputSourceConfig::VideoFile {
+                    path: "clip.mp4".into(),
+                },
+                insert_at: None,
+                auto_assign_bus: false,
+            })
+            .unwrap();
+        engine
+            .apply(CoreCommand::SetInputTrim {
+                input: video_id,
+                entry: None,
+                mark_in_ms: Some(1_000),
+                mark_out_ms: Some(5_000),
+                skip_segments: vec![SkipSegment {
+                    start_ms: 2_000,
+                    end_ms: 3_000,
+                    label: None,
+                }],
+                cues: Vec::new(),
+            })
+            .unwrap();
+
+        let playlist_id = InputId::new();
+        let mut entry_a = PlaylistEntry::new("a.bmp", "Entry A", 2_000);
+        entry_a.mark_out_ms = Some(1_500);
+        let entry_b = PlaylistEntry::new("b.bmp", "Entry B", 3_000);
+        engine
+            .apply(CoreCommand::AddInput {
+                id: Some(playlist_id),
+                title: "Playlist".into(),
+                short_title: None,
+                category: InputCategory::None,
+                source: InputSourceConfig::Playlist {
+                    items: vec![entry_a, entry_b],
+                    shuffle: false,
+                },
+                insert_at: None,
+                auto_assign_bus: false,
+            })
+            .unwrap();
+        engine
+            .apply(CoreCommand::SetInputMarkPoints {
+                id: playlist_id,
+                mark_in_ms: None,
+                mark_out_ms: Some(4_000),
+            })
+            .unwrap();
+
+        let snapshot = engine.snapshot();
+        let found = assets(&snapshot, &AtomicBool::new(false));
+        assert_eq!(found.len(), 3);
+        // Video asset: probed shorter duration triggers stale warning; valid duration does not.
+        assert_eq!(
+            stale_trim_duration(&snapshot, &found[0], Some(3_000)),
+            Some(3_000)
+        );
+        assert_eq!(stale_trim_duration(&snapshot, &found[0], Some(5_000)), None);
+        // Entry A has explicit mark_out_ms = 1_500 <= duration 2_000 -> not stale.
+        assert_eq!(stale_trim_duration(&snapshot, &found[1], None), None);
+        // Entry B inherits input mark_out_ms = 4_000 > entry duration 3_000 -> stale.
+        assert_eq!(stale_trim_duration(&snapshot, &found[2], None), Some(3_000));
     }
 }
 

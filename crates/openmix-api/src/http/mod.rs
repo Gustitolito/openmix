@@ -6,7 +6,9 @@ mod ecosystem;
 mod ptz;
 pub mod query;
 mod replay;
+mod rundown;
 mod titles;
+mod trim;
 mod websocket;
 
 pub(crate) use controller::TicketCache;
@@ -85,6 +87,8 @@ pub(crate) fn router(state: &Arc<ServerState>) -> Result<Router, ApiError> {
         .route("/api/v1/shortcuts/{id}", delete(delete_rule))
         .route("/api/v1/ws", get(websocket::upgrade))
         .route("/api/v1/ws-ticket", post(controller::issue_ticket))
+        .merge(trim::routes())
+        .merge(rundown::routes())
         .merge(replay::routes())
         .merge(ecosystem::routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), authorize))
@@ -465,7 +469,7 @@ async fn version() -> Json<Value> {
             "switcher", "overlays", "audio_mixer", "recording", "iso_recording",
             "streaming", "openmix_call", "fullscreen_outputs", "web_controller",
             "animated_titles", "live_data_sources", "instant_replay", "virtual_camera",
-            "web_browser", "ptz", "media_plugins", "app_audio",
+            "web_browser", "ptz", "media_plugins", "app_audio", "media_trim", "media_cues", "rundown",
         ],
     }))
 }

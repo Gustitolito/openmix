@@ -155,10 +155,8 @@ mod tests {
         let mut engine = StudioEngine::new(ProductionSettings::default());
         let id = InputId::new();
         let items = (0..128)
-            .map(|index| crate::PlaylistEntry {
-                title: format!("Entry {index}"),
-                path: "old.png".into(),
-                duration_ms: 1_000 + index,
+            .map(|index| {
+                crate::PlaylistEntry::new("old.png", format!("Entry {index}"), 1_000 + index)
             })
             .collect();
         engine

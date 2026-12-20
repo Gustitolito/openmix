@@ -278,6 +278,8 @@ pub enum OutputSettingsTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveModal {
+    Trim,
+    Rundown,
     Preflight,
     AddInput,
     Ptz {

@@ -466,14 +466,35 @@ pub(crate) fn inputs_changed(previous: &StudioSnapshot, next: &StudioSnapshot) -
     previous.production != next.production
         || previous.outputs.recording.dual_record != next.outputs.recording.dual_record
         || previous.transitions.stingers != next.transitions.stingers
+        || rundown_changed(previous, next)
         || previous.inputs.len() != next.inputs.len()
         || previous.inputs.iter().zip(&next.inputs).any(|(old, new)| {
             !Arc::ptr_eq(old, new)
                 && (old.id != new.id
                     || old.source != new.source
+                    || trim_or_duration_changed(old, new)
                     || (matches!(old.source, openmix_core::InputSourceConfig::Title { .. })
                         && old.dynamic_fields != new.dynamic_fields))
         })
+}
+
+fn trim_or_duration_changed(
+    old: &openmix_core::InputRecord,
+    new: &openmix_core::InputRecord,
+) -> bool {
+    let (a, b) = (&old.playback, &new.playback);
+    a.mark_in_ms != b.mark_in_ms
+        || a.mark_out_ms != b.mark_out_ms
+        || a.skip_segments != b.skip_segments
+        || a.cues != b.cues
+        || (a.active_playlist_index == b.active_playlist_index && a.duration_ms != b.duration_ms)
+}
+
+fn rundown_changed(previous: &StudioSnapshot, next: &StudioSnapshot) -> bool {
+    (!Arc::ptr_eq(&previous.rundown.definition, &next.rundown.definition)
+        && previous.rundown.definition.cues != next.rundown.definition.cues)
+        || (!Arc::ptr_eq(&previous.rundown.cue_faults, &next.rundown.cue_faults)
+            && previous.rundown.cue_faults != next.rundown.cue_faults)
 }
 
 pub(crate) fn protected_route(
@@ -817,5 +838,98 @@ mod tests {
         assert!(gateway.preflight.state.lock().probe.is_none());
         stop.cancel();
         server.wait().await.unwrap();
+    }
+
+    #[test]
+    fn trim_and_rundown_changes_invalidate_freshness_without_live_tick_churn() {
+        use openmix_core::{
+            CoreCommand, CueId, InputCategory, InputSourceConfig, InputState, RundownCue,
+            RundownCueAction, StudioEngine,
+        };
+
+        let mut engine = StudioEngine::new(ProductionSettings::default());
+        let id = InputId::new();
+        engine
+            .apply(CoreCommand::AddInput {
+                id: Some(id),
+                title: "Clip".into(),
+                short_title: None,
+                category: InputCategory::None,
+                source: InputSourceConfig::VideoFile {
+                    path: "clip.mp4".into(),
+                },
+                insert_at: None,
+                auto_assign_bus: false,
+            })
+            .unwrap();
+
+        let before_trim = engine.snapshot();
+        engine
+            .apply(CoreCommand::SetInputTrim {
+                input: id,
+                entry: None,
+                mark_in_ms: Some(200),
+                mark_out_ms: Some(1_000),
+                skip_segments: Vec::new(),
+                cues: Vec::new(),
+            })
+            .unwrap();
+        assert!(inputs_changed(&before_trim, engine.state()));
+
+        let before_duration = engine.snapshot();
+        engine
+            .apply(CoreCommand::ReportInputPlayback {
+                id,
+                state: InputState::Running,
+                position_ms: 250,
+                duration_ms: 500,
+            })
+            .unwrap();
+        assert!(inputs_changed(&before_duration, engine.state()));
+
+        let before_position_tick = engine.snapshot();
+        engine
+            .apply(CoreCommand::ReportInputPlayback {
+                id,
+                state: InputState::Running,
+                position_ms: 350,
+                duration_ms: 500,
+            })
+            .unwrap();
+        assert!(!inputs_changed(&before_position_tick, engine.state()));
+
+        let cue_id = CueId::new();
+        let before_cue = engine.snapshot();
+        engine
+            .apply(CoreCommand::RundownAddCue {
+                cue: RundownCue::new(
+                    cue_id,
+                    "Intro",
+                    RundownCueAction::SwitchProgram {
+                        input_id: id,
+                        playlist_index: None,
+                        cue_point_id: None,
+                        overlay_action: None,
+                    },
+                ),
+                insert_at: None,
+            })
+            .unwrap();
+        assert!(inputs_changed(&before_cue, engine.state()));
+
+        let before_go = engine.snapshot();
+        engine.apply(CoreCommand::RundownGo).unwrap();
+        engine.tick(Duration::from_millis(500));
+        assert!(!inputs_changed(&before_go, engine.state()));
+
+        let before_remove = engine.snapshot();
+        engine.apply(CoreCommand::RundownStop).unwrap();
+        engine
+            .apply(CoreCommand::RundownSetCueSkipped {
+                cue_id,
+                skipped: true,
+            })
+            .unwrap();
+        assert!(inputs_changed(&before_remove, engine.state()));
     }
 }

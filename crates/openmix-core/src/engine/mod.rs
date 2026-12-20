@@ -9,6 +9,7 @@ mod playback;
 mod rack;
 mod relink;
 mod replay;
+mod rundown;
 mod session;
 mod switcher;
 mod tx;
@@ -54,6 +55,11 @@ struct Timers {
     iso_us: u64,
     /// Per-input `(last simulated position_ms, sub-millisecond media remainder in µs)`.
     playback: BTreeMap<InputId, (u64, f64)>,
+    rundown_cue_us: u64,
+    rundown_show_us: u64,
+    rundown_completed_variance_ms: i64,
+    rundown_auto_advance_missed: bool,
+    rundown_pending_preview: bool,
 }
 
 /// Returns the high-precision shadow when it still matches the published `f32`,
@@ -196,6 +202,9 @@ impl StudioEngine {
         let mut tx = Tx::default();
         let runtime_report = matches!(cmd, CoreCommand::ReportReplayRuntime { .. });
         self.dispatch(cmd, &mut tx)?;
+        if tx.mutated {
+            self.after_dispatch_rundown(&mut tx);
+        }
         if !runtime_report
             && tx.mutated
             && self
@@ -284,9 +293,10 @@ impl StudioEngine {
 
     /// Routes a non-`Tick` command to its handler group (`Tick` is handled by `apply`).
     fn dispatch(&mut self, cmd: CoreCommand, tx: &mut Tx) -> Result<(), CoreError> {
-        const ROUTES: [Route; 11] = [
+        const ROUTES: [Route; 12] = [
             StudioEngine::dispatch_ecosystem,
             StudioEngine::dispatch_replay,
+            StudioEngine::dispatch_rundown,
             StudioEngine::dispatch_rack,
             StudioEngine::dispatch_data,
             StudioEngine::dispatch_playback,
@@ -325,6 +335,7 @@ impl StudioEngine {
         if self.config.simulate_playback_on_tick {
             self.tick_playback(dt_us, &mut tx);
         }
+        self.tick_rundown(dt_us, &mut tx);
         self.commit(tx, &before)
     }
 

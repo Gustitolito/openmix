@@ -46,16 +46,32 @@ class Element {
 }
 
 const languageKey = 'openmix_ctrl_lang';
+const authKey = 'openmix_ctrl_auth';
 
-async function launch(fixture, language, stored, blocked = false) {
+async function launch(fixture, language, stored, blocked = false, options = {}) {
   const [markup, script] = fixture.html.split('<script>');
   const elements = new Map(Array.from(markup.matchAll(/\bid="([^"]+)"/g), ([, id]) => [id, new Element()]));
   const $ = (id) => elements.get(id);
+  const viewTabs = [];
   const translated = Array.from(markup.matchAll(/<[^>]*\bdata-text="([^"]+)"[^>]*>/g), ([tag, key]) => {
     const element = $(tag.match(/\bid="([^"]+)"/)?.[1]) ?? new Element();
     element.dataset.text = key;
+    const view = tag.match(/\bdata-view="([^"]+)"/)?.[1];
+    if (view) {
+      element.dataset.view = view;
+      viewTabs.push(element);
+    }
     return element;
   });
+  $('views').querySelectorAll = (selector) => selector === 'button' ? viewTabs : [];
+  $('controller').dataset.view = 'switcher';
+  $('credentials').reset = () => { $('user').value = ''; $('secret').value = ''; };
+  $('login').open = false;
+  $('login').showModal = () => { $('login').open = true; };
+  $('login').close = () => {
+    $('login').open = false;
+    $('login').listeners.get('close')?.({ target: $('login') });
+  };
   const picker = markup.match(/<select id="language"[^>]*>([\s\S]*?)<\/select>/)[1];
   const choices = Array.from(picker.matchAll(/<option value="([^"]+)" lang="\1">[^<]+<\/option>/g), m => m[1]);
   assert.deepEqual(choices, ['en', 'pt-BR', 'es']);
@@ -75,34 +91,70 @@ async function launch(fixture, language, stored, blocked = false) {
   up.dataset.hold = 'MoveUp';
   up.setPointerCapture = () => {};
   $('ptz').querySelectorAll = (selector) => selector === '[data-hold]' ? [up] : [];
+  const documentListeners = new Map();
   const document = {
+    hidden: false,
     getElementById: $,
     createElement: () => new Element(),
     documentElement: new Element(),
-    addEventListener: () => {},
+    addEventListener: (type, handler) => {
+      const list = documentListeners.get(type) ?? [];
+      list.push(handler);
+      documentListeners.set(type, list);
+    },
+    dispatch: (type, fields = {}) => {
+      for (const handler of documentListeners.get(type) ?? []) handler({ target: document, ...fields });
+    },
     querySelectorAll: selector => selector === '[data-text]'
       ? translated.concat($('notice').dataset.text ? [$('notice')] : []) : [],
   };
   let client;
+  const sockets = [];
   const sent = [];
   class WebSocket {
     static OPEN = 1;
+    static CLOSED = 3;
     readyState = WebSocket.OPEN;
-    constructor() { client = this; }
+    closed = false;
+    constructor(url, protocols) {
+      this.url = url;
+      this.protocols = protocols;
+      client = this;
+      sockets.push(this);
+    }
     send(data) { sent.push(JSON.parse(data)); }
     receive(data) { this.onmessage({ data }); }
+    close() {
+      this.readyState = WebSocket.CLOSED;
+      this.closed = true;
+    }
   }
 
   const timers = new Map();
+  const intervals = [];
   const storage = new Map([[languageKey, stored]]);
+  const sessionStore = new Map();
+  if (options.sessionAuth !== undefined) sessionStore.set(authKey, options.sessionAuth);
   const window = new Element();
   Object.defineProperty(window, 'localStorage', { get() {
     if (blocked) throw new DOMException('Storage disabled', 'SecurityError');
-    return { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) };
+    return {
+      getItem: key => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: key => storage.delete(key),
+    };
+  } });
+  Object.defineProperty(window, 'sessionStorage', { get() {
+    if (blocked) throw new DOMException('Storage disabled', 'SecurityError');
+    return {
+      getItem: key => sessionStore.get(key) ?? null,
+      setItem: (key, value) => sessionStore.set(key, value),
+      removeItem: key => sessionStore.delete(key),
+    };
   } });
   let nextTimer = 0;
   const context = vm.createContext({
-    document, WebSocket, URL, AbortSignal,
+    document, WebSocket, URL, AbortSignal, TextEncoder, btoa,
     Option: class extends Element {
       constructor(text, value) {
         super();
@@ -112,14 +164,21 @@ async function launch(fixture, language, stored, blocked = false) {
     },
     window, navigator: { language }, performance: { now: () => 100 },
     location: new URL('http://localhost/controller'),
-    setInterval: () => {},
+    setInterval: (handler, delay) => {
+      intervals.push({ handler, delay });
+      return intervals.length;
+    },
     setTimeout: (handler, delay) => {
       timers.set(++nextTimer, { handler, delay });
       return nextTimer;
     },
     clearTimeout: (id) => timers.delete(id),
-    fetch: async (path) => {
-      if (path === '/api/v1/controller/auth-info') return { ok: true, json: async () => ({ auth_required: false, scheme: 'none' }) };
+    fetch: async (path, init) => {
+      const custom = await options.onFetch?.(path, init);
+      if (custom !== undefined) return custom;
+      if (path === '/api/v1/controller/auth-info') {
+        return { ok: true, json: async () => (options.auth ?? { auth_required: false, scheme: 'none' }) };
+      }
       if (path === '/api/v1/titles/templates') return { ok: true, json: async () => [
         { id: 'builtin://lower-third-clean', text_fields: ['headline', 'subtitle'] }
       ] };
@@ -141,15 +200,21 @@ async function launch(fixture, language, stored, blocked = false) {
     assert.ok(catalog[tag].language);
     assert.equal($('language').attributes.get('aria-label'), catalog[tag].language);
     for (const item of translated) {
-      assert.ok(catalog[tag][item.dataset.text], item.dataset.text);
-      assert.equal(item.textContent, catalog[tag][item.dataset.text]);
+      const expectedKey = item === $('rundown-cue-remaining-label') &&
+        $('rundown-cue-remaining-box').dataset.overtime === 'true'
+        ? 'runOvertime' : item.dataset.text;
+      assert.ok(catalog[tag][expectedKey], expectedKey);
+      assert.equal(item.textContent, catalog[tag][expectedKey]);
     }
     assert.equal($('replay-cameras').firstElementChild.textContent, catalog[tag].ptzCamera + ' 1');
     assert.equal($('replay-banks').firstElementChild.textContent, catalog[tag].replayBank + ' 1');
     assert.equal($('replay-speeds').firstElementChild.textContent, tag === 'en' ? '0.25x' : '0,25x');
     assert.equal($('outputs').children[1].textContent, catalog[tag].stream);
   };
-  return { $, camera, up, context, sent, timers, client, storage, select, checkLanguage, catalog };
+  return {
+    $, document, camera, up, context, sent, timers, intervals, viewTabs,
+    client, sockets, storage, sessionStore, select, checkLanguage, catalog,
+  };
 }
 
 async function test() {
@@ -402,6 +467,483 @@ async function test() {
   assert.match(fader.attributes.get('aria-valuetext'), /\.\d dB$/);
   assert.equal(play.textContent, 'Play');
   assert.equal(air.textContent, 'AIR');
+
+  await testRundown(fixture);
+}
+
+function cueParts(card) {
+  const [main, arm] = card.children;
+  const [head, meta, notes] = main.children;
+  const [index, title, badges] = head.children;
+  const [liveBadge, nextBadge, skippedBadge, faultBadge] = badges.children;
+  const [duration, action, advance] = meta.children;
+  return { index, title, liveBadge, nextBadge, skippedBadge, faultBadge, duration, action, advance, notes, arm };
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((res) => { resolve = res; });
+  return { promise, resolve };
+}
+
+async function testRundown(fixture) {
+  const rd = fixture.rundown;
+  const [openingId, cameraId, skippedId, brokenId] = rd.cueIds;
+  let refreshBody = rd.runningRefresh;
+  const rundownQueue = [];
+  let rundownFetches = 0;
+  let stateFetches = 0;
+  const page = await launch(fixture, 'en-US', null, false, {
+    onFetch: async (path) => {
+      if (path === '/api/v1/rundown') {
+        rundownFetches += 1;
+        const next = rundownQueue.shift();
+        assert.ok(next, 'unexpected /api/v1/rundown fetch');
+        return typeof next === 'function' ? next() : { ok: true, json: async () => next };
+      }
+      if (path === '/api/v1/state?meters=true') {
+        stateFetches += 1;
+        return { ok: true, json: async () => JSON.parse(refreshBody) };
+      }
+      return undefined;
+    },
+  });
+  const { $, document, sockets, sent, timers, intervals, viewTabs, select, checkLanguage, catalog } = page;
+  const currentSocket = () => sockets.at(-1);
+  const popTimer = (delay) => {
+    for (const [id, timer] of timers) {
+      if (timer.delay === delay) {
+        timers.delete(id);
+        return timer;
+      }
+    }
+    return undefined;
+  };
+  const rundownPoll = intervals.find(({ delay }) => delay === 500);
+  assert.ok(rundownPoll);
+  const rundownTab = viewTabs.find((tab) => tab.dataset.view === 'rundown');
+  assert.ok(rundownTab);
+  const controlIds = ['rundown-go', 'rundown-hold', 'rundown-skip', 'rundown-auto', 'rundown-stop'];
+
+  currentSocket().onopen();
+  sent.shift();
+  currentSocket().receive(fixture.snapshot);
+
+  // Empty default rundown state.
+  assert.equal($('rundown-name').hidden, true);
+  assert.equal($('rundown-status').dataset.state, 'idle');
+  assert.equal($('rundown-status').textContent, catalog.en.runIdle);
+  assert.equal($('rundown-fault').hidden, true);
+  assert.equal($('rundown-go').disabled, true);
+  assert.equal($('rundown-hold').disabled, true);
+  assert.equal($('rundown-skip').disabled, true);
+  assert.equal($('rundown-auto').disabled, false);
+  assert.equal($('rundown-stop').disabled, true);
+  assert.equal($('rundown-cues').children.length, 0);
+  assert.equal($('rundown-empty').hidden, false);
+  assert.equal($('rundown-cue-planned').textContent, '—');
+  assert.equal($('rundown-cue-elapsed').textContent, '00:00');
+  assert.equal($('rundown-cue-remaining').textContent, '—');
+  assert.equal($('rundown-show-planned').textContent, '00:00');
+  assert.equal($('rundown-show-elapsed').textContent, '00:00');
+  assert.equal($('rundown-show-variance').textContent, '00:00');
+  assert.equal($('rundown-show-variance-box').dataset.variance, 'even');
+
+  // Real serialized idle rundown with 4 cues (HTML-like text, skipped cue, missing-input fault).
+  currentSocket().receive(rd.idle);
+  assert.equal($('rundown-name').hidden, false);
+  assert.equal($('rundown-name').textContent, '<b>Evening Show</b>');
+  assert.equal($('rundown-status').dataset.state, 'idle');
+  assert.equal($('rundown-empty').hidden, true);
+  assert.equal($('rundown-go').disabled, false);
+  assert.equal($('rundown-skip').disabled, false);
+  assert.equal($('rundown-hold').disabled, true);
+  assert.equal($('rundown-stop').disabled, true);
+  assert.equal($('rundown-auto').disabled, false);
+  assert.equal($('rundown-auto').attributes.get('aria-pressed'), 'false');
+  assert.equal($('rundown-show-planned').textContent, '01:15');
+  assert.equal($('rundown-show-elapsed').textContent, '00:00');
+  assert.equal($('rundown-show-variance').textContent, '00:00');
+  assert.equal($('rundown-cues').children.length, 4);
+
+  const [c0, c1, c2, c3] = $('rundown-cues').children.map(cueParts);
+  assert.equal($('rundown-cues').children[0].dataset.cueId, openingId);
+  assert.equal($('rundown-cues').children[0].dataset.live, 'false');
+  assert.equal($('rundown-cues').children[0].dataset.next, 'true');
+  assert.equal(c0.index.textContent, '#1');
+  assert.equal(c0.title.textContent, 'Opening <Live>');
+  assert.equal(c0.title.title, 'Opening <Live>');
+  assert.equal(c0.notes.hidden, false);
+  assert.equal(c0.notes.textContent, 'Cue <b>host</b>\nReady');
+  assert.equal(c0.liveBadge.hidden, true);
+  assert.equal(c0.nextBadge.hidden, false);
+  assert.equal(c0.duration.textContent, '00:30');
+  assert.equal(c0.action.textContent, catalog.en.runMarker);
+  assert.equal(c0.advance.textContent, catalog.en.runAtTime);
+  assert.equal(c0.arm.disabled, false);
+  assert.equal(c0.arm.attributes.get('aria-pressed'), 'true');
+
+  assert.equal(c1.index.textContent, '#2');
+  assert.equal(c1.title.textContent, 'Main Cam');
+  assert.equal(c1.notes.hidden, true);
+  assert.equal(c1.duration.textContent, '00:45');
+  assert.equal(c1.action.textContent, catalog.en.runSwitch + ' · Camera');
+  assert.equal(c1.advance.textContent, catalog.en.runAtEnd);
+  assert.equal(c1.arm.disabled, false);
+  assert.equal(c1.arm.attributes.get('aria-pressed'), 'false');
+
+  assert.equal($('rundown-cues').children[2].dataset.skipped, 'true');
+  assert.equal(c2.skippedBadge.hidden, false);
+  assert.equal(c2.duration.textContent, '00:15');
+  assert.equal(c2.action.textContent, catalog.en.runOverlay + ' · Overlay');
+  assert.equal(c2.advance.textContent, catalog.en.runManual);
+  assert.equal(c2.arm.disabled, true);
+
+  assert.equal($('rundown-cues').children[3].dataset.fault, 'true');
+  assert.equal(c3.faultBadge.hidden, false);
+  assert.equal(c3.duration.textContent, '—');
+  assert.equal(c3.action.textContent, catalog.en.runMedia);
+  assert.equal(c3.advance.textContent, catalog.en.runManual);
+  assert.equal(c3.arm.disabled, false);
+
+  // Command error does not schedule a refresh and shows localized notice.
+  $('rundown-go').onclick();
+  const goCmd = sent.pop();
+  assert.equal(goCmd.function, 'RundownGo');
+  assert.deepEqual(goCmd.params, {});
+  currentSocket().receive(JSON.stringify({
+    type: 'error', id: goCmd.id, code: 'CoreConflict', message: 'Rundown busy',
+  }));
+  assert.equal(popTimer(100), undefined);
+  assert.equal($('notice').textContent, catalog.en.errConflict);
+  assert.equal($('error-message').textContent, 'Rundown busy');
+
+  // Real WS Rundown* events schedule a refresh and populate active running state.
+  for (const frame of rd.goEvents) currentSocket().receive(frame);
+  const goRefresh = popTimer(100);
+  assert.ok(goRefresh, 'Rundown event without inline payload schedules refresh');
+  await goRefresh.handler();
+  assert.equal(stateFetches, 1);
+  assert.equal($('notice').hidden, true);
+  assert.equal($('rundown-status').dataset.state, 'running');
+  assert.equal($('rundown-status').textContent, catalog.en.runRunning);
+  assert.equal($('rundown-hold').disabled, false);
+  assert.equal($('rundown-stop').disabled, false);
+  assert.equal($('rundown-cues').children[0].dataset.live, 'true');
+  assert.equal($('rundown-cues').children[1].dataset.next, 'true');
+  assert.equal($('rundown-cue-planned').textContent, '00:30');
+  assert.equal($('rundown-cue-elapsed').textContent, '00:05');
+  assert.equal($('rundown-cue-remaining').textContent, '00:25');
+  assert.equal($('rundown-cue-remaining-box').dataset.overtime, 'false');
+  assert.equal($('rundown-show-elapsed').textContent, '00:05');
+  assert.equal($('rundown-show-variance').textContent, '00:00');
+
+  // All operator rundown controls send exact function names and parameters.
+  for (const [control, fnName, params] of [
+    [$('rundown-hold'), 'RundownHold', {}],
+    [$('rundown-skip'), 'RundownSkip', {}],
+    [$('rundown-auto'), 'RundownAutoAdvance', {}],
+    [$('rundown-stop'), 'RundownStop', {}],
+    [cueParts($('rundown-cues').children[3]).arm, 'RundownSelectNext', { Value: brokenId }],
+  ]) {
+    control.onclick();
+    const cmd = sent.pop();
+    assert.equal(cmd.function, fnName);
+    assert.deepEqual(cmd.params, params);
+    currentSocket().receive(JSON.stringify({ type: 'ack', ok: true, id: cmd.id, revision: 1 }));
+    const refreshTimer = popTimer(100);
+    assert.ok(refreshTimer, fnName + ' ack schedules refresh');
+    const previousFetches = stateFetches;
+    await refreshTimer.handler();
+    assert.equal(stateFetches, previousFetches + 1);
+  }
+
+  // Polling is suppressed off-tab and while document.hidden; tab switch & visibility resume poll.
+  rundownPoll.handler();
+  await new Promise(setImmediate);
+  assert.equal(rundownFetches, 0);
+
+  rundownQueue.push(structuredClone(rd.under));
+  rundownTab.onclick();
+  await new Promise(setImmediate);
+  assert.equal($('controller').dataset.view, 'rundown');
+  assert.equal(rundownTab.attributes.get('aria-pressed'), 'true');
+  for (const tab of viewTabs) {
+    if (tab !== rundownTab) assert.equal(tab.attributes.get('aria-pressed'), 'false');
+  }
+  assert.equal(rundownFetches, 1);
+  assert.equal($('rundown-cues').children[1].dataset.live, 'true');
+  assert.equal($('rundown-cues').children[3].dataset.next, 'true');
+  assert.equal($('rundown-cue-planned').textContent, '00:45');
+  assert.equal($('rundown-cue-elapsed').textContent, '00:05');
+  assert.equal($('rundown-cue-remaining').textContent, '00:40');
+  assert.equal($('rundown-show-elapsed').textContent, '00:25');
+  assert.equal($('rundown-show-variance-box').dataset.variance, 'under');
+  assert.equal($('rundown-show-variance').textContent, '-00:10');
+
+  document.hidden = true;
+  rundownPoll.handler();
+  await new Promise(setImmediate);
+  assert.equal(rundownFetches, 1);
+  document.hidden = false;
+  rundownQueue.push({
+    ...structuredClone(rd.under),
+    cue_elapsed_ms: 10_000,
+    cue_remaining_ms: 35_000,
+    show_elapsed_ms: 30_000,
+  });
+  document.dispatch('visibilitychange');
+  await new Promise(setImmediate);
+  assert.equal(rundownFetches, 2);
+  assert.equal($('rundown-cue-elapsed').textContent, '00:10');
+  assert.equal($('rundown-cue-remaining').textContent, '00:35');
+  assert.equal($('rundown-show-elapsed').textContent, '00:30');
+
+  // In-flight deduplication and stale poll barrier guard.
+  const stalePoll = deferred();
+  rundownQueue.push(() => stalePoll.promise);
+  rundownPoll.handler();
+  rundownPoll.handler();
+  assert.equal(rundownFetches, 3);
+  $('rundown-hold').onclick();
+  sent.pop();
+  stalePoll.resolve({
+    ok: true,
+    json: async () => ({ ...structuredClone(rd.under), cue_elapsed_ms: 99_000 }),
+  });
+  await new Promise(setImmediate);
+  assert.equal($('rundown-cue-elapsed').textContent, '00:10');
+
+  // Malformed poll response is ignored cleanly.
+  rundownQueue.push({ unexpected: true });
+  rundownPoll.handler();
+  await new Promise(setImmediate);
+  assert.equal(rundownFetches, 4);
+  assert.equal($('rundown-cue-elapsed').textContent, '00:10');
+
+  // Inline WS rundown payload updates immediately (no refresh) + stale snapshot revision guard.
+  const heldFault = structuredClone(rd.heldFault);
+  heldFault.fault.detail = '<b>missing input</b> · ' + heldFault.fault.detail;
+  const faultEventKind = JSON.parse(rd.faultEvents[0]).event;
+  currentSocket().receive(JSON.stringify({
+    type: 'event',
+    event: faultEventKind,
+    revision: rd.heldFaultRevision,
+    rundown_revision: rd.heldFaultRevision + 5,
+    rundown: heldFault,
+  }));
+  assert.equal(popTimer(100), undefined);
+  assert.equal($('rundown-status').dataset.state, 'held');
+  assert.equal($('rundown-status').textContent, catalog.en.runHeld);
+  assert.equal($('rundown-hold').textContent, catalog.en.runResume);
+  assert.equal($('rundown-hold').attributes.get('aria-pressed'), 'true');
+  assert.equal($('rundown-auto').attributes.get('aria-pressed'), 'true');
+  assert.equal($('rundown-fault').hidden, false);
+  assert.equal($('rundown-fault').textContent, catalog.en.runFault + ' · ' + heldFault.fault.detail);
+  assert.equal($('rundown-cue-planned').textContent, '00:30');
+  assert.equal($('rundown-cue-elapsed').textContent, '00:42');
+  assert.equal($('rundown-cue-remaining-box').dataset.overtime, 'true');
+  assert.equal($('rundown-cue-remaining-label').textContent, catalog.en.runOvertime);
+  assert.equal($('rundown-cue-remaining').textContent, '+00:12');
+  assert.equal($('rundown-show-elapsed').textContent, '01:59');
+  assert.equal($('rundown-show-variance-box').dataset.variance, 'over');
+  assert.equal($('rundown-show-variance').textContent, '+00:14');
+
+  const staleSnap = JSON.parse(rd.idle);
+  staleSnap.revision = rd.heldFaultRevision + 1;
+  staleSnap.snapshot.revision = rd.heldFaultRevision + 1;
+  currentSocket().receive(JSON.stringify(staleSnap));
+  assert.equal($('rundown-status').dataset.state, 'held');
+  assert.equal($('rundown-cue-remaining').textContent, '+00:12');
+
+  // Language switching (pt-BR, es, en) translates all rundown UI and preserves user text without sending commands.
+  const sentBeforeLang = sent.length;
+  for (const tag of ['pt-BR', 'es', 'en']) {
+    select(tag);
+    checkLanguage(tag);
+    assert.equal($('rundown-status').textContent, catalog[tag].runHeld);
+    assert.equal($('rundown-hold').textContent, catalog[tag].runResume);
+    assert.equal($('rundown-fault').textContent, catalog[tag].runFault + ' · ' + heldFault.fault.detail);
+    assert.equal($('rundown-name').textContent, '<b>Evening Show</b>');
+    const cards = $('rundown-cues').children.map(cueParts);
+    assert.equal(cards[0].title.textContent, 'Opening <Live>');
+    assert.equal(cards[0].notes.textContent, 'Cue <b>host</b>\nReady');
+    assert.equal(cards[0].liveBadge.textContent, catalog[tag].runLive);
+    assert.equal(cards[0].action.textContent, catalog[tag].runMarker);
+    assert.equal(cards[0].advance.textContent, catalog[tag].runAtTime);
+    assert.equal(cards[0].arm.textContent, catalog[tag].runArm);
+    assert.equal(cards[0].arm.attributes.get('aria-label'), catalog[tag].runArm + ' · #1 Opening <Live>');
+    assert.equal(cards[1].action.textContent, catalog[tag].runSwitch + ' · Camera');
+    assert.equal(cards[1].advance.textContent, catalog[tag].runAtEnd);
+    assert.equal(cards[2].skippedBadge.textContent, catalog[tag].runSkipped);
+    assert.equal(cards[2].action.textContent, catalog[tag].runOverlay + ' · Overlay');
+    assert.equal(cards[2].advance.textContent, catalog[tag].runManual);
+    assert.equal(cards[3].nextBadge.textContent, catalog[tag].runNext);
+    assert.equal(cards[3].faultBadge.textContent, catalog[tag].runFault);
+    assert.equal(cards[3].action.textContent, catalog[tag].runMedia);
+  }
+  assert.equal(sent.length, sentBeforeLang);
+
+  // Untimed cue + HH:MM:SS (>= 1h) formatting + end-of-show (no next cue).
+  rundownQueue.push({
+    ...structuredClone(rd.under),
+    status: 'running',
+    active_cue_id: brokenId,
+    next_cue_id: null,
+    cue_planned_ms: 0,
+    cue_elapsed_ms: 3_665_000,
+    cue_remaining_ms: null,
+    show_planned_total_ms: 3_660_000,
+    show_elapsed_ms: 3_665_000,
+    show_variance_ms: -3_665_000,
+    fault: null,
+  });
+  rundownPoll.handler();
+  await new Promise(setImmediate);
+  assert.equal($('rundown-cue-planned').textContent, '—');
+  assert.equal($('rundown-cue-elapsed').textContent, '01:01:05');
+  assert.equal($('rundown-cue-remaining-box').dataset.overtime, 'false');
+  assert.equal($('rundown-cue-remaining-label').textContent, catalog.en.runRemaining);
+  assert.equal($('rundown-cue-remaining').textContent, '—');
+  assert.equal($('rundown-show-planned').textContent, '01:01:00');
+  assert.equal($('rundown-show-elapsed').textContent, '01:01:05');
+  assert.equal($('rundown-show-variance-box').dataset.variance, 'under');
+  assert.equal($('rundown-show-variance').textContent, '-01:01:05');
+  assert.equal($('rundown-go').disabled, true);
+  assert.equal($('rundown-skip').disabled, true);
+  assert.equal($('rundown-hold').disabled, false);
+  assert.equal($('rundown-stop').disabled, false);
+  select('es');
+  checkLanguage('es');
+  select('en');
+  checkLanguage('en');
+
+  // Lockout 1: socket disconnect disables all rundown controls & cue arming and drops in-flight poll.
+  rundownQueue.push(structuredClone(heldFault));
+  rundownPoll.handler();
+  await new Promise(setImmediate);
+  assert.equal($('rundown-go').disabled, false);
+
+  const preClosePoll = deferred();
+  rundownQueue.push(() => preClosePoll.promise);
+  rundownPoll.handler();
+  const fetchesBeforeClose = rundownFetches;
+  currentSocket().onclose();
+  assert.equal($('connection').dataset.state, 'retry');
+  for (const id of controlIds) assert.equal($(id).disabled, true, id + ' disabled on disconnect');
+  for (const card of $('rundown-cues').children) {
+    assert.equal(cueParts(card).arm.disabled, true);
+  }
+  const sentBeforeDisconnectClicks = sent.length;
+  for (const id of controlIds) $(id).onclick();
+  cueParts($('rundown-cues').children[0]).arm.onclick();
+  assert.equal(sent.length, sentBeforeDisconnectClicks);
+  rundownPoll.handler();
+  assert.equal(rundownFetches, fetchesBeforeClose);
+  preClosePoll.resolve({
+    ok: true,
+    json: async () => ({ ...structuredClone(rd.under), cue_elapsed_ms: 88_000 }),
+  });
+  await new Promise(setImmediate);
+  assert.equal($('rundown-cue-elapsed').textContent, '00:42');
+
+  // Reconnect restores controls cleanly.
+  const retryTimer = popTimer(500);
+  assert.ok(retryTimer);
+  await retryTimer.handler();
+  await new Promise(setImmediate);
+  assert.equal(sockets.length, 2);
+  currentSocket().onopen();
+  sent.shift();
+  currentSocket().receive(rd.runningSnapshot);
+  assert.equal($('connection').dataset.state, 'live');
+  assert.equal($('rundown-go').disabled, false);
+  assert.equal($('rundown-hold').disabled, false);
+
+  // Lockout 2: explicit Lock clears cues/timers, disables controls, and drops in-flight poll.
+  const preLockPoll = deferred();
+  rundownQueue.push(() => preLockPoll.promise);
+  rundownPoll.handler();
+  const fetchesBeforeLock = rundownFetches;
+  $('lock').onclick();
+  assert.equal($('connection').dataset.state, 'offline');
+  assert.equal($('lock').textContent, catalog.en.connect);
+  assert.equal($('rundown-cues').children.length, 0);
+  assert.equal($('rundown-name').hidden, true);
+  assert.equal($('rundown-fault').hidden, true);
+  assert.equal($('rundown-empty').hidden, true);
+  assert.equal($('rundown-status').dataset.state, 'idle');
+  assert.equal($('rundown-status').textContent, catalog.en.runIdle);
+  for (const id of controlIds) assert.equal($(id).disabled, true, id + ' disabled when locked');
+  assert.equal($('rundown-hold').attributes.get('aria-pressed'), 'false');
+  assert.equal($('rundown-auto').attributes.get('aria-pressed'), 'false');
+  assert.equal($('rundown-cue-planned').textContent, '—');
+  assert.equal($('rundown-cue-elapsed').textContent, '00:00');
+  assert.equal($('rundown-cue-remaining').textContent, '—');
+  assert.equal($('rundown-cue-remaining-box').dataset.overtime, 'false');
+  assert.equal($('rundown-show-planned').textContent, '00:00');
+  assert.equal($('rundown-show-elapsed').textContent, '00:00');
+  assert.equal($('rundown-show-variance').textContent, '00:00');
+  assert.equal($('rundown-show-variance-box').dataset.variance, 'even');
+  const sentWhileLocked = sent.length;
+  for (const id of controlIds) $(id).onclick();
+  assert.equal(sent.length, sentWhileLocked);
+  rundownPoll.handler();
+  assert.equal(rundownFetches, fetchesBeforeLock);
+  preLockPoll.resolve({ ok: true, json: async () => structuredClone(rd.under) });
+  await new Promise(setImmediate);
+  assert.equal($('rundown-cues').children.length, 0);
+  assert.equal($('rundown-go').disabled, true);
+
+  // Re-unlocking without auth reconnects and accepts fresh rundown snapshot.
+  $('lock').onclick();
+  await new Promise(setImmediate);
+  assert.equal(sockets.length, 3);
+  currentSocket().onopen();
+  sent.shift();
+  currentSocket().receive(rd.runningSnapshot);
+  assert.equal($('rundown-cues').children.length, 4);
+  assert.equal($('rundown-go').disabled, false);
+
+  // Lockout 3: bearer auth lockout clears sessionStorage, opens login modal, and handles 401 denial.
+  let ticketCalls = 0;
+  const authed = await launch(fixture, 'en-US', null, false, {
+    auth: { auth_required: true, scheme: 'bearer' },
+    sessionAuth: 'Bearer show-secret',
+    onFetch: async (path) => {
+      if (path === '/api/v1/ws-ticket') {
+        ticketCalls += 1;
+        if (ticketCalls === 1) return { ok: true, status: 200, json: async () => ({ ticket: 'tok1' }) };
+        return { ok: false, status: 401 };
+      }
+      return undefined;
+    },
+  });
+  assert.equal(authed.sockets.length, 1);
+  assert.deepEqual(structuredClone(authed.sockets[0].protocols), ['openmix-v1', 'openmix-ticket.tok1']);
+  authed.sockets[0].onopen();
+  authed.sockets[0].receive(rd.runningSnapshot);
+  assert.equal(authed.$('rundown-go').disabled, false);
+  assert.equal(authed.$('rundown-cues').children.length, 4);
+
+  authed.$('lock').onclick();
+  assert.equal(authed.sessionStore.has(authKey), false);
+  assert.equal(authed.$('rundown-cues').children.length, 0);
+  for (const id of controlIds) assert.equal(authed.$(id).disabled, true);
+  authed.$('lock').onclick();
+  assert.equal(authed.$('login').open, true);
+  assert.equal(authed.sockets.length, 1);
+
+  authed.$('secret').value = 'expired-token';
+  authed.$('credentials').onsubmit({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(ticketCalls, 2);
+  assert.equal(authed.$('login').open, true);
+  assert.equal(authed.$('login-error').hidden, false);
+  assert.equal(authed.$('login-error').textContent, authed.catalog.en.denied);
+  assert.equal(authed.sessionStore.has(authKey), false);
+  assert.equal(authed.$('rundown-cues').children.length, 0);
+  assert.equal(authed.$('rundown-go').disabled, true);
 }
 
 test().catch((error) => {

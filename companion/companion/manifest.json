@@ -1,0 +1,36 @@
+{
+  "$schema": "../node_modules/@companion-module/base/assets/manifest.schema.json",
+  "type": "connection",
+  "id": "openmix",
+  "name": "OpenMix",
+  "shortname": "openmix",
+  "description": "Control OpenMix live video switcher via HTTP/JSON v1 and TCP Tally/Activators",
+  "version": "1.2.0",
+  "license": "Apache-2.0",
+  "repository": "git+https://github.com/Gustitolito/openmix.git",
+  "bugs": "https://github.com/Gustitolito/openmix/issues",
+  "maintainers": [
+    {
+      "name": "OpenMix Contributors"
+    }
+  ],
+  "legacyIds": [],
+  "runtime": {
+    "type": "node22",
+    "api": "nodejs-ipc",
+    "apiVersion": "2.0.0",
+    "entrypoint": "../src/main.js"
+  },
+  "manufacturer": "OpenMix",
+  "products": [
+    "OpenMix Studio"
+  ],
+  "keywords": [
+    "Video",
+    "Switcher",
+    "Broadcast",
+    "Live Production",
+    "Tally",
+    "OpenMix"
+  ]
+}

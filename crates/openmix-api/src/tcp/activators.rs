@@ -57,6 +57,11 @@ pub(super) fn snapshot(s: &StudioSnapshot) -> Activators {
         );
     }
     flag("FadeToBlack", s.mixes[0].fade_to_black.active);
+    flag("RundownActive", s.rundown.is_active());
+    flag("RundownHold", s.rundown.is_held());
+    flag("RundownAutoAdvance", s.rundown.auto_advance_enabled());
+    flag("RundownOvertime", s.rundown.is_overtime());
+    flag("RundownFault", s.rundown.has_fault());
     flag("Recording", outputs.recording.active);
     flag("Streaming", outputs.streaming.any_active());
     flag("External", outputs.external.active);

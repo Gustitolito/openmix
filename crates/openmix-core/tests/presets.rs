@@ -134,16 +134,8 @@ fn device_and_media_sources() -> [SourceSpec; 5] {
             "Playlist",
             InputSourceConfig::Playlist {
                 items: vec![
-                    PlaylistEntry {
-                        path: "a.mp4".to_owned(),
-                        title: "A".to_owned(),
-                        duration_ms: 4000,
-                    },
-                    PlaylistEntry {
-                        path: "b.mp4".to_owned(),
-                        title: "B".to_owned(),
-                        duration_ms: 6000,
-                    },
+                    PlaylistEntry::new("a.mp4", "A", 4000),
+                    PlaylistEntry::new("b.mp4", "B", 6000),
                 ],
                 shuffle: true,
             },

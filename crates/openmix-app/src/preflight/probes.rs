@@ -6,7 +6,7 @@ use std::{
 };
 
 use openmix_core::{
-    InputSourceConfig, StudioSnapshot,
+    CueHealthIssue, InputId, InputSourceConfig, StudioSnapshot,
     preflight::{Check, CheckCode as C, CheckTarget as T, Codec, Encoder},
 };
 use openmix_ui::MediaIssue;
@@ -98,13 +98,41 @@ pub(super) fn assess(
         check.item_id = Some(input.id);
         checks.push(check);
     }
+    append_media_checks(
+        snapshot,
+        &backend,
+        tools.ffprobe.1,
+        deadline,
+        stop,
+        &mut checks,
+        &mut issues,
+    );
+    if timed_out(deadline, stop) {
+        return (checks, issues);
+    }
+    append_rundown_checks(snapshot, &mut checks);
+    (checks, issues)
+}
+
+fn append_media_checks(
+    snapshot: &StudioSnapshot,
+    backend: &FfmpegCliBackend,
+    ffprobe: bool,
+    deadline: Instant,
+    stop: &AtomicBool,
+    checks: &mut Vec<Check>,
+    issues: &mut Vec<MediaIssue>,
+) {
     let assets = media::assets(snapshot, stop);
     for asset in assets {
         if timed_out(deadline, stop) {
-            return (checks, issues);
+            return;
         }
-        let code = media::probe(&asset, &backend, tools.ffprobe.1, stop);
-        if code != C::MediaReadable
+        let result = media::probe(&asset, backend, ffprobe, stop);
+        let stale_duration = matches!(result.code, C::MediaReadable | C::MediaUnchecked)
+            .then(|| media::stale_trim_duration(snapshot, &asset, result.duration_ms))
+            .flatten();
+        if result.code != C::MediaReadable
             && let Some(target) = asset.target
         {
             issues.push(MediaIssue {
@@ -114,12 +142,51 @@ pub(super) fn assess(
                 directory: asset.kind == Kind::Sequence,
             });
         }
-        let mut check = Check::new(code, asset.category);
+        let mut check = Check::new(result.code, asset.category);
         check.item_id = Some(asset.item);
         check.details.channel = asset.channel;
         checks.push(check);
+        if let Some(duration_ms) = stale_duration {
+            let mut warning = Check::new(C::MediaTrimStale, asset.category);
+            warning.item_id = Some(asset.item);
+            warning.details.channel = asset.channel;
+            warning.details.media_duration_ms = Some(duration_ms);
+            checks.push(warning);
+        }
     }
-    (checks, issues)
+}
+
+fn append_rundown_checks(snapshot: &StudioSnapshot, checks: &mut Vec<Check>) {
+    if snapshot.rundown.cue_faults.is_empty() {
+        return;
+    }
+    for (index, cue) in snapshot.rundown.definition.cues.iter().enumerate() {
+        if cue.skipped {
+            continue;
+        }
+        let Some(&issue) = snapshot.rundown.cue_health(cue.id) else {
+            continue;
+        };
+        let mut check = Check::new(C::RundownTargetMissing, T::RundownCue);
+        check.item_id = cue_issue_input_id(issue);
+        check.details.channel = u32::try_from(index + 1).ok();
+        check.details.cue_id = Some(cue.id);
+        check.details.rundown_issue = Some(issue);
+        checks.push(check);
+    }
+}
+
+const fn cue_issue_input_id(issue: CueHealthIssue) -> Option<InputId> {
+    use CueHealthIssue as I;
+    match issue {
+        I::MissingInput { input_id }
+        | I::NotAPlaylistInput { input_id }
+        | I::PlaylistIndexOutOfRange { input_id, .. }
+        | I::MissingCuePoint { input_id, .. }
+        | I::NotATitleInput { input_id }
+        | I::NotAMediaInput { input_id } => Some(input_id),
+        I::MissingDataSource { .. } | I::StingerNotConfigured { .. } => None,
+    }
 }
 
 pub(super) fn timed_out(deadline: Instant, stop: &AtomicBool) -> bool {
@@ -257,5 +324,216 @@ mod tests {
         let inventory = vec!["camera-1".into()];
         assert_eq!(video_status(Some(&inventory), "camera-2"), C::DeviceMissing);
         assert_eq!(video_status(None, "camera-2"), C::DeviceUnknown);
+    }
+
+    const BMP_1X1: [u8; 58] = [
+        0x42, 0x4D, 58, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1,
+        0, 24, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0,
+    ];
+
+    #[test]
+    fn stale_trim_bounds_emit_nonblocking_warnings_without_media_relink_issues() {
+        use openmix_core::{
+            CoreCommand, FrameRate, InputCategory, PlaylistEntry, ProductionSettings, StudioEngine,
+            preflight::Severity,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let seq_dir = temp.path().join("seq");
+        std::fs::create_dir(&seq_dir).unwrap();
+        for frame in 0..5 {
+            std::fs::write(seq_dir.join(format!("frame_{frame:02}.bmp")), BMP_1X1).unwrap();
+        }
+        let still = temp.path().join("slide.bmp");
+        std::fs::write(&still, BMP_1X1).unwrap();
+
+        let mut engine = StudioEngine::new(ProductionSettings::default());
+        let seq_id = InputId::new();
+        engine
+            .apply(CoreCommand::AddInput {
+                id: Some(seq_id),
+                title: "Short Sequence".into(),
+                short_title: None,
+                category: InputCategory::None,
+                source: InputSourceConfig::ImageSequence {
+                    directory: seq_dir.to_str().unwrap().to_owned(),
+                    fps: FrameRate { num: 10, den: 1 },
+                },
+                insert_at: None,
+                auto_assign_bus: false,
+            })
+            .unwrap();
+        engine
+            .apply(CoreCommand::SetInputTrim {
+                input: seq_id,
+                entry: None,
+                mark_in_ms: None,
+                mark_out_ms: Some(1_000),
+                skip_segments: Vec::new(),
+                cues: Vec::new(),
+            })
+            .unwrap();
+
+        let playlist_id = InputId::new();
+        let mut stale_entry = PlaylistEntry::new(still.to_str().unwrap(), "Stale Slide", 2_000);
+        stale_entry.mark_out_ms = Some(5_000);
+        let mut ok_entry = PlaylistEntry::new(still.to_str().unwrap(), "Valid Slide", 5_000);
+        ok_entry.mark_out_ms = Some(4_000);
+        engine
+            .apply(CoreCommand::AddInput {
+                id: Some(playlist_id),
+                title: "Slides".into(),
+                short_title: None,
+                category: InputCategory::None,
+                source: InputSourceConfig::Playlist {
+                    items: vec![stale_entry, ok_entry],
+                    shuffle: false,
+                },
+                insert_at: None,
+                auto_assign_bus: false,
+            })
+            .unwrap();
+
+        let snapshot = engine.snapshot();
+        let backend = FfmpegCliBackend::new(openmix_video::FfmpegPaths::default());
+        let stop = AtomicBool::new(false);
+        let mut checks = Vec::new();
+        let mut issues = Vec::new();
+        append_media_checks(
+            &snapshot,
+            &backend,
+            false,
+            Instant::now() + super::super::PROBE_LIMIT,
+            &stop,
+            &mut checks,
+            &mut issues,
+        );
+
+        assert!(issues.is_empty());
+        let stale: Vec<_> = checks
+            .iter()
+            .filter(|check| check.code == C::MediaTrimStale)
+            .collect();
+        assert_eq!(stale.len(), 2);
+        assert_eq!(stale[0].severity, Severity::Warning);
+        assert_eq!(stale[0].target, T::InputMedia);
+        assert_eq!(stale[0].item_id, Some(seq_id));
+        assert_eq!(stale[0].details.media_duration_ms, Some(500));
+
+        assert_eq!(stale[1].severity, Severity::Warning);
+        assert_eq!(stale[1].target, T::PlaylistEntry);
+        assert_eq!(stale[1].item_id, Some(playlist_id));
+        assert_eq!(stale[1].details.channel, Some(1));
+        assert_eq!(stale[1].details.media_duration_ms, Some(2_000));
+    }
+
+    #[test]
+    fn missing_rundown_targets_emit_nonblocking_warnings_and_ignore_skipped_cues() {
+        use openmix_core::{
+            CoreCommand, CueId, DataSourceId, InputCategory, ProductionSettings, RundownCue,
+            RundownCueAction, RundownDataRowOperation, StudioEngine, TestPatternKind,
+            preflight::Severity,
+        };
+
+        let mut engine = StudioEngine::new(ProductionSettings::default());
+        let live_input = InputId::new();
+        engine
+            .apply(CoreCommand::AddInput {
+                id: Some(live_input),
+                title: "Camera 1".into(),
+                short_title: None,
+                category: InputCategory::None,
+                source: InputSourceConfig::TestPattern {
+                    pattern: TestPatternKind::SmpteBars,
+                    animated: false,
+                },
+                insert_at: None,
+                auto_assign_bus: false,
+            })
+            .unwrap();
+
+        let healthy_cue = CueId::new();
+        let missing_input = InputId::new();
+        let broken_input_cue = CueId::new();
+        let missing_source = DataSourceId::new();
+        let broken_data_cue = CueId::new();
+        let skipped_cue = CueId::new();
+
+        let switch_cue = |id, title: &str, input_id| {
+            RundownCue::new(
+                id,
+                title,
+                RundownCueAction::SwitchProgram {
+                    input_id,
+                    playlist_index: None,
+                    cue_point_id: None,
+                    overlay_action: None,
+                },
+            )
+        };
+        let mut skipped = switch_cue(skipped_cue, "Skipped Broken Cue", missing_input);
+        skipped.skipped = true;
+        for cue in [
+            switch_cue(healthy_cue, "Take Cam 1", live_input),
+            switch_cue(broken_input_cue, "Take Missing Cam", missing_input),
+            RundownCue::new(
+                broken_data_cue,
+                "Advance Score",
+                RundownCueAction::DataSourceRow {
+                    source_id: missing_source,
+                    operation: RundownDataRowOperation::Step { delta: 1 },
+                },
+            ),
+            skipped,
+        ] {
+            engine
+                .apply(CoreCommand::RundownAddCue {
+                    cue,
+                    insert_at: None,
+                })
+                .unwrap();
+        }
+
+        let mut checks = Vec::new();
+        append_rundown_checks(engine.state(), &mut checks);
+        assert_eq!(checks.len(), 2);
+
+        assert_eq!(checks[0].code, C::RundownTargetMissing);
+        assert_eq!(checks[0].severity, Severity::Warning);
+        assert_eq!(checks[0].target, T::RundownCue);
+        assert_eq!(checks[0].item_id, Some(missing_input));
+        assert_eq!(checks[0].details.channel, Some(2));
+        assert_eq!(checks[0].details.cue_id, Some(broken_input_cue));
+        assert_eq!(
+            checks[0].details.rundown_issue,
+            Some(CueHealthIssue::MissingInput {
+                input_id: missing_input,
+            })
+        );
+
+        assert_eq!(checks[1].code, C::RundownTargetMissing);
+        assert_eq!(checks[1].severity, Severity::Warning);
+        assert_eq!(checks[1].target, T::RundownCue);
+        assert_eq!(checks[1].item_id, None);
+        assert_eq!(checks[1].details.channel, Some(3));
+        assert_eq!(checks[1].details.cue_id, Some(broken_data_cue));
+        assert_eq!(
+            checks[1].details.rundown_issue,
+            Some(CueHealthIssue::MissingDataSource {
+                source_id: missing_source,
+            })
+        );
+
+        engine
+            .apply(CoreCommand::RundownSetCueSkipped {
+                cue_id: broken_input_cue,
+                skipped: true,
+            })
+            .unwrap();
+        checks.clear();
+        append_rundown_checks(engine.state(), &mut checks);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].details.cue_id, Some(broken_data_cue));
     }
 }

@@ -1,16 +1,22 @@
 mod common;
 
+use std::collections::BTreeMap;
 use std::hint::black_box;
+use std::sync::Arc;
 
 use openmix_compositor::format::FrameColorInfo;
+use openmix_compositor::multiview::HUD_CAPACITY;
 use openmix_compositor::plan::{InputResidency, PlanConfig, ResidentSource, TargetRef};
 use openmix_compositor::{
-    AlphaMode, ChromaSiting, ColorMatrix, ColorRange, CompositorPixelFormat, CompositorPlan,
-    ReadbackFormat,
+    AlphaMode, ChromaSiting, ColorMatrix, ColorRange, CompositorConfig, CompositorPixelFormat,
+    CompositorPlan, MultiviewConfig, MultiviewLayout, ReadbackFormat,
 };
 use openmix_core::{
-    AudioMeterFrame, LayerConfig, OutputRoutingSource, OverlayState, TransitionKind,
+    AudioMeterFrame, CueHealthIssue, CueId, InputId, LayerConfig, OutputRoutingSource,
+    OverlayState, RundownCue, RundownCueAction, RundownDefinition, RundownFault, RundownFaultKind,
+    RundownState, RundownStatus, TransitionKind,
 };
+use uuid::Uuid;
 
 use common::{config, engine, media, transition};
 
@@ -72,6 +78,167 @@ fn prepares_one_hundred_steady_state_ticks_without_allocating() {
                     .count(),
                 2,
             );
+        }
+    });
+    assert_eq!(counts.count_total, 0, "{counts:?}");
+}
+
+fn rundown_hud_fixture_state() -> (RundownState, [CueId; 3], RundownFault) {
+    let cue_unicode = CueId(Uuid::from_u128(1001));
+    let cue_ascii = CueId(Uuid::from_u128(1002));
+    let cue_untimed = CueId(Uuid::from_u128(1003));
+    let mut first = RundownCue::new(
+        cue_unicode,
+        "Abertura Especial — Transmissão Ao Vivo com Múltiplos Segmentos 🎬 日本語 ".repeat(4),
+        RundownCueAction::SegmentMarker,
+    );
+    first.planned_duration_ms = 30_000;
+    let mut second = RundownCue::new(
+        cue_ascii,
+        "Breaking News Segment   With   Repeated   Whitespace   And   Long   Title   ".repeat(5),
+        RundownCueAction::SegmentMarker,
+    );
+    second.planned_duration_ms = 45_000;
+    let third = RundownCue::new(
+        cue_untimed,
+        "Entrevista Especial — Debate de Encerramento com Convidados Internacionais ".repeat(4),
+        RundownCueAction::SegmentMarker,
+    );
+    let mut cue_faults = BTreeMap::new();
+    cue_faults.insert(
+        cue_ascii,
+        CueHealthIssue::MissingInput {
+            input_id: InputId(Uuid::from_u128(9999)),
+        },
+    );
+    let fault = RundownFault {
+        cue_id: Some(cue_ascii),
+        kind: RundownFaultKind::InvalidTarget,
+        detail: "missing target input for rundown hud zero-alloc test".into(),
+    };
+    let state = RundownState {
+        definition: Arc::new(RundownDefinition {
+            name: "Evening News Broadcast — Live Special Edition".into(),
+            auto_advance_enabled: true,
+            auto_preview_next: true,
+            cues: vec![first, second, third],
+        }),
+        status: RundownStatus::Running,
+        active_cue_id: Some(cue_unicode),
+        next_cue_id: Some(cue_ascii),
+        cue_planned_ms: 30_000,
+        cue_elapsed_ms: 5_000,
+        cue_remaining_ms: Some(25_000),
+        show_planned_total_ms: 75_000,
+        show_elapsed_ms: 5_000,
+        show_variance_ms: -8_000,
+        fault: None,
+        cue_faults: Arc::new(cue_faults),
+    };
+    (state, [cue_unicode, cue_ascii, cue_untimed], fault)
+}
+
+fn seed_residency(plan: &mut CompositorPlan, ids: [InputId; 6]) {
+    for (handle, id) in (0..).zip(ids) {
+        plan.set_residency(
+            id,
+            InputResidency {
+                handle,
+                source: ResidentSource::Frames {
+                    width: 64,
+                    height: 64,
+                    color: FrameColorInfo {
+                        format: CompositorPixelFormat::Rgba8,
+                        matrix: ColorMatrix::SrgbIdentity,
+                        range: ColorRange::Full,
+                        alpha: AlphaMode::Opaque,
+                        siting: ChromaSiting::Centered,
+                    },
+                },
+            },
+        );
+    }
+}
+
+#[test]
+fn prepares_one_hundred_ticks_with_rundown_hud_and_long_titles_without_allocating() {
+    let mut studio = engine();
+    let ids = [1, 2, 3, 4, 5, 6].map(|n| media(&mut studio, n));
+    let mut snapshot = studio.snapshot();
+    for input in &mut snapshot.inputs[..2] {
+        Arc::make_mut(input).layers.slots[9] = Some(LayerConfig::new(ids[4]));
+    }
+    for (channel, id) in snapshot.overlays.iter_mut().zip(&ids[2..]) {
+        channel.input = Some(*id);
+        channel.state = OverlayState::OnAir;
+    }
+    snapshot.mixes[0].active_transition = Some(transition(TransitionKind::Merge, ids[0], ids[1]));
+    let (rundown, cue_ids, fault) = rundown_hud_fixture_state();
+    snapshot.rundown = rundown;
+
+    let hd_config = CompositorConfig {
+        width: 1920,
+        height: 1080,
+        readback_format: Some(ReadbackFormat::Nv12),
+        multiview: MultiviewConfig {
+            layout: MultiviewLayout::TopPreviewProgram16,
+            show_rundown: true,
+            ..MultiviewConfig::default()
+        },
+        ..config()
+    };
+    let hidden_config = CompositorConfig {
+        multiview: MultiviewConfig {
+            show_rundown: false,
+            ..hd_config.multiview.clone()
+        },
+        ..hd_config.clone()
+    };
+    let mut plan = CompositorPlan::new(PlanConfig::from_compositor(&hd_config, 256));
+    let mut baseline_plan = CompositorPlan::new(PlanConfig::from_compositor(&hidden_config, 256));
+    seed_residency(&mut plan, ids);
+    seed_residency(&mut baseline_plan, ids);
+
+    let meters = AudioMeterFrame::default();
+    let base_hud = baseline_plan.prepare_tick(&snapshot, &meters).hud_instances;
+    assert!(plan.prepare_tick(&snapshot, &meters).hud_instances > base_hud);
+
+    let mut staged_fault = Some(fault);
+    let hud_capacity = u32::try_from(HUD_CAPACITY).unwrap();
+    let counts = allocation_counter::measure(|| {
+        for tick in 0_u16..100 {
+            let elapsed_ms = u64::from(tick) * 1_000;
+            let signed_ms = i64::from(tick) * 1_000;
+            let active_index = usize::from(tick) % cue_ids.len();
+            snapshot.clock_us = u64::from(tick) * 16_667;
+            snapshot.rundown.status = if tick % 2 == 0 {
+                RundownStatus::Running
+            } else {
+                RundownStatus::Held
+            };
+            snapshot.rundown.active_cue_id = Some(cue_ids[active_index]);
+            snapshot.rundown.next_cue_id = cue_ids.get(active_index + 1).copied();
+            snapshot.rundown.cue_planned_ms = match active_index {
+                0 => 30_000,
+                1 => 45_000,
+                _ => 0,
+            };
+            snapshot.rundown.cue_elapsed_ms = elapsed_ms;
+            snapshot.rundown.cue_remaining_ms = match active_index {
+                0 => Some(30_000 - signed_ms),
+                1 => Some(45_000 - signed_ms),
+                _ => None,
+            };
+            snapshot.rundown.show_elapsed_ms = elapsed_ms;
+            snapshot.rundown.show_variance_ms = signed_ms - 40_000;
+            if tick % 10 == 0 {
+                std::mem::swap(&mut snapshot.rundown.fault, &mut staged_fault);
+            }
+            let stats = black_box(plan.prepare_tick(&snapshot, &meters));
+            assert_eq!(stats.dropped_draws, 0);
+            assert!(stats.hud_instances > base_hud);
+            assert!(stats.hud_instances <= hud_capacity);
+            assert_eq!(stats.uniform_bytes % 256, 0);
         }
     });
     assert_eq!(counts.count_total, 0, "{counts:?}");

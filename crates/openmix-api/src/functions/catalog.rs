@@ -67,8 +67,8 @@ static CATALOG: std::sync::LazyLock<Vec<FunctionDefinition>> = std::sync::LazyLo
         Audio [] MasterAudio MasterAudioOn MasterAudioOff BusAAudio BusAAudioOn BusAAudioOff BusBAudio BusBAudioOn BusBAudioOff BusCAudio BusCAudioOn BusCAudioOff BusDAudio BusDAudioOn BusDAudioOff BusEAudio BusEAudioOn BusEAudioOff BusFAudio BusFAudioOn BusFAudioOff BusGAudio BusGAudioOn BusGAudioOff;
         Playback [Input,Mix] PreviewInput ActiveInput;
         Playback [Mix] PreviewInputNext PreviewInputPrevious;
-        Playback [Input] Play Pause PlayPause Restart LoopOn LoopOff MarkIn MarkOut MarkReset MarkResetIn MarkResetOut AutoPlayOn AutoPlayOff AutoPauseOn AutoPauseOff AutoRestartOn AutoRestartOff RemoveInput NextItem PreviousItem CreateVirtualInput ResetInput;
-        Playback [Input,Value] SetPosition SetRate MoveInput SetInputName SelectIndex;
+        Playback [Input] NextCue PreviousCue Play Pause PlayPause Restart LoopOn LoopOff MarkIn MarkOut MarkReset MarkResetIn MarkResetOut AutoPlayOn AutoPlayOff AutoPauseOn AutoPauseOff AutoRestartOn AutoRestartOff RemoveInput NextItem PreviousItem CreateVirtualInput ResetInput;
+        Playback [Input,Value] JumpToCue SetPosition SetRate MoveInput SetInputName SelectIndex;
         Playback [Value] AddInput;
         Replay [] ReplayStartRecording ReplayStopRecording ReplayToggleRecording ReplayMarkIn ReplayMarkOut ReplayMarkCancel ReplayPlay ReplayPause ReplayPlayPause ReplayStop ReplayPlayLastEvent ReplayPlayLastEventToOutput ReplayPlayAllEvents ReplayPlayAllEventsToOutput ReplayLive ReplayTransitionToAir ReplayReturnToLive;
         Replay [Value] ReplayMarkInOut ReplayPlayEventByIndex ReplayPlayEventByIndexToOutput ReplaySetSpeed ReplayChangeSpeed ReplaySelectCamera ReplayJumpFrames ReplayJumpSeconds ReplaySelectBank ReplaySelectChannel;
@@ -91,7 +91,8 @@ static CATALOG: std::sync::LazyLock<Vec<FunctionDefinition>> = std::sync::LazyLo
         Dynamic [Value] SetDynamicInput1 SetDynamicInput2 SetDynamicInput3 SetDynamicInput4 SetDynamicValue1 SetDynamicValue2 SetDynamicValue3 SetDynamicValue4;
         Preset [Value] OpenPreset SavePreset;
         Preset [] ResetStudio;
-        Automation [] ClearPendingTriggers;
+        Automation [] ClearPendingTriggers RundownGo RundownHold RundownHoldOn RundownHoldOff RundownAutoAdvance RundownAutoAdvanceOn RundownAutoAdvanceOff RundownStop;
+        Automation [Value] RundownSkip RundownSelectNext;
     }
 });
 
