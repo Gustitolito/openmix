@@ -386,7 +386,9 @@ impl<'a> ExportStaging<'a> {
         builder
             .create(&dir)
             .map_err(|error| MediaJobError::Io(error.to_string()))?;
-        let _metadata = Self::verify_dir_path(destination, &dir)?;
+        let dir_metadata = Self::verify_dir_path(destination, &dir)?;
+        #[cfg(not(unix))]
+        let _ = &dir_metadata;
         let sentinel = dir.join(".openmix-stage.lock");
         let nonce = Uuid::new_v4();
         fs::OpenOptions::new()
@@ -402,7 +404,7 @@ impl<'a> ExportStaging<'a> {
             sentinel,
             nonce,
             #[cfg(unix)]
-            dir_identity: (_metadata.dev(), _metadata.ino()),
+            dir_identity: (dir_metadata.dev(), dir_metadata.ino()),
             files: RefCell::default(),
         };
         staging.reverify_dir()?;
@@ -446,10 +448,12 @@ impl<'a> ExportStaging<'a> {
     }
 
     pub(super) fn reverify_dir(&self) -> Result<(), MediaJobError> {
-        let _metadata = Self::verify_dir_path(self.destination, &self.dir)?;
+        let dir_metadata = Self::verify_dir_path(self.destination, &self.dir)?;
+        #[cfg(not(unix))]
+        let _ = &dir_metadata;
         let forbidden = || MediaJobError::ForbiddenPath(self.dir.display().to_string());
         #[cfg(unix)]
-        if (_metadata.dev(), _metadata.ino()) != self.dir_identity {
+        if (dir_metadata.dev(), dir_metadata.ino()) != self.dir_identity {
             return Err(forbidden());
         }
         let metadata = fs::symlink_metadata(&self.sentinel)
