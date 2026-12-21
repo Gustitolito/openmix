@@ -25,6 +25,7 @@ impl StudioEngine {
         let mut tx = Tx::default();
         self.replace_state(candidate, &mut tx);
         self.recovered = true;
+        self.history.clear_saved_checkpoint();
         tx.clean = false;
         tx.dirty();
         tx.event(StudioEventKind::PresetLoaded {
@@ -56,6 +57,8 @@ impl StudioEngine {
         tx: &mut Tx,
     ) -> Result<Dispatch, CoreError> {
         match cmd {
+            CoreCommand::Undo => self.apply_config_history(true, tx)?,
+            CoreCommand::Redo => self.apply_config_history(false, tx)?,
             CoreCommand::SetProductionSettings(settings) => {
                 settings.validate()?;
                 if self.state.production != settings {
@@ -110,6 +113,7 @@ impl StudioEngine {
         candidate.session_revision = self.state.revision.saturating_add(1);
         candidate.preset_dirty = false;
         candidate.rundown.reset_runtime();
+        self.history = super::history::History::new(&candidate);
         self.state = candidate;
         self.recovered = false;
         self.timers = Timers::default();

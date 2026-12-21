@@ -1417,6 +1417,11 @@ impl Coordinator {
     fn sync_snapshot(&mut self, snapshot: &Arc<StudioSnapshot>, clock: &mut MasterClock) {
         let new_session = self.session_revision != snapshot.session_revision;
         if new_session {
+            if let Some(sink) = &self.compositor {
+                for channel in openmix_core::ReplayChannel::ALL {
+                    sink.clear_input(channel.quad_surface_id());
+                }
+            }
             self.replay.new_session();
             self.context.replay = self.replay.hub.clone();
             self.last_routed.clear();
@@ -1943,6 +1948,10 @@ impl Coordinator {
             self.core.as_ref(),
             |id| self.sources.get(&id)?.worker.frame.load_full(),
         );
+        if let Some(compositor) = &self.compositor {
+            self.replay
+                .publish_quad(tick, snapshot, compositor.as_ref());
+        }
         self.telemetry.master_missed_ticks += tick.missed_ticks;
         let now = Instant::now();
         if let Some(last) = self.last_tick.replace(now) {

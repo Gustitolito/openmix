@@ -627,6 +627,11 @@ fn assert_same_studio(actual: &StudioSnapshot, expected: &StudioSnapshot) {
     expected.session_revision = actual.session_revision;
     expected.clock_us = actual.clock_us;
     expected.preset_dirty = actual.preset_dirty;
+    assert_eq!(
+        actual.history,
+        openmix_core::ConfigHistorySummary::default()
+    );
+    expected.history.clone_from(&actual.history);
     assert_eq!(actual, &expected);
 }
 

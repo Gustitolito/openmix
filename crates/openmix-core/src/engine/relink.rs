@@ -78,6 +78,7 @@ impl StudioEngine {
         }
 
         let before = Before::capture(&self.state);
+        let checkpoint = self.config_checkpoint();
         let mut tx = Tx::default();
         for (id, (_, source, fields)) in staged {
             self.update_input_config(id, &mut tx, |input| {
@@ -85,6 +86,9 @@ impl StudioEngine {
                 input.dynamic_fields = fields;
             })
             .expect("the single writer already verified every input");
+        }
+        if tx.dirty {
+            self.record_config_edit("RelinkMedia", checkpoint);
         }
         Ok(self.commit(tx, &before))
     }

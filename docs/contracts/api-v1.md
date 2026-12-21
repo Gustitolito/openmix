@@ -56,6 +56,12 @@ The core `CoreCommand`, `StudioSnapshot`, `StudioEvent` and `AudioMeterFrame` wi
 
 The preset schema defines the persisted Call, title, data source and binding wire types. [Preset schema](preset-v1.schema.json) · [Call routes](../../crates/openmix-api/src/http/calls.rs) · [Title and data routes](../../crates/openmix-api/src/http/titles.rs)
 
+### Configuration history
+
+The `history` object in `GET /state` contains `can_undo`, `can_redo`, `undo_depth`, `redo_depth`, `undo_action` and `redo_action`. Actions are command names or null. A session stores up to 64 configuration edits.
+
+`POST /history/undo` and `POST /history/redo` take no body and return `ok`, `revision` and `events`. An empty stack returns a successful no-op. A restoration that would disrupt a protected live output returns 409 with `CoreConflict` and leaves history intact. The same operations are available as `UndoConfig` and `RedoConfig` named functions. Discover support through the `config_history` capability.
+
 ### Replay
 
 Replay route bank and camera selectors are one-based. Channels use `a` or `b`. Synchronous replay mutations return `ok`, `revision` and `events`.
@@ -63,7 +69,7 @@ Replay route bank and camera selectors are one-based. Channels use `a` or `b`. S
 | Method and path | Request and response |
 | --- | --- |
 | `GET /replay` | Returns `ReplayState`. |
-| `POST /replay/config` | Send `ReplayConfig`. |
+| `POST /replay/config` | Send `ReplayConfig`. Optional `camera_storage_directories` maps camera keys `"1"` through `"4"` to directory paths. Blank or omitted overrides use `storage_directory`. |
 | `POST /replay/recording` | Send `{"active":true}` or `{"active":false}`. |
 | `POST /replay/mark` | Select `action` of `in`, `out`, `last_seconds` or `cancel`. In and out accept optional `at_ms`. Out and last-seconds accept `name`, `bank`, `camera` and `speed`. Last-seconds accepts `seconds`. |
 | `GET /replay/events` | Lists events, optionally filtered by `?bank=1` through `?bank=8`. |
@@ -77,9 +83,11 @@ Replay route bank and camera selectors are one-based. Channels use `a` or `b`. S
 | `play`, `pause`, `toggle`, `live`, `to_air`, `return_to_live` | None |
 | `stop` | Optional `return_to_live` |
 | `seek`, `jump_relative`, `step_frames` | `position_ms`, `delta_ms`, `delta_frames`, respectively |
-| `speed`, `camera`, `loop` | `speed`, `camera`, `enabled`, respectively |
+| `speed`, `camera`, `loop`, `quad_view` | `speed`, `camera`, `enabled`, `enabled`, respectively |
 | `play_event`, `play_last` | Optional `camera`, `speed`, `to_air`. Play-event requires `event_id`. |
 | `play_bank` | `bank` and optional `to_air` |
+
+The channel response exposes the ephemeral `quad_view` flag, which defaults to false. The `ReplaySetQuadView` named function takes a boolean `Value` and `ReplayToggleQuadView` flips the flag. Both accept an optional `Channel` of `a` or `b` and use the selected Replay channel when omitted. Discover support through the `replay_quad_view` capability.
 
 [Replay routes and wire types](../../crates/openmix-api/src/http/replay.rs)
 
@@ -101,7 +109,7 @@ Replay route bank and camera selectors are one-based. Channels use `a` or `b`. S
 | `GET /plugins`, `POST /plugins/rescan` | List installed plugins or rescan and return the plugin list. |
 | `GET /audio/applications` | Array of discoverable application audio targets. |
 
-MultiView layouts include `Grid6x4` (24 cells) and `TopPreviewProgram24` (Preview and Program above 24 input cells). Key `cell_overrides` by 1-based strings `"1"` through `"26"`. Sources use the preset schema tags, for example `"Preview"`, `{"Input":"<uuid>"}` or `{"MixProgram":"Mix2"}`. `Auto` uses the layout's routing. Overrides outside the current layout apply when a layout with those cells is selected. The named function `SetMultiviewLayout` accepts the layout name as `Value` and preserves the HUD settings and overrides. `ReplayChannel` and `ReplayQuad` select a channel using `"a"` or `"b"`. They display the channel output supplied by its Replay input. Synchronized quad decoding is part of Issue #31.
+MultiView layouts include `Grid6x4` (24 cells) and `TopPreviewProgram24` (Preview and Program above 24 input cells). Key `cell_overrides` by 1-based strings `"1"` through `"26"`. Sources use the preset schema tags, for example `"Preview"`, `{"Input":"<uuid>"}` or `{"MixProgram":"Mix2"}`. `Auto` uses the layout's routing. Overrides outside the current layout apply when a layout with those cells is selected. The named function `SetMultiviewLayout` accepts the layout name as `Value` and preserves the HUD settings and overrides. `ReplayChannel` and `ReplayQuad` select a channel using `"a"` or `"b"`. `ReplayChannel` displays the channel output supplied by its Replay input. `ReplayQuad` displays a synchronized four-angle frame independently of the channel toggle.
 
 ISO bus lists accept up to eight distinct values from `Master` and `BusA` through `BusG` in recording order. Per-input overrides use existing input UUIDs in lowercase hyphenated form. An empty override selects zero mixer buses. Without an override, the global list applies. An empty global list uses the legacy Master reference setting. The optional pre-fader input audio stream precedes any mixer buses. Read the settings in `/state` under `outputs.iso_recorder`.
 

@@ -168,8 +168,7 @@ impl Renderer {
         let readback_format = config
             .readback_format
             .map(|_| crate::readback_format(production));
-        self.frames
-            .retain(|id, _| snapshot.input_by_id(*id).is_some());
+        self.frames.retain(|id, _| has_frame_target(&snapshot, *id));
         if config.frame_rate != production.frame_rate
             || config.readback_format != readback_format
             || snapshot.inputs.len() > config.max_inputs_capacity
@@ -203,7 +202,7 @@ impl Renderer {
         }
         std::mem::swap(&mut self.received, &mut self.bridge.inputs.lock());
         for (id, frame) in self.received.drain() {
-            if snapshot.input_by_id(id).is_none() || frame.is_none() {
+            if !has_frame_target(&snapshot, id) || frame.is_none() {
                 self.context.remove_input(id);
                 self.frames.remove(&id);
             } else if let Some(frame) = frame
@@ -317,6 +316,12 @@ impl Renderer {
             }
         }
     }
+}
+
+fn has_frame_target(snapshot: &openmix_core::StudioSnapshot, id: InputId) -> bool {
+    snapshot.contains_input(id)
+        || openmix_core::ReplayChannel::from_quad_surface_id(id)
+            .is_some_and(|channel| snapshot.wants_replay_quad(channel))
 }
 
 fn submit(

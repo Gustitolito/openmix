@@ -603,7 +603,7 @@ async fn replay_shortcuts_play_events_transport_and_route_to_program() {
             .iter()
             .filter(|row| row["category"] == "replay")
             .count(),
-        27
+        29
     );
     for query in [
         "ReplayPlayEventByIndex&Value=0",

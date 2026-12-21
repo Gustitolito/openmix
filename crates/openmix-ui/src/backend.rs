@@ -30,6 +30,7 @@ pub struct TelemetrySnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiNotice {
     GuardFailed(GuardFailure),
+    ConfigHistoryConflict,
     SessionFailed(String),
     SessionClosed,
     SessionOpened(std::path::PathBuf),
@@ -89,6 +90,9 @@ pub enum FileDialogKind {
     SelectRecordDirectory,
     SelectIsoDirectory,
     SelectReplayDirectory,
+    SelectReplayCameraDirectory {
+        camera: u8,
+    },
     RelinkMedia {
         target: Option<openmix_core::preflight::MediaTarget>,
         directory: bool,

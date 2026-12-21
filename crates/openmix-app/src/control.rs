@@ -570,6 +570,9 @@ impl Actor {
                 } else if let Err(error) = result {
                     if let ApiDispatchError::Core(reason) = &error {
                         match reason {
+                            openmix_core::CoreError::Conflict(_) => {
+                                self.ui.notice(UiNotice::ConfigHistoryConflict);
+                            }
                             openmix_core::CoreError::ProtectedInput => self
                                 .ui
                                 .notice(UiNotice::GuardFailed(openmix_ui::GuardFailure::Remove)),

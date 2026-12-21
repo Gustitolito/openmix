@@ -27,6 +27,8 @@ use crate::{
 
 pub(super) fn routes() -> Router<Arc<ServerState>> {
     Router::new()
+        .route("/api/v1/history/undo", post(undo))
+        .route("/api/v1/history/redo", post(redo))
         .route("/api/v1/replay", get(state))
         .route("/api/v1/replay/config", post(config))
         .route("/api/v1/replay/recording", post(recording))
@@ -82,6 +84,14 @@ fn ack(outcome: CommandOutcome) -> Json<Ack> {
 
 async fn dispatch(state: &ServerState, command: Result<C, ApiError>) -> Response {
     respond(async { state.dispatcher().execute_core(command?).await.map(ack) }.await)
+}
+
+async fn undo(State(state): State<Arc<ServerState>>) -> Response {
+    dispatch(&state, Ok(C::Undo)).await
+}
+
+async fn redo(State(state): State<Arc<ServerState>>) -> Response {
+    dispatch(&state, Ok(C::Redo)).await
 }
 
 async fn config(State(state): State<Arc<ServerState>>, request: Request) -> Response {
@@ -289,6 +299,9 @@ enum Transport {
     Loop {
         enabled: bool,
     },
+    QuadView {
+        enabled: bool,
+    },
     PlayEvent {
         event_id: ReplayEventId,
         camera: Option<u8>,
@@ -336,6 +349,7 @@ impl Transport {
                 channel,
                 camera: camera_index(camera)?,
             },
+            Self::QuadView { enabled } => C::ReplaySetQuadView { channel, enabled },
             Self::Loop { enabled } => C::ReplayChannelSetLoop { channel, enabled },
             Self::PlayEvent {
                 event_id,

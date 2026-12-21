@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 mod codec;
 mod export;
+mod quad;
 mod source;
 mod storage;
 #[cfg(test)]
@@ -11,10 +12,13 @@ use crate::{
     ClockTick, CoreCommandSender, VideoFrame,
     iso_audio::{AudioTapConsumer, InputAudioRelay},
 };
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use codec::{EncodeScratch, ReplayFrameCodec};
 use crossbeam_channel::{Sender, bounded};
-use openmix_core::{CoreCommand, InputId, ReplayState};
+use openmix_core::{
+    CoreCommand, InputId, InputSourceConfig, ProductionSettings, ReplayChannel, ReplayState,
+    StudioSnapshot,
+};
 use parking_lot::Mutex;
 pub(crate) use source::ReplaySource;
 use std::{
@@ -46,6 +50,8 @@ pub(crate) struct ReplayHub {
     state: ArcSwap<ReplayState>,
     store: Mutex<Store>,
     feedback: [Mutex<Feedback>; 2],
+    quad_frames: [ArcSwapOption<VideoFrame>; 2],
+    source_quads: [ArcSwapOption<VideoFrame>; 2],
     halted: AtomicBool,
     pending: AtomicUsize,
 }
@@ -76,11 +82,19 @@ fn encode(camera: usize, job: Job, scratch: &mut EncodeScratch) {
         hub.halted.store(true, Ordering::Release);
     }
 }
+struct QuadJob {
+    hub: Arc<ReplayHub>,
+    tick: ClockTick,
+    production: ProductionSettings,
+    follow_source: bool,
+}
+
 #[derive(Debug)]
 pub(crate) struct ReplayCoordinator {
     pub hub: Arc<ReplayHub>,
     senders: Vec<Sender<Job>>,
     workers: Vec<JoinHandle<()>>,
+    quad_senders: Vec<Sender<QuadJob>>,
     dropped: [u64; 4],
     last_report: u64,
     export: Option<JoinHandle<()>>,
@@ -107,9 +121,67 @@ impl ReplayCoordinator {
             );
             senders.push(tx);
         }
+        let quad_senders = ReplayChannel::ALL
+            .into_iter()
+            .map(|channel| {
+                let (tx, rx) = bounded::<QuadJob>(1);
+                workers.push(
+                    thread::Builder::new()
+                        .name(format!("replay-quad-{channel:?}"))
+                        .spawn(move || {
+                            let pool = Arc::new(crate::FrameBufferPool::default());
+                            let mut current: Option<(
+                                Arc<ReplayHub>,
+                                ProductionSettings,
+                                ReplaySource,
+                            )> = None;
+                            let mut last_tick = None;
+                            for mut job in rx {
+                                if current.as_ref().is_none_or(|(hub, production, _)| {
+                                    !Arc::ptr_eq(hub, &job.hub) || *production != job.production
+                                }) {
+                                    let mut monitor = job.production.clone();
+                                    let width = monitor.width.min(960);
+                                    monitor.height =
+                                        (monitor.height * width / monitor.width).max(2);
+                                    monitor.width = width;
+                                    let source = ReplaySource::new(
+                                        channel.quad_surface_id(),
+                                        channel,
+                                        job.hub.clone(),
+                                        pool.clone(),
+                                        monitor,
+                                        None,
+                                    );
+                                    current = Some((job.hub.clone(), job.production, source));
+                                    last_tick = None;
+                                }
+                                if let Some(previous) = last_tick.replace(job.tick.pts) {
+                                    let elapsed = job
+                                        .tick
+                                        .pts
+                                        .to_micros()
+                                        .saturating_sub(previous.to_micros());
+                                    job.tick.dt_us =
+                                        u64::try_from(elapsed).unwrap_or(job.tick.dt_us);
+                                }
+                                let (_, _, source) = current.as_mut().expect("quad worker source");
+                                if let Some(frame) =
+                                    source.monitor_quad(job.tick, job.follow_source)
+                                {
+                                    job.hub.quad_frames[channel.index()].store(Some(frame));
+                                }
+                            }
+                        })
+                        .expect("replay quad worker"),
+                );
+                tx
+            })
+            .collect();
         Self {
             hub,
             workers,
+            quad_senders,
             senders,
             dropped: [0; 4],
             last_report: 0,
@@ -160,6 +232,39 @@ impl ReplayCoordinator {
                 }
             }
             self.hub.state.store(Arc::new(state.clone()));
+        }
+    }
+
+    pub fn publish_quad(
+        &self,
+        tick: ClockTick,
+        snapshot: &StudioSnapshot,
+        compositor: &dyn crate::CompositorFrameSink,
+    ) {
+        for channel in ReplayChannel::ALL {
+            if !snapshot.wants_replay_quad(channel)
+                || snapshot.contains_input(channel.quad_surface_id())
+            {
+                continue;
+            }
+            let follow_source = snapshot.inputs.iter().any(|input| {
+                matches!(&input.source, InputSourceConfig::Replay(config) if config.channel == channel)
+            });
+            let index = channel.index();
+            let frame = if follow_source && snapshot.replay.channels[index].quad_view {
+                self.hub.source_quads[index].load_full()
+            } else {
+                let _ = self.quad_senders[index].try_send(QuadJob {
+                    hub: self.hub.clone(),
+                    tick,
+                    production: snapshot.production.clone(),
+                    follow_source,
+                });
+                self.hub.quad_frames[index].load_full()
+            };
+            if let Some(frame) = frame {
+                compositor.submit_input_frame(channel.quad_surface_id(), frame);
+            }
         }
     }
 
@@ -252,6 +357,7 @@ impl ReplayCoordinator {
 impl Drop for ReplayCoordinator {
     fn drop(&mut self) {
         self.senders.clear();
+        self.quad_senders.clear();
         for worker in self.workers.drain(..) {
             let _ = worker.join();
         }

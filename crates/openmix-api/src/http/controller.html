@@ -517,7 +517,7 @@ const stingerButtons = Array.from({ length: 8 }, (_, index) => {
 const overlayButtons = overlayIds.map((_, index) => {
   const control = button('', () => {
     const overlay = studio.overlays[index];
-    const input = overlay.input ?? studio.mixes[mix].preview;
+    const input = overlay?.input ?? studio.mixes[mix].preview;
     if (input) run('OverlayInput' + (index + 1), { Input: input });
   });
   $('overlays').append(control);

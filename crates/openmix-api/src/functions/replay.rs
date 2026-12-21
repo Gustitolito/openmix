@@ -71,6 +71,7 @@ pub(super) fn command(ctx: &Resolve<'_>) -> Result<C, ApiError> {
             bank,
             to_air,
         },
+        "ReplaySetQuadView" | "ReplayToggleQuadView" => return quad_command(ctx),
         "ReplaySetSpeed" => C::ReplayChannelSetSpeed {
             channel,
             speed: ctx.number()?,
@@ -103,6 +104,25 @@ pub(super) fn command(ctx: &Resolve<'_>) -> Result<C, ApiError> {
         "ReplayReturnToLive" => C::ReplayReturnToLive { channel },
         _ => return Err(ApiError::UnknownFunction(ctx.name.into())),
     })
+}
+
+fn quad_command(ctx: &Resolve<'_>) -> Result<C, ApiError> {
+    let state = &ctx.snapshot.replay;
+    let channel = if ctx.params.channel.trim().is_empty() {
+        state.selected_channel
+    } else {
+        channel_value(ctx.params.channel.trim())?
+    };
+    let enabled = if ctx.name == "ReplayToggleQuadView" {
+        !state.channels[channel.index()].quad_view
+    } else {
+        match ctx.value.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "on" => true,
+            "false" | "0" | "off" => false,
+            _ => return Err(ApiError::invalid("Value", "expected a boolean")),
+        }
+    };
+    Ok(C::ReplaySetQuadView { channel, enabled })
 }
 
 fn event_at_index(state: &ReplayState, value: &str) -> Result<ReplayEventId, ApiError> {

@@ -20,6 +20,10 @@ pub struct StudioEvent {
 /// Every kind of studio state-change notification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum StudioEventKind {
+    ConfigHistoryApplied {
+        action: String,
+        undo: bool,
+    },
     ExternalOutputConfigured {
         source: crate::OutputRoutingSource,
         virtual_camera_name: String,
@@ -40,6 +44,7 @@ pub enum StudioEventKind {
         slot: u8,
     },
     ReplayStateChanged,
+    ReplayUpdated,
     ReplayEventMarked {
         event_id: crate::ReplayEventId,
         bank: u8,

@@ -3,7 +3,10 @@
 mod audio;
 mod data;
 mod ecosystem;
+mod history;
 mod outputs;
+
+pub use history::MAX_UNDO_DEPTH;
 mod overlays;
 mod playback;
 mod rack;
@@ -137,6 +140,7 @@ pub struct StudioEngine {
     state: crate::StudioState,
     timers: Timers,
     preset_revision: u64,
+    history: history::History,
     recovered: bool,
 }
 
@@ -179,9 +183,11 @@ impl StudioEngine {
         config: EngineConfig,
     ) -> Result<Self, CoreError> {
         settings.validate()?;
+        let state = StudioSnapshot::new(settings);
         Ok(Self {
             config,
-            state: StudioSnapshot::new(settings),
+            history: history::History::new(&state),
+            state,
             timers: Timers::default(),
             preset_revision: 0,
             recovered: false,
@@ -201,8 +207,11 @@ impl StudioEngine {
         let before = Before::capture(&self.state);
         let mut tx = Tx::default();
         let runtime_report = matches!(cmd, CoreCommand::ReportReplayRuntime { .. });
+        let action = cmd.config_history_action();
+        let checkpoint = action.map(|_| self.config_checkpoint());
+        let applying_history = matches!(cmd, CoreCommand::Undo | CoreCommand::Redo);
         self.dispatch(cmd, &mut tx)?;
-        if tx.mutated {
+        if tx.mutated && !applying_history {
             self.after_dispatch_rundown(&mut tx);
         }
         if !runtime_report
@@ -215,6 +224,14 @@ impl StudioEngine {
                 .any(|(mix, (program, preview))| mix.program != *program || mix.preview != *preview)
         {
             tx.dirty = true;
+        }
+        if let (Some(action), Some(checkpoint)) = (action, checkpoint)
+            && tx.dirty
+        {
+            self.record_config_edit(action, checkpoint);
+        }
+        if tx.clean && !applying_history {
+            self.history.mark_saved(&self.state);
         }
         Ok(self.commit(tx, &before))
     }

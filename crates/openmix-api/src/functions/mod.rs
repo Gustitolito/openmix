@@ -204,7 +204,7 @@ impl ApiDispatcher {
                     Vec::new()
                 }
                 Category::Output => output::commands(&context)?,
-                Category::Preset => vec![CoreCommand::ResetStudio],
+                Category::Preset => vec![preset_command(entry.name)],
                 Category::Dynamic => vec![context.dynamic()?],
                 Category::Automation if entry.name == "ClearPendingTriggers" => Vec::new(),
                 Category::Automation => vec![rundown_command(entry.name, value)?],
@@ -458,9 +458,20 @@ fn rundown_command(name: &str, value: &str) -> Result<CoreCommand, ApiError> {
     })
 }
 
+fn preset_command(name: &str) -> CoreCommand {
+    match name {
+        "UndoConfig" => CoreCommand::Undo,
+        "RedoConfig" => CoreCommand::Redo,
+        _ => CoreCommand::ResetStudio,
+    }
+}
+
 fn single_target(category: Category, name: &str) -> bool {
     name.starts_with("Rundown")
-        || matches!(name, "JumpToCue" | "NextCue" | "PreviousCue")
+        || matches!(
+            name,
+            "JumpToCue" | "NextCue" | "PreviousCue" | "UndoConfig" | "RedoConfig"
+        )
         || matches!(
             category,
             Category::Replay | Category::Ptz | Category::Browser

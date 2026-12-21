@@ -88,11 +88,17 @@ pub enum CheckTarget {
     Ffmpeg,
     Ffprobe,
     RundownCue,
+    ReplayStorage,
 }
 
 /// Explicitly typed wire data. Paths, labels and process output never cross this boundary.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct CheckDetails {
+    /// Local operator details. Paths are omitted from the public preflight response.
+    #[serde(skip)]
+    pub directory: Option<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cameras: Vec<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub channel: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]

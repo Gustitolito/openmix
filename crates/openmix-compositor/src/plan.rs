@@ -529,6 +529,7 @@ impl CompositorPlan {
             }
         }
         // Phase 6: Multiview + external route.
+        self.emit_quad_sources(snapshot);
         self.emit_multiview(snapshot, meters, ftb);
         self.emit_external(ftb);
         // Phase 7: optional GPU NV12 readback conversion.
@@ -1407,8 +1408,7 @@ impl CompositorPlan {
             MultiviewCellSource::Auto => {}
             MultiviewCellSource::Program => return MultiviewCellSource::MixProgram(MixId::Main),
             MultiviewCellSource::Preview => return MultiviewCellSource::MixPreview(MixId::Main),
-            MultiviewCellSource::ReplayChannel(channel)
-            | MultiviewCellSource::ReplayQuad(channel) => {
+            MultiviewCellSource::ReplayChannel(channel) => {
                 // The replay input supplies the channel's current video frame.
                 return snapshot.inputs.iter().find(|record| {
                     matches!(&record.source, openmix_core::InputSourceConfig::Replay(config) if config.channel == channel)
@@ -1437,6 +1437,55 @@ impl CompositorPlan {
             })
     }
 
+    fn emit_quad_sources(&mut self, snapshot: &StudioSnapshot) {
+        for channel in openmix_core::ReplayChannel::ALL {
+            let id = channel.quad_surface_id();
+            if snapshot.contains_input(id) || !snapshot.wants_replay_quad(channel) {
+                continue;
+            }
+            let Some(&InputResidency {
+                handle,
+                source:
+                    ResidentSource::Frames {
+                        width,
+                        height,
+                        color,
+                    },
+            }) = self.residency.get(&id)
+            else {
+                continue;
+            };
+            if color.format != CompositorPixelFormat::Rgba8 {
+                continue;
+            }
+            let uniforms = NormalizeUniforms {
+                grade: GradeKeyUniforms::neutral(),
+                mode: [
+                    source_mode::RGBA,
+                    color.matrix.shader_id(),
+                    0,
+                    color.alpha.shader_id(),
+                ],
+                mode2: [0; 4],
+                color: [0.0; 4],
+                params: [0.0, width as f32, height as f32, 0.0],
+            };
+            if self.begin_pass(TargetRef::Norm(handle), TRANSPARENT) {
+                self.push_draw(
+                    PipelineKind::Normalize,
+                    [
+                        TexRef::Plane { handle, plane: 0 },
+                        TexRef::Transparent,
+                        TexRef::Transparent,
+                    ],
+                    &uniforms,
+                    3,
+                );
+                self.end_pass();
+            }
+        }
+    }
+
     fn cell_texture(&self, source: MultiviewCellSource) -> TexRef {
         match source {
             MultiviewCellSource::MixProgram(mix) if self.config.mix_enabled(mix) => {
@@ -1446,6 +1495,9 @@ impl CompositorPlan {
                 TexRef::BusPreview(mix)
             }
             MultiviewCellSource::Input(id) => self.canvas_tex(Some(id)),
+            MultiviewCellSource::ReplayQuad(channel) => self.residency.get(&channel.quad_surface_id())
+                .filter(|r| matches!(r.source, ResidentSource::Frames { color, .. } if color.format == CompositorPixelFormat::Rgba8))
+                .map_or(TexRef::Transparent, |r| TexRef::Norm(r.handle)),
             _ => TexRef::Transparent,
         }
     }
@@ -1460,7 +1512,12 @@ impl CompositorPlan {
         }
         for (i, cell) in cells.iter().enumerate().take(count) {
             let source = self.cell_source(snapshot, i);
-            let tex = self.cell_texture(source);
+            let tex = if matches!(source, MultiviewCellSource::ReplayQuad(channel) if snapshot.contains_input(channel.quad_surface_id()))
+            {
+                TexRef::Transparent
+            } else {
+                self.cell_texture(source)
+            };
             if tex != TexRef::Transparent && cell.width() > 0 && cell.height() > 0 {
                 let rect = cell.letterbox(aspect);
                 self.blit(

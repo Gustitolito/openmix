@@ -70,6 +70,14 @@ pub(super) fn assess(
         checks.push(destination(target, directory));
     }
 
+    for (directory, cameras) in replay_directories(&snapshot.replay.config) {
+        if timed_out(deadline, stop) {
+            return (checks, issues);
+        }
+        let check = replay_destination(&snapshot.replay.config, directory, cameras);
+        checks.push(check);
+    }
+
     let video = snapshot
         .inputs
         .iter()
@@ -232,7 +240,63 @@ fn video_status(inventory: Option<&[String]>, id: &str) -> C {
     C::DevicePresent
 }
 
+fn replay_destination(
+    config: &openmix_core::ReplayConfig,
+    directory: std::path::PathBuf,
+    cameras: Vec<u8>,
+) -> Check {
+    let target = T::ReplayStorage;
+    let minimum = u64::from(config.min_free_disk_mb) << 20;
+    let mut check = if directory.canonicalize().is_ok_and(|resolved| {
+        openmix_core::ReplayConfig::is_safe_resolved_storage_directory(&resolved)
+    }) {
+        destination_with_limits(target, &directory, minimum, None)
+    } else {
+        Check::new(C::DestinationInaccessible, target)
+    };
+    check.details.channel = cameras.first().copied().map(u32::from);
+    check.details.cameras = cameras;
+    check.details.directory = Some(directory);
+    check
+}
+
+fn replay_directories(
+    config: &openmix_core::ReplayConfig,
+) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut directories = std::collections::BTreeMap::<_, Vec<_>>::new();
+    if config.storage_mode == openmix_core::ReplayStorageMode::Disk {
+        for (camera, input) in (1_u8..=4).zip(config.camera_inputs) {
+            let path = Path::new(config.storage_directory_for_camera(camera).trim());
+            if input.is_some()
+                || config
+                    .camera_storage_directories
+                    .contains_key(&camera.to_string())
+            {
+                directories
+                    .entry(path.to_path_buf())
+                    .or_default()
+                    .push(camera);
+            }
+        }
+    }
+    directories
+}
+
 fn destination(target: T, configured: &Path) -> Check {
+    destination_with_limits(
+        target,
+        configured,
+        MIN_START_DISK_BYTES,
+        Some(WARN_DISK_BYTES),
+    )
+}
+
+fn destination_with_limits(
+    target: T,
+    configured: &Path,
+    minimum: u64,
+    warning: Option<u64>,
+) -> Check {
     if !media::local_path(configured) {
         return Check::new(C::DestinationInaccessible, target);
     }
@@ -244,7 +308,7 @@ fn destination(target: T, configured: &Path) -> Check {
             file.write_all(&[0])?;
             file.close()
         });
-    let code = disk_code(available);
+    let code = disk_code(available, minimum, warning);
     let mut check = Check::new(
         if writable.is_err() && code != C::DiskInsufficient {
             C::DestinationInaccessible
@@ -254,16 +318,18 @@ fn destination(target: T, configured: &Path) -> Check {
         target,
     );
     check.details.available_bytes = available;
-    check.details.required_bytes = Some(MIN_START_DISK_BYTES);
-    check.details.warning_bytes = Some(WARN_DISK_BYTES);
+    check.details.required_bytes = Some(minimum);
+    check.details.warning_bytes = warning;
     check
 }
 
-fn disk_code(available: Option<u64>) -> C {
+fn disk_code(available: Option<u64>, minimum: u64, warning: Option<u64>) -> C {
     match available {
         None => C::DiskUnknown,
-        Some(bytes) if bytes < MIN_START_DISK_BYTES => C::DiskInsufficient,
-        Some(bytes) if bytes < WARN_DISK_BYTES => C::DiskLow,
+        Some(bytes) if bytes < minimum || (warning.is_none() && bytes == minimum) => {
+            C::DiskInsufficient
+        }
+        Some(bytes) if warning.is_some_and(|threshold| bytes < threshold) => C::DiskLow,
         Some(_) => C::DestinationWritable,
     }
 }
@@ -309,14 +375,42 @@ mod tests {
 
     #[test]
     fn disk_limits_match_recorder_boundaries() {
-        assert_eq!(disk_code(None), C::DiskUnknown);
         assert_eq!(
-            disk_code(Some(MIN_START_DISK_BYTES - 1)),
+            disk_code(None, MIN_START_DISK_BYTES, Some(WARN_DISK_BYTES)),
+            C::DiskUnknown
+        );
+        assert_eq!(
+            disk_code(
+                Some(MIN_START_DISK_BYTES - 1),
+                MIN_START_DISK_BYTES,
+                Some(WARN_DISK_BYTES)
+            ),
             C::DiskInsufficient
         );
-        assert_eq!(disk_code(Some(MIN_START_DISK_BYTES)), C::DiskLow);
-        assert_eq!(disk_code(Some(WARN_DISK_BYTES - 1)), C::DiskLow);
-        assert_eq!(disk_code(Some(WARN_DISK_BYTES)), C::DestinationWritable);
+        assert_eq!(
+            disk_code(
+                Some(MIN_START_DISK_BYTES),
+                MIN_START_DISK_BYTES,
+                Some(WARN_DISK_BYTES)
+            ),
+            C::DiskLow
+        );
+        assert_eq!(
+            disk_code(
+                Some(WARN_DISK_BYTES - 1),
+                MIN_START_DISK_BYTES,
+                Some(WARN_DISK_BYTES)
+            ),
+            C::DiskLow
+        );
+        assert_eq!(
+            disk_code(
+                Some(WARN_DISK_BYTES),
+                MIN_START_DISK_BYTES,
+                Some(WARN_DISK_BYTES)
+            ),
+            C::DestinationWritable
+        );
     }
 
     #[test]
@@ -535,5 +629,65 @@ mod tests {
         append_rundown_checks(engine.state(), &mut checks);
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].details.cue_id, Some(broken_data_cue));
+    }
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::*;
+
+    #[test]
+    fn preflight_checks_each_distinct_replay_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let primary = root.path().join("primary");
+        let secondary = root.path().join("secondary");
+        let inaccessible = root.path().join("file");
+        std::fs::create_dir(&primary).unwrap();
+        std::fs::create_dir(&secondary).unwrap();
+        std::fs::write(&inaccessible, b"file").unwrap();
+        let mut config = openmix_core::ReplayConfig {
+            storage_mode: openmix_core::ReplayStorageMode::Disk,
+            storage_directory: primary.to_string_lossy().into_owned(),
+            camera_inputs: std::array::from_fn(|_| Some(InputId::new())),
+            min_free_disk_mb: 256,
+            ..openmix_core::ReplayConfig::default()
+        };
+        config
+            .camera_storage_directories
+            .insert("2".into(), secondary.to_string_lossy().into_owned());
+        config
+            .camera_storage_directories
+            .insert("4".into(), inaccessible.to_string_lossy().into_owned());
+        let checks: Vec<_> = replay_directories(&config)
+            .into_iter()
+            .map(|(directory, cameras)| replay_destination(&config, directory, cameras))
+            .collect();
+        assert_eq!(checks.len(), 3);
+        for (path, cameras) in [(&primary, &[1, 3][..]), (&secondary, &[2][..])] {
+            let check = checks
+                .iter()
+                .find(|check| check.details.cameras == cameras)
+                .unwrap();
+            let free = check.details.available_bytes.unwrap();
+            assert_eq!(
+                check.code,
+                if free > 256 << 20 {
+                    C::DestinationWritable
+                } else {
+                    C::DiskInsufficient
+                }
+            );
+            assert_eq!(check.details.directory.as_deref(), Some(path.as_path()));
+            assert_eq!(check.details.required_bytes, Some(256 << 20));
+        }
+        let failed = checks
+            .iter()
+            .find(|check| check.details.cameras == [4])
+            .unwrap();
+        assert_eq!(failed.code, C::DestinationInaccessible);
+        assert_eq!(
+            failed.details.directory.as_deref(),
+            Some(inaccessible.as_path())
+        );
     }
 }

@@ -80,6 +80,7 @@ pub use crate::input::{
     TestPatternKind,
 };
 pub mod multiview;
+pub use crate::engine::MAX_UNDO_DEPTH;
 pub use crate::outputs::{
     DynamicSlotsState, ExternalOutputState, FullscreenState, IsoRecorderState, OutputRoutingSource,
     OutputsState, PlaylistSessionState, RecordingState, StreamChannelState, StreamStatus,
@@ -99,7 +100,7 @@ pub use crate::rundown::{
     RundownMediaOperation, RundownOverlayOperation, RundownPreset, RundownState, RundownStatus,
     RundownTransitionOverride, cue_media_playable_duration_ms,
 };
-pub use crate::snapshot::StudioSnapshot;
+pub use crate::snapshot::{ConfigHistorySummary, StudioSnapshot};
 pub use crate::store::StudioStore;
 pub use crate::switcher::{
     ActiveTransition, DEFAULT_TRANSITION_DURATION_MS, FadeToBlackState, MixBusState, OverlayMask,

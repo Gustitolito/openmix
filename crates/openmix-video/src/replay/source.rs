@@ -2,6 +2,7 @@
 use super::{
     Feedback, ReplayHub,
     codec::{Format, blend_rgba_frames},
+    quad::Quad,
     storage::Entry,
 };
 use crate::{
@@ -128,6 +129,8 @@ pub(crate) struct ReplaySource {
     playhead_ms: f64,
     seq: Option<u64>,
     ended: bool,
+    extent: (u32, u32),
+    quad: Option<Quad>,
 }
 impl ReplaySource {
     pub fn new(
@@ -138,6 +141,7 @@ impl ReplaySource {
         production: ProductionSettings,
         stream: Option<Box<dyn AudioIngestStream>>,
     ) -> Self {
+        let extent = (production.width, production.height);
         Self {
             hub,
             channel: channel.index(),
@@ -149,6 +153,8 @@ impl ReplaySource {
             playhead_ms: 0.,
             seq: None,
             ended: false,
+            extent,
+            quad: None,
         }
     }
     #[expect(
@@ -157,8 +163,7 @@ impl ReplaySource {
         clippy::cast_sign_loss,
         reason = "production timestamps fit in 53 bits and nonnegative fractional positions are floored for lookup"
     )]
-    fn render(&mut self, tick: ClockTick) -> Option<Arc<VideoFrame>> {
-        let state = self.hub.state.load();
+    fn advance(&mut self, tick: ClockTick, state: &openmix_core::ReplayState) -> bool {
         let c = &state.channels[self.channel];
         let cam = usize::from(c.active_camera);
         let changed = self.seq.replace(c.transport_seq) != Some(c.transport_seq);
@@ -218,12 +223,17 @@ impl ReplaySource {
                 complete: completed || (self.ended && f.complete && f.seq == c.transport_seq),
             };
         }
+        playing
+    }
+
+    fn render(&mut self, tick: ClockTick) -> Option<Arc<VideoFrame>> {
+        let state = self.hub.state.load_full();
+        let playing = self.advance(tick, &state);
+        let c = &state.channels[self.channel];
+        let cam = usize::from(c.active_camera);
         let blend =
             playing && c.speed < 0.99 && state.config.slow_mo_mode == ReplaySlowMoMode::Blend;
-        let (fmt, pixels) = self
-            .sampler
-            .sample(&self.hub, cam, self.playhead_ms, blend)
-            .ok()?;
+
         if playing
             && let Some(stream) = &mut self.stream
             && let Ok(pcm) = audio(
@@ -237,32 +247,103 @@ impl ReplaySource {
         {
             stream.push_interleaved(&pcm);
         }
+        if c.quad_view {
+            let frame = self.render_quad(tick, &state, blend)?;
+            self.hub.source_quads[self.channel].store(Some(frame.clone()));
+            self.stats.width = frame.width;
+            self.stats.height = frame.height;
+            self.stats.frames_presented += 1;
+            return Some(frame);
+        }
+        self.hub.source_quads[self.channel].store(None);
+        let (fmt, pixels) = self
+            .sampler
+            .sample(&self.hub, cam, self.playhead_ms, blend)
+            .ok()?;
         self.stats.frames_decoded = self.sampler.decodes;
         self.stats.width = fmt.width;
         self.stats.height = fmt.height;
         self.stats.frames_presented += 1;
         self.present(tick, fmt, &pixels)
     }
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "production timestamps fit in 53 bits"
+    )]
+    pub(super) fn monitor_quad(
+        &mut self,
+        tick: ClockTick,
+        follow_source: bool,
+    ) -> Option<Arc<VideoFrame>> {
+        let state = self.hub.state.load_full();
+        let channel = &state.channels[self.channel];
+        let feedback = *self.hub.feedback[self.channel].lock();
+        if follow_source {
+            self.playhead_ms = if feedback.seq == channel.transport_seq {
+                feedback.ms
+            } else {
+                channel.position_ms
+            } as f64;
+        } else {
+            self.advance(tick, &state);
+        }
+        let blend = channel.playing
+            && channel.speed < 0.99
+            && state.config.slow_mo_mode == ReplaySlowMoMode::Blend;
+        self.render_quad(tick, &state, blend)
+    }
+
+    fn render_quad(
+        &mut self,
+        tick: ClockTick,
+        state: &openmix_core::ReplayState,
+        blend: bool,
+    ) -> Option<Arc<VideoFrame>> {
+        let (width, height) = self.extent;
+        let id = self.standby.id();
+        let pixels = self
+            .quad
+            .get_or_insert_with(|| Quad::new(width, height))
+            .render(
+                &self.hub,
+                state.config.camera_inputs.map(|input| input.is_some()),
+                self.playhead_ms,
+                usize::from(state.channels[self.channel].active_camera),
+                blend,
+            )?;
+        Self::present_pixels(&self.pool, id, tick, width, height, pixels)
+    }
+
     fn present(&self, tick: ClockTick, fmt: Format, pixels: &[u8]) -> Option<Arc<VideoFrame>> {
-        self.pool
-            .render_frame(
-                FrameInfo {
-                    source_id: Some(self.id()),
-                    sequence: tick.tick_index,
-                    pts: tick.pts,
-                    duration: Rational::ZERO,
-                    width: fmt.width,
-                    height: fmt.height,
-                    format: PixelFormat::Rgba8,
-                    colorimetry: Colorimetry::SRGB_FULL,
-                    alpha: AlphaMode::Opaque,
-                },
-                |p| {
-                    p.read_tight(pixels)
-                        .map_err(|_| VideoError::EngineDisconnected)
-                },
-            )
-            .ok()
+        Self::present_pixels(&self.pool, self.id(), tick, fmt.width, fmt.height, pixels)
+    }
+
+    fn present_pixels(
+        pool: &FrameBufferPool,
+        id: InputId,
+        tick: ClockTick,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Option<Arc<VideoFrame>> {
+        pool.render_frame(
+            FrameInfo {
+                source_id: Some(id),
+                sequence: tick.tick_index,
+                pts: tick.pts,
+                duration: Rational::ZERO,
+                width,
+                height,
+                format: PixelFormat::Rgba8,
+                colorimetry: Colorimetry::SRGB_FULL,
+                alpha: AlphaMode::Opaque,
+            },
+            |p| {
+                p.read_tight(pixels)
+                    .map_err(|_| VideoError::EngineDisconnected)
+            },
+        )
+        .ok()
     }
 }
 impl VideoSource for ReplaySource {
@@ -280,7 +361,13 @@ impl VideoSource for ReplaySource {
         Ok(())
     }
     fn poll_frame(&mut self, tick: ClockTick) -> Option<Arc<VideoFrame>> {
-        self.render(tick).or_else(|| self.standby.poll_frame(tick))
+        self.render(tick).or_else(|| {
+            if self.hub.state.load().channels[self.channel].quad_view {
+                self.hub.source_quads[self.channel].load_full()
+            } else {
+                self.standby.poll_frame(tick)
+            }
+        })
     }
     fn telemetry(&self) -> SourceTelemetry {
         self.stats.clone()

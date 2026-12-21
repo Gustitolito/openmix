@@ -215,7 +215,10 @@ async fn push_event(
     let revision = event.revision;
     if streams.events {
         let mut frame = json!({"type":"event","revision":revision,"timestamp_us":event.timestamp_us,"event":event.kind});
-        if matches!(event.kind, StudioEventKind::ReplayStateChanged) {
+        if matches!(
+            event.kind,
+            StudioEventKind::ReplayStateChanged | StudioEventKind::ReplayUpdated
+        ) {
             let snapshot = state.dispatcher().sink().snapshot();
             frame["replay"] = json!(snapshot.replay);
             frame["replay_revision"] = json!(snapshot.revision);

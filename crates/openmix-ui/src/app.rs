@@ -436,38 +436,7 @@ impl StudioApp {
         ui.horizontal_wrapped(|ui| {
             ui.heading("OpenMix");
             ui.separator();
-            if ui
-                .button(tr(Message::DesktopNew))
-                .on_hover_text(shortcut_hint(Message::DesktopNew, "Ctrl+N"))
-                .clicked()
-            {
-                self.guard_preset(snapshot, PendingPresetAction::NewPreset);
-            }
-            if ui
-                .button(tr(Message::DesktopOpen))
-                .on_hover_text(shortcut_hint(Message::DesktopOpen, "Ctrl+O"))
-                .clicked()
-            {
-                self.guard_preset(snapshot, PendingPresetAction::OpenPreset);
-            }
-            if ui
-                .button(if snapshot.preset_dirty {
-                    tr(Message::DesktopSaveDirty)
-                } else {
-                    tr(Message::DesktopSave)
-                })
-                .on_hover_text(shortcut_hint(Message::DesktopSave, "Ctrl+S"))
-                .clicked()
-            {
-                self.save(false);
-            }
-            if ui
-                .button(tr(Message::DesktopSaveAs))
-                .on_hover_text(shortcut_hint(Message::DesktopSaveAs, "Ctrl+Shift+S"))
-                .clicked()
-            {
-                self.save(true);
-            }
+            self.preset_buttons(ui, snapshot);
             let name = self
                 .preset_name
                 .as_deref()
@@ -533,6 +502,75 @@ impl StudioApp {
             }
         });
         ui.separator();
+    }
+
+    fn preset_buttons(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot) {
+        if ui
+            .button(tr(Message::DesktopNew))
+            .on_hover_text(shortcut_hint(Message::DesktopNew, "Ctrl+N"))
+            .clicked()
+        {
+            self.guard_preset(snapshot, PendingPresetAction::NewPreset);
+        }
+        if ui
+            .button(tr(Message::DesktopOpen))
+            .on_hover_text(shortcut_hint(Message::DesktopOpen, "Ctrl+O"))
+            .clicked()
+        {
+            self.guard_preset(snapshot, PendingPresetAction::OpenPreset);
+        }
+        if ui
+            .button(if snapshot.preset_dirty {
+                tr(Message::DesktopSaveDirty)
+            } else {
+                tr(Message::DesktopSave)
+            })
+            .on_hover_text(shortcut_hint(Message::DesktopSave, "Ctrl+S"))
+            .clicked()
+        {
+            self.save(false);
+        }
+        if ui
+            .button(tr(Message::DesktopSaveAs))
+            .on_hover_text(shortcut_hint(Message::DesktopSaveAs, "Ctrl+Shift+S"))
+            .clicked()
+        {
+            self.save(true);
+        }
+        for (enabled, action, label, hint, command) in [
+            (
+                snapshot.history.can_undo,
+                snapshot.history.undo_action.as_deref(),
+                Message::DesktopUndo,
+                "Ctrl+Z",
+                CoreCommand::Undo,
+            ),
+            (
+                snapshot.history.can_redo,
+                snapshot.history.redo_action.as_deref(),
+                Message::DesktopRedo,
+                "Ctrl+Y / Ctrl+Shift+Z",
+                CoreCommand::Redo,
+            ),
+        ] {
+            let tooltip = shortcut_hint(label, hint);
+            let tooltip = action.map_or_else(
+                || tooltip.clone(),
+                |action| {
+                    format(
+                        Message::DesktopHistoryAction,
+                        &[("shortcut", &tooltip), ("action", action)],
+                    )
+                },
+            );
+            if ui
+                .add_enabled(enabled, egui::Button::new(tr(label)))
+                .on_hover_text(tooltip)
+                .clicked()
+            {
+                self.core(command);
+            }
+        }
     }
 
     pub(crate) fn replay_button(&mut self, ui: &mut Ui, label: &str, dot: bool) -> bool {
@@ -646,7 +684,9 @@ impl StudioApp {
                 self.set_preset_path(path.clone());
                 ToastSeverity::Info
             }
-            UiNotice::RecoveryWarning | UiNotice::DispatchFailed(_) => ToastSeverity::Warning,
+            UiNotice::RecoveryWarning
+            | UiNotice::ConfigHistoryConflict
+            | UiNotice::DispatchFailed(_) => ToastSeverity::Warning,
             UiNotice::FileIoError(_) | UiNotice::ReplayExportFailed { .. } => ToastSeverity::Error,
             UiNotice::ReplayExportFinished { .. } => ToastSeverity::Info,
         };
@@ -837,6 +877,9 @@ impl StudioApp {
             }
             FileDialogKind::SelectReplayDirectory => {
                 self.accept_replay_directory(snapshot, &path);
+            }
+            FileDialogKind::SelectReplayCameraDirectory { camera } => {
+                self.accept_replay_camera_directory(camera, &path);
             }
             FileDialogKind::ExportReplayClip {
                 event_id,
@@ -1044,6 +1087,9 @@ impl StudioApp {
             {
                 return;
             }
+            if self.history_key(key, modifiers, snapshot) {
+                return;
+            }
             if self.state.open_modal == Some(ActiveModal::Rundown)
                 && modifiers.command
                 && !modifiers.alt
@@ -1069,6 +1115,26 @@ impl StudioApp {
                 return;
             }
         }
+    }
+
+    fn history_key(
+        &mut self,
+        key: Key,
+        modifiers: egui::Modifiers,
+        snapshot: &StudioSnapshot,
+    ) -> bool {
+        if !(modifiers.ctrl || modifiers.mac_cmd) || modifiers.alt {
+            return false;
+        }
+        let (enabled, command) = match (key, modifiers.shift) {
+            (Key::Z, false) => (snapshot.history.can_undo, CoreCommand::Undo),
+            (Key::Z, true) | (Key::Y, false) => (snapshot.history.can_redo, CoreCommand::Redo),
+            _ => return false,
+        };
+        if enabled {
+            self.core(command);
+        }
+        true
     }
 
     fn default_key(&mut self, key: Key, mods: egui::Modifiers, snapshot: &StudioSnapshot) {
@@ -1180,6 +1246,7 @@ impl StudioApp {
 
 fn notice_text(notice: &UiNotice) -> String {
     match notice {
+        UiNotice::ConfigHistoryConflict => tr(Message::DesktopHistoryConflict).to_owned(),
         UiNotice::GuardFailed(failure) => {
             use crate::GuardFailure as F;
             tr(match failure {

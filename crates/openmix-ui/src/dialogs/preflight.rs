@@ -108,7 +108,11 @@ impl StudioApp {
                 };
                 ui.colored_label(color, tr(check_message(check.code)));
                 ui.strong(tr(target_message(check.target)));
-                if let Some(channel) = check.details.channel {
+                if !check.details.cameras.is_empty() {
+                    for camera in &check.details.cameras {
+                        ui.weak(format!("#{camera}"));
+                    }
+                } else if let Some(channel) = check.details.channel {
                     ui.weak(format!("#{channel}"));
                 }
                 if let Some(input) = check.item_id.and_then(|id| snapshot.input_by_id(id)) {
@@ -122,6 +126,9 @@ impl StudioApp {
                     ui.label(&cue.title);
                 }
                 details(ui, check);
+                if let Some(directory) = &check.details.directory {
+                    ui.label(directory.display().to_string());
+                }
                 if let Some(issue) = issue {
                     ui.label(issue.path.display().to_string());
                     if ui
@@ -305,6 +312,7 @@ const fn target_message(target: CheckTarget) -> M {
         T::Ffmpeg => M::PreflightFfmpeg,
         T::Ffprobe => M::PreflightFfprobe,
         T::RundownCue => M::RunCue,
+        T::ReplayStorage => M::PreflightReplayStorage,
     }
 }
 
