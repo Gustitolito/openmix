@@ -1,4 +1,4 @@
-# OpenMix Roadmap — Cycle 2 (`v1.1.0` → `v1.6.0`)
+# OpenMix Roadmap — Cycle 2 (`v1.1.0` → `v1.5.0`)
 
 This document tracks OpenMix's post-`v1.0.0` engineering milestones. It is kept in sync with [GitHub Milestones](https://github.com/Gustitolito/openmix/milestones) and [GitHub Issues](https://github.com/Gustitolito/openmix/issues).
 
@@ -37,17 +37,7 @@ OpenMix follows [Semantic Versioning](https://semver.org/) and enforces frozen `
 
 ---
 
-## Planned — `v1.3.0` (24/7 Broadcast Playout Automation — TV Play Style)
-
-*Dedicated unattended broadcast automation engineered and qualified to station-grade reliability.*
-
-- [ ] **Wall-Clock 24/7 Playout Scheduler:** Absolute date/time schedule blocks, monotonic execution deadlines anchored to wall-clock time (resilient to NTP adjustments and DST transitions), automated commercials/bumpers, scheduled overlay triggers (station bug/clock/lower-third), and automatic Live Switch-In / Switch-Out windows.
-- [ ] **Emergency Fallback & As-Run Logs:** Preloaded anti-black emergency slate/loop with automatic decoder-failure failover and one-click manual override, plus tamper-evident As-Run logs recording actual air times, commercial delivery, and operator overrides.
-- [ ] **Unattended Extended Soak Qualification:** Multi-day unattended soak certification covering missing/corrupt media, live overruns, clock shifts, restarts, and bounded storage cleanup.
-
----
-
-## Planned — `v1.4.0` (Expanded Production — 8 Overlays/Stingers, MultiView 24 & Audio ISO)
+## Planned — `v1.3.0` (Expanded Production — 8 Overlays/Stingers, MultiView 24 & Audio ISO)
 
 *High-channel-count studio expansion while strictly preserving `v1` preset and API compatibility.*
 
@@ -57,7 +47,7 @@ OpenMix follows [Semantic Versioning](https://semver.org/) and enforces frozen `
 
 ---
 
-## Planned — `v1.5.0` (Dual-Canvas 16:9 + 9:16 & Open Network OMT)
+## Planned — `v1.4.0` (Dual-Canvas 16:9 + 9:16 & Open Network OMT)
 
 *Modern multi-aspect delivery and open-source LAN video transport.*
 
@@ -66,12 +56,18 @@ OpenMix follows [Semantic Versioning](https://semver.org/) and enforces frozen `
 
 ---
 
-## Planned — `v1.6.0` (Accessibility & Local Smart Automation)
+## Planned — `v1.5.0` (Accessibility & Local Smart Automation)
 
 *Accessible broadcasts and intelligent assisted switching.*
 
 - [ ] **Live Captions (Open & Closed):** Real-time local speech-to-text / live-text Open Captions overlay first, followed by embedded Closed Captions (`CEA-608/708`) in broadcast streams.
 - [ ] **Voice-Activity Auto-Switching:** Assisted camera switching for podcasts, panels, and talk shows driven by audio mixer metering with configurable hysteresis, minimum shot duration, multi-speaker wide-shot fallback, and instant manual operator override.
+
+---
+
+## Scope Boundary — Future Ecosystem
+
+- **24/7 Broadcast Playout Automation (Out of Scope for OpenMix):** Unattended wall-clock 24/7 TV playout (calendar traffic grids, NTP/DST scheduling, commercial break compliance, and regulatory As-Run logging) is intentionally kept out of OpenMix so the studio stays lean and focused on live production (where `v1.2.0`'s Live Show Rundown already serves operator-driven shows). Because OpenMix's core video, audio, and compositing engines are modular Rust crates, a dedicated 24/7 playout server can be built later as a separate sister project reusing those engines.
 
 ---
 
