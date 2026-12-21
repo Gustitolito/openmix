@@ -342,3 +342,63 @@ fn expanded_confirmation_preserves_untrusted_titles_and_cancel_is_actionable() {
     assert_eq!(h.take(), []);
     assert_eq!(h.backend.snapshot.lock().unwrap().inputs[0].title, title);
 }
+
+#[test]
+fn stinger_8_source_selector_stays_open_and_assigns_input() {
+    let mut h = Harness::new(2);
+    let input = h.id(1);
+    let title = "Stinger Source Clip";
+    Arc::make_mut(&mut h.backend.snapshot.lock().unwrap().inputs[0]).title = title.into();
+    h.size = vec2(1280.0, 720.0);
+    scaled_frame(&mut h, 1.0, vec![]);
+    let click_topmost = |h: &mut Harness, label: &str| {
+        let viewport = Rect::from_min_size(Pos2::ZERO, h.size);
+        let (bounds, clip) = h
+            .output
+            .shapes
+            .iter()
+            .rev()
+            .find_map(|item| {
+                visible_text(&item.shape, label)
+                    .map(|rect| (rect, item.clip_rect.intersect(viewport)))
+            })
+            .unwrap_or_else(|| panic!("stinger8 submenu: missing {label}"));
+        assert!(
+            bounds.is_positive() && clip.expand(0.5).contains_rect(bounds),
+            "stinger8 submenu: clipped {label} {bounds:?} outside {clip:?}"
+        );
+        let pos = bounds.center();
+        scaled_frame(h, 1.0, vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            scaled_frame(
+                h,
+                1.0,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        scaled_frame(h, 1.0, vec![]);
+    };
+    click_topmost(&mut h, tr(Message::EffectStinger));
+    let stinger8 = crate::deck::effect_name(openmix_core::TransitionKind::Stinger8);
+    click_topmost(&mut h, &stinger8);
+    click_topmost(&mut h, tr(Message::DesktopUnassigned));
+    click_topmost(&mut h, title);
+    let commands = h.take();
+    assert!(
+        commands.iter().any(|cmd| matches!(
+            cmd,
+            CoreCommand::ConfigureStinger { config }
+                if config.slot == openmix_core::StingerSlot::Stinger8
+                    && config.input_id == Some(input)
+        )),
+        "expected ConfigureStinger for Stinger8 with input {input}, got {commands:?}"
+    );
+}
