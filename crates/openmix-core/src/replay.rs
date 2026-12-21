@@ -108,7 +108,7 @@ pub struct ReplayConfig {
     /// Default quick-mark clip length in seconds (`2..=120`, default `10`).
     #[serde(default = "default_quick_mark_seconds")]
     pub default_clip_seconds: u32,
-    /// Transition used when bringing Replay onto Main Program (`Cut`, `Fade`, `Stinger1..4`, etc.).
+    /// Transition used when bringing Replay onto Main Program (`Cut`, `Fade`, `Stinger1..8`, etc.).
     #[serde(default = "default_replay_transition")]
     pub transition_in: TransitionKind,
     /// Duration in ms for `transition_in` (`0..=10_000`, default `500`; ignored for `Cut`, uses stinger config if `0`).

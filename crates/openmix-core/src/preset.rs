@@ -209,6 +209,9 @@ pub struct StudioPreset {
     pub data_bindings: Vec<crate::DataFieldBinding>,
     pub switcher: SwitcherPreset,
     pub overlays: [OverlayPreset; 4],
+    /// Configured channels 5 through 8, keyed by channel.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extended_overlays: Vec<OverlayPreset>,
     pub transitions: TransitionBankState,
     pub audio: AudioControlState,
     pub dynamic_slots: DynamicSlotsState,
@@ -221,6 +224,14 @@ pub struct StudioPreset {
 }
 
 impl StudioPreset {
+    fn canonicalize_extensions(&mut self) {
+        self.extended_overlays
+            .retain(|overlay| !overlay_is_default(overlay));
+        self.extended_overlays
+            .sort_by_key(|overlay| overlay.channel.index());
+        self.transitions.canonicalize_extended_stingers();
+    }
+
     /// Pure snapshot-to-preset conversion usable by lock-free readers (`openmix-ui`,
     /// `openmix-api`) holding only `Arc<StudioSnapshot>`, without locking `StudioEngine`.
     #[must_use]
@@ -265,16 +276,17 @@ impl StudioPreset {
                 ftb_duration_ms: main_ftb.duration_ms,
                 ftb_mute_master_audio: main_ftb.mute_master_audio,
             },
-            overlays: snapshot.overlays.clone().map(|overlay| OverlayPreset {
-                channel: overlay.channel,
-                effect: overlay.effect,
-                duration_ms: overlay.duration_ms,
-                is_stinger: overlay.is_stinger,
-                stinger_slot: overlay.stinger_slot,
-                layout: overlay.layout,
-                auto_off_ms: overlay.auto_off_ms,
-            }),
-            transitions: snapshot.transitions.clone(),
+            overlays: std::array::from_fn(|index| overlay_preset(&snapshot.overlays[index])),
+            extended_overlays: snapshot.overlays[4..]
+                .iter()
+                .map(overlay_preset)
+                .filter(|overlay| !overlay_is_default(overlay))
+                .collect(),
+            transitions: {
+                let mut transitions = snapshot.transitions.clone();
+                transitions.canonicalize_extended_stingers();
+                transitions
+            },
             audio: snapshot.audio.clone(),
             dynamic_slots: snapshot.dynamic_slots.clone(),
             outputs_config: OutputsConfigPreset {
@@ -497,16 +509,36 @@ fn visit_input(input: &mut InputPreset, f: &mut FloatVisitor<'_>) -> Result<(), 
     visit_dsp(&mut audio.dsp, f)
 }
 
+fn overlay_preset(overlay: &OverlayChannelState) -> OverlayPreset {
+    OverlayPreset {
+        channel: overlay.channel,
+        effect: overlay.effect,
+        duration_ms: overlay.duration_ms,
+        is_stinger: overlay.is_stinger,
+        stinger_slot: overlay.stinger_slot,
+        layout: overlay.layout,
+        auto_off_ms: overlay.auto_off_ms,
+    }
+}
+
+fn overlay_is_default(overlay: &OverlayPreset) -> bool {
+    *overlay == overlay_preset(&OverlayChannelState::new(overlay.channel))
+}
+
 fn visit_floats(preset: &mut StudioPreset, f: &mut FloatVisitor<'_>) -> Result<(), CoreError> {
     f("default_speed", &mut preset.replay.config.default_speed)?;
     for input in &mut preset.inputs {
         visit_input(input, f)?;
     }
-    for overlay in &mut preset.overlays {
+    for overlay in preset
+        .overlays
+        .iter_mut()
+        .chain(&mut preset.extended_overlays)
+    {
         visit_transform(&mut overlay.layout.transform, f)?;
         visit_crop(&mut overlay.layout.crop, f)?;
     }
-    for stinger in &mut preset.transitions.stingers {
+    for stinger in preset.transitions.stored_stingers_mut() {
         f("cut_point", &mut stinger.cut_point)?;
     }
     for bus in &mut preset.audio.buses {
@@ -522,6 +554,9 @@ fn visit_floats(preset: &mut StudioPreset, f: &mut FloatVisitor<'_>) -> Result<(
 pub fn serialize_preset(preset: &StudioPreset, format: PresetFormat) -> Result<String, CoreError> {
     let mut canonical = preset.clone();
     canonical.canonicalize_floats()?;
+    check_overlay_configs(&canonical)?;
+    canonical.transitions.validate()?;
+    canonical.canonicalize_extensions();
     let result = match format {
         PresetFormat::Json => serde_json::to_string_pretty(&canonical).map_err(|e| e.to_string()),
         PresetFormat::Toml => toml::to_string_pretty(&canonical).map_err(|e| e.to_string()),
@@ -667,7 +702,12 @@ fn check_input_refs(preset: &StudioPreset, ids: &BTreeSet<InputId>) -> Result<()
             check_ref(ids, id)?;
         }
     }
-    for stinger in &preset.transitions.stingers {
+    for stinger in preset
+        .transitions
+        .stingers
+        .iter()
+        .chain(&preset.transitions.extended_stingers)
+    {
         if let Some(id) = stinger.input_id {
             check_ref(ids, id)?;
         }
@@ -713,8 +753,7 @@ fn check_data(preset: &StudioPreset, ids: &BTreeSet<InputId>) -> Result<(), Core
     Ok(())
 }
 
-fn check_globals(preset: &StudioPreset) -> Result<(), CoreError> {
-    duration_ms("ftb_duration_ms", preset.switcher.ftb_duration_ms)?;
+fn check_overlay_configs(preset: &StudioPreset) -> Result<(), CoreError> {
     for (index, overlay) in preset.overlays.iter().enumerate() {
         if overlay.channel.index() != index {
             return Err(invalid(format!(
@@ -722,6 +761,19 @@ fn check_globals(preset: &StudioPreset) -> Result<(), CoreError> {
                 overlay.channel
             )));
         }
+    }
+    let mut seen = 0_u8;
+    for overlay in &preset.extended_overlays {
+        let bit = 1 << overlay.channel.index();
+        if overlay.channel.index() < preset.overlays.len() || seen & bit != 0 {
+            return Err(invalid(format!(
+                "invalid or duplicate extended overlay {:?}",
+                overlay.channel
+            )));
+        }
+        seen |= bit;
+    }
+    for overlay in preset.overlays.iter().chain(&preset.extended_overlays) {
         OverlayChannelState::validate_config(
             overlay.duration_ms,
             overlay.is_stinger,
@@ -729,6 +781,12 @@ fn check_globals(preset: &StudioPreset) -> Result<(), CoreError> {
             &overlay.layout,
         )?;
     }
+    Ok(())
+}
+
+fn check_globals(preset: &StudioPreset) -> Result<(), CoreError> {
+    duration_ms("ftb_duration_ms", preset.switcher.ftb_duration_ms)?;
+    check_overlay_configs(preset)?;
     preset.transitions.validate()?;
     for (index, bus) in preset.audio.buses.iter().enumerate() {
         if bus.id.index() != index {
@@ -783,6 +841,7 @@ pub(crate) fn build_state(mut preset: StudioPreset) -> Result<StudioSnapshot, Co
     check_globals(&preset)?;
     check_data(&preset, &ids)?;
     preset.rundown.validate()?;
+    preset.canonicalize_extensions();
 
     let inputs: Vec<Arc<InputRecord>> = preset
         .inputs
@@ -809,16 +868,15 @@ pub(crate) fn build_state(mut preset: StudioPreset) -> Result<StudioSnapshot, Co
     let ftb = &mut state.mixes[MixId::Main.index()].fade_to_black;
     ftb.duration_ms = preset.switcher.ftb_duration_ms;
     ftb.mute_master_audio = preset.switcher.ftb_mute_master_audio;
-    state.overlays = preset.overlays.map(|config| {
-        let mut overlay = OverlayChannelState::new(config.channel);
+    for config in preset.overlays.into_iter().chain(preset.extended_overlays) {
+        let overlay = &mut state.overlays[config.channel.index()];
         overlay.effect = config.effect;
         overlay.duration_ms = config.duration_ms;
         overlay.is_stinger = config.is_stinger;
         overlay.stinger_slot = config.stinger_slot;
         overlay.layout = config.layout;
         overlay.auto_off_ms = config.auto_off_ms;
-        overlay
-    });
+    }
     state.transitions = preset.transitions;
     state.audio = preset.audio;
     state.dynamic_slots = preset.dynamic_slots;

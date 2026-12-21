@@ -116,6 +116,25 @@ test('full state seeding, TCP tally/activator updates, HTTP reconciliation, feed
 	assert.equal(host.variableValues.rundown_cue_remaining, '00:15')
 	assert.equal(host.variableValues.rundown_show_variance, '-00:12')
 
+	for (let channel = 5; channel <= 8; channel++) {
+		const options = { channel: String(channel), state: 'on_air', input: INPUT_3_ID }
+		const any = { ...options, input: 'any' }
+		studio.pushActivator('Overlay' + channel, 3, '1')
+		studio.pushActivator('Overlay' + channel + 'Any', null, '1')
+		await waitUntil(() => host.evalFeedback('overlay_state', options))
+		assert.equal(host.variableValues['overlay' + channel + '_title'], 'Lower Third')
+		studio.pushActivator('Overlay' + channel + 'Any', null, '0')
+		await waitUntil(() => !host.evalFeedback('overlay_state', any))
+	}
+
+	for (let slot = 1; slot <= 8; slot++) {
+		const transition = host.presets['switcher_stinger_' + slot].steps[0].down[0]
+		assert.equal(transition.options.effect, 'Stinger' + slot)
+		assert.equal(transition.options.duration, 0)
+		assert.ok(host.presets['overlay_' + slot + '_toggle'])
+		assert.ok(host.variableDefinitions['overlay' + slot + '_state'])
+	}
+
 	// Apply live TCP activator diffs and verify feedbacks + variables update immediately
 	studio.pushActivator('FadeToBlack', null, '1')
 	studio.pushActivator('BusBVolume', null, '0.4200')

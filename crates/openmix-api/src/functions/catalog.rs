@@ -53,13 +53,13 @@ macro_rules! catalog {
 static CATALOG: std::sync::LazyLock<Vec<FunctionDefinition>> = std::sync::LazyLock::new(|| {
     catalog! {
         Transition [Input,Mix] Cut CutDirect QuickPlay Transition1 Transition2 Transition3 Transition4;
-        Transition [Input,Duration,Mix] Fade Zoom Wipe Slide Fly CrossZoom FlyRotate Cube CubeZoom VerticalWipe VerticalSlide Merge WipeReverse SlideReverse Stinger1 Stinger2 Stinger3 Stinger4;
+        Transition [Input,Duration,Mix] Fade Zoom Wipe Slide Fly CrossZoom FlyRotate Cube CubeZoom VerticalWipe VerticalSlide Merge WipeReverse SlideReverse Stinger1 Stinger2 Stinger3 Stinger4 Stinger5 Stinger6 Stinger7 Stinger8;
         Transition [Value] SetTransitionEffect1 SetTransitionEffect2 SetTransitionEffect3 SetTransitionEffect4 SetTransitionDuration1 SetTransitionDuration2 SetTransitionDuration3 SetTransitionDuration4;
         Transition [Value,Mix] SetFader;
         Transition [Duration,Mix] FadeToBlack;
         Transition [Mix] ReverseTransition CancelTransition;
-        Overlay [Input] OverlayInput1 OverlayInput2 OverlayInput3 OverlayInput4 OverlayInput1In OverlayInput2In OverlayInput3In OverlayInput4In PreviewOverlayInput1 PreviewOverlayInput2 PreviewOverlayInput3 PreviewOverlayInput4;
-        Overlay [] OverlayInput1Out OverlayInput2Out OverlayInput3Out OverlayInput4Out OverlayInput1Off OverlayInput2Off OverlayInput3Off OverlayInput4Off OverlayInput1Zoom OverlayInput2Zoom OverlayInput3Zoom OverlayInput4Zoom OverlayInput1Last OverlayInput2Last OverlayInput3Last OverlayInput4Last;
+        Overlay [Input] OverlayInput1 OverlayInput2 OverlayInput3 OverlayInput4 OverlayInput5 OverlayInput6 OverlayInput7 OverlayInput8 OverlayInput1In OverlayInput2In OverlayInput3In OverlayInput4In OverlayInput5In OverlayInput6In OverlayInput7In OverlayInput8In PreviewOverlayInput1 PreviewOverlayInput2 PreviewOverlayInput3 PreviewOverlayInput4 PreviewOverlayInput5 PreviewOverlayInput6 PreviewOverlayInput7 PreviewOverlayInput8;
+        Overlay [] OverlayInput1Out OverlayInput2Out OverlayInput3Out OverlayInput4Out OverlayInput5Out OverlayInput6Out OverlayInput7Out OverlayInput8Out OverlayInput1Off OverlayInput2Off OverlayInput3Off OverlayInput4Off OverlayInput5Off OverlayInput6Off OverlayInput7Off OverlayInput8Off OverlayInput1Zoom OverlayInput2Zoom OverlayInput3Zoom OverlayInput4Zoom OverlayInput5Zoom OverlayInput6Zoom OverlayInput7Zoom OverlayInput8Zoom OverlayInput1Last OverlayInput2Last OverlayInput3Last OverlayInput4Last OverlayInput5Last OverlayInput6Last OverlayInput7Last OverlayInput8Last;
         Overlay [Value] OverlayInputAllOff;
         Audio [Input] Audio AudioOn AudioOff AudioAuto AudioAutoOn AudioAutoOff Solo SoloOn SoloOff;
         Audio [Input,Value] SetVolume SetVolumeFade SetBalance SetGain AudioBus AudioBusOn AudioBusOff SetAudioDelay;

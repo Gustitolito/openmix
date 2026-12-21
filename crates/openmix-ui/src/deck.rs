@@ -45,7 +45,10 @@ impl StudioApp {
                     + gap
                     + button_width(Message::DesktopQuickPlay).max(96.0),
             )
-            .max(button_width(Message::DesktopMainFtb) + 4.0 * (22.0 + gap));
+            .max(
+                button_width(Message::DesktopMainFtb).max(button_width(Message::EffectStinger))
+                    + 4.0 * (22.0 + gap),
+            );
         let middle = Rect::from_center_size(
             rect.center(),
             vec2(deck_width.min(rect.width() * 0.45), rect.height()),
@@ -260,6 +263,7 @@ impl StudioApp {
 
     fn transitions(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot) {
         ui.painter().rect_filled(ui.max_rect(), 4.0, BG_PANEL);
+        ui.spacing_mut().item_spacing.y = 1.0;
         let mix = self.state.active_mix;
         ui.horizontal(|ui| {
             if ui
@@ -290,29 +294,103 @@ impl StudioApp {
             });
             self.tbar(ui, snapshot.mix(mix).tbar);
         });
-        ui.horizontal(|ui| {
-            let ftb = &snapshot.mix(MixId::Main).fade_to_black;
-            let pulse = ui.input(|i| (i.time * 2.0).fract() < 0.5);
-            let color = if !ftb.active {
-                BG_ELEVATED
-            } else if pulse {
-                STATUS_FTB
-            } else {
-                TALLY_PROGRAM
-            };
-            if ui
-                .add(
-                    egui::Button::new(tr(Message::DesktopMainFtb))
-                        .fill(color)
-                        .min_size(vec2(0.0, 32.0)),
-                )
-                .on_hover_text(tr(Message::DesktopFadeMain))
-                .clicked()
-            {
-                self.core(CoreCommand::ToggleFadeToBlack);
-            }
-            for channel in OverlayChannel::ALL {
-                self.overlay_button(ui, snapshot, channel);
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                let ftb = &snapshot.mix(MixId::Main).fade_to_black;
+                let pulse = ui.input(|i| (i.time * 2.0).fract() < 0.5);
+                let color = if !ftb.active {
+                    BG_ELEVATED
+                } else if pulse {
+                    STATUS_FTB
+                } else {
+                    TALLY_PROGRAM
+                };
+                if ui
+                    .add(
+                        egui::Button::new(tr(Message::DesktopMainFtb))
+                            .fill(color)
+                            .min_size(vec2(0.0, 32.0)),
+                    )
+                    .on_hover_text(tr(Message::DesktopFadeMain))
+                    .clicked()
+                {
+                    self.core(CoreCommand::ToggleFadeToBlack);
+                }
+                self.stinger_menu(ui, snapshot);
+            });
+            ui.vertical(|ui| {
+                for bank in OverlayChannel::ALL.chunks(4) {
+                    ui.horizontal(|ui| {
+                        for &channel in bank {
+                            self.overlay_button(ui, snapshot, channel);
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    fn stinger_menu(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot) {
+        ui.menu_button(tr(Message::EffectStinger), |ui| {
+            for stored in snapshot.transitions.all_stingers() {
+                let mut config = stored.clone();
+                let kind = TransitionKind::from_stinger_slot(config.slot);
+                ui.menu_button(effect_name(kind), |ui| {
+                    let mix = self.state.active_mix;
+                    let bus = snapshot.mix(mix);
+                    if ui
+                        .add_enabled(
+                            stored.input_id.is_some()
+                                && bus.preview.is_some()
+                                && bus.active_transition.is_none(),
+                            egui::Button::new(tr(Message::DesktopRunStinger)),
+                        )
+                        .clicked()
+                    {
+                        self.core(CoreCommand::StartTransition {
+                            mix,
+                            kind,
+                            duration_ms: None,
+                            target_input: None,
+                        });
+                        ui.close();
+                    }
+                    let input_name = config
+                        .input_id
+                        .and_then(|id| snapshot.input_by_id(id))
+                        .map_or(tr(Message::DesktopUnassigned), |input| &input.title);
+                    egui::ComboBox::from_id_salt(config.slot)
+                        .selected_text(input_name)
+                        .truncate()
+                        .height(200.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut config.input_id,
+                                None,
+                                tr(Message::DesktopUnassigned),
+                            );
+                            for input in &snapshot.inputs {
+                                ui.selectable_value(
+                                    &mut config.input_id,
+                                    Some(input.id),
+                                    &input.title,
+                                );
+                            }
+                        });
+                    ui.label(tr(Message::PanelDuration));
+                    ui.add(
+                        egui::DragValue::new(&mut config.duration_ms)
+                            .range(1..=30_000)
+                            .suffix(tr(Message::DesktopMillisecondsSuffix)),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut config.cut_point, 0.0..=1.0)
+                            .text(tr(Message::DesktopStingerCutPoint)),
+                    );
+                    if config != *stored {
+                        self.core(CoreCommand::ConfigureStinger { config });
+                    }
+                });
             }
         });
     }
@@ -470,9 +548,11 @@ impl StudioApp {
     }
 
     pub(crate) fn tbar(&mut self, ui: &mut Ui, tbar: TBarState) {
+        // Leave room below the lever for its readout and both rows of controls.
+        let rail_height = (ui.available_height() - 90.0).clamp(100.0, 125.0);
         ui.vertical(|ui| {
             let (rect, response) =
-                ui.allocate_exact_size(vec2(41.0, 125.0), Sense::click_and_drag());
+                ui.allocate_exact_size(vec2(41.0, rail_height), Sense::click_and_drag());
             let travel = rect.shrink2(vec2(0.0, 7.0));
             response.widget_info(|| {
                 WidgetInfo::slider(true, f64::from(tbar.position), tr(Message::DesktopTbar))
@@ -880,7 +960,14 @@ pub(crate) fn effect_name(effect: TransitionKind) -> String {
         T::Merge => Message::EffectMerge,
         T::WipeReverse => Message::EffectWipeReverse,
         T::SlideReverse => Message::EffectSlideReverse,
-        T::Stinger1 | T::Stinger2 | T::Stinger3 | T::Stinger4 => {
+        T::Stinger1
+        | T::Stinger2
+        | T::Stinger3
+        | T::Stinger4
+        | T::Stinger5
+        | T::Stinger6
+        | T::Stinger7
+        | T::Stinger8 => {
             let slot = effect.stinger_slot().expect("stinger variant");
             return format(
                 Message::DesktopStinger,

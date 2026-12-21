@@ -2,7 +2,7 @@
  * Dynamic Companion variable definitions and value derivation from StudioState.
  */
 
-import { AUX_BUS_TOKENS } from './constants.js'
+import { AUX_BUS_TOKENS, OVERLAY_CHANNEL_CHOICES } from './constants.js'
 import { computeMediaTiming, formatDurationMs, formatSignedMs } from './state.js'
 
 /**
@@ -27,7 +27,7 @@ export function getVariableDefinitions(state) {
 		)
 	}
 
-	for (let ch = 1; ch <= 4; ch++) {
+	for (const { id: ch } of OVERLAY_CHANNEL_CHOICES) {
 		defs.push(
 			{ variableId: `overlay${ch}_title`, name: `Overlay ${ch} Active Input Title` },
 			{ variableId: `overlay${ch}_state`, name: `Overlay ${ch} State` },
@@ -113,7 +113,7 @@ export function computeVariableValues(state) {
 		}
 	}
 
-	for (let i = 0; i < 4; i++) {
+	for (let i = 0; i < state.overlays.length; i++) {
 		const ov = state.overlays[i]
 		const ovInput = ov.input ? state.inputsById.get(ov.input) ?? null : null
 		const ch = i + 1

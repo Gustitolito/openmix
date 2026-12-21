@@ -27,7 +27,16 @@ pub const COLOR_METER_GREEN: u32 = 0x0043_A047;
 pub const COLOR_METER_YELLOW: u32 = 0x00FD_D835;
 pub const COLOR_METER_RED: u32 = 0x00E5_3935;
 /// Overlay channel badge colors (`Ch1..Ch4`).
-pub const COLOR_OVERLAY: [u32; 4] = [0x00FB_8C00, 0x001E_88E5, 0x0000_ACC1, 0x008E_24AA];
+pub const COLOR_OVERLAY: [u32; 8] = [
+    0x00FB_8C00,
+    0x001E_88E5,
+    0x0000_ACC1,
+    0x008E_24AA,
+    0x00A8_C642,
+    0x00E4_76A6,
+    0x00DA_B94F,
+    0x007B_93E8,
+];
 /// Broadcast amber for a held rundown status badge.
 pub const COLOR_RUNDOWN_HOLD: u32 = 0x00D9_7706;
 /// Maximum sanitized ASCII characters copied from a rundown cue title into the HUD strip.

@@ -37,8 +37,8 @@ pub struct StudioSnapshot {
     pub data_bindings: Vec<crate::DataFieldBinding>,
     /// Indexed by `MixId as usize` (`0..=3`).
     pub mixes: [MixBusState; 4],
-    /// Indexed by `(OverlayChannel as usize) - 1` (`0..=3`).
-    pub overlays: [OverlayChannelState; 4],
+    /// Indexed by `OverlayChannel::index()`.
+    pub overlays: [OverlayChannelState; 8],
     pub transitions: TransitionBankState,
     pub audio: AudioControlState,
     pub outputs: OutputsState,
@@ -261,11 +261,15 @@ impl StudioSnapshot {
     /// Overlay channels currently displaying `id` (any non-`Off` state).
     #[must_use]
     pub fn overlay_mask_for_input(&self, id: InputId) -> OverlayMask {
-        const BITS: [OverlayMask; 4] = [
+        const BITS: [OverlayMask; 8] = [
             OverlayMask::OVERLAY_1,
             OverlayMask::OVERLAY_2,
             OverlayMask::OVERLAY_3,
             OverlayMask::OVERLAY_4,
+            OverlayMask::OVERLAY_5,
+            OverlayMask::OVERLAY_6,
+            OverlayMask::OVERLAY_7,
+            OverlayMask::OVERLAY_8,
         ];
         self.overlays
             .iter()

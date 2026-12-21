@@ -1,4 +1,4 @@
-//! Overlay channels 1–4: the full 5-state machine, replacement, reversal,
+//! Overlay channels 1–8: the full 5-state machine, replacement, reversal,
 //! auto-off, recall, zoom, and the normative catch-all no-op rule.
 
 mod common;
@@ -362,7 +362,8 @@ fn overlay_off_cuts_immediately_from_any_state() {
 #[test]
 fn overlay_all_off_dismisses_every_live_channel() {
     let (mut engine, [x, y, z]) = studio();
-    let [ch1, ch2, ch3, ch4] = OverlayChannel::ALL;
+    let [ch1, ch2, ch3, ch4, .., ch8] = OverlayChannel::ALL;
+    on_air(&mut engine, ch8, x);
     on_air(&mut engine, ch1, x);
     apply(&mut engine, preview(ch2, y));
     on_air(&mut engine, ch3, z);

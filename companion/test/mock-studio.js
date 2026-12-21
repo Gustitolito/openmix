@@ -18,6 +18,7 @@ export function createBaseCapabilities({ rundown = true, mediaCues = true } = {}
 	const caps = [
 		'switcher',
 		'overlays',
+		'extended_overlays',
 		'audio_mixer',
 		'recording',
 		'iso_recording',
@@ -158,6 +159,10 @@ export function createDefaultSnapshot({ includeRundown = true } = {}) {
 			{ channel: 'Channel2', state: 'Previewing', input: INPUT_2_ID },
 			{ channel: 'Channel3', state: 'Off', input: null },
 			{ channel: 'Channel4', state: 'Off', input: null },
+			{ channel: 'Channel5', state: 'Off', input: null },
+			{ channel: 'Channel6', state: 'Off', input: null },
+			{ channel: 'Channel7', state: 'Off', input: null },
+			{ channel: 'Channel8', state: 'Off', input: null },
 		],
 		audio: {
 			buses: [

@@ -81,7 +81,16 @@ pub(crate) fn category_color(category: InputCategory) -> Color32 {
 }
 
 pub(crate) fn overlay_color(channel: OverlayChannel) -> Color32 {
-    [OVERLAY_1, OVERLAY_2, OVERLAY_3, OVERLAY_4][channel.index()]
+    [
+        OVERLAY_1,
+        OVERLAY_2,
+        OVERLAY_3,
+        OVERLAY_4,
+        Color32::from_rgb(0xa8, 0xc6, 0x42),
+        Color32::from_rgb(0xe4, 0x76, 0xa6),
+        Color32::from_rgb(0xda, 0xb9, 0x4f),
+        Color32::from_rgb(0x7b, 0x93, 0xe8),
+    ][channel.index()]
 }
 
 pub(crate) fn mono(text: impl Into<String>) -> RichText {

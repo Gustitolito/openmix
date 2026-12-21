@@ -9,6 +9,7 @@ import {
 	AUDIO_BUS_TOKENS,
 	MEDIA_CUE_CAPABILITY_NAMES,
 	MEDIA_CUE_FUNCTION_NAMES,
+	OVERLAY_CHANNEL_CHOICES,
 } from './constants.js'
 
 const BUS_BIT_ORDER = ['M', 'A', 'B', 'C', 'D', 'E', 'F', 'G']
@@ -262,8 +263,8 @@ export class StudioState {
 		this.tallyBySlot = new Map()
 		this.hasTcpTally = false
 
-		this.overlays = [1, 2, 3, 4].map((channel) => ({
-			channel,
+		this.overlays = OVERLAY_CHANNEL_CHOICES.map(({ id }) => ({
+			channel: Number(id),
 			state: 'Off',
 			active: false,
 			previewing: false,
@@ -549,17 +550,16 @@ export class StudioState {
 		}
 
 		if (Array.isArray(snapshot.overlays)) {
-			for (let i = 0; i < 4; i++) {
+			for (let i = 0; i < this.overlays.length; i++) {
 				const rawOv = snapshot.overlays[i]
-				if (!rawOv) continue
-				const st = String(rawOv.state ?? 'Off')
+				const st = String(rawOv?.state ?? 'Off')
 				const active = st === 'OnAir' || st === 'TransitionIn' || st === 'TransitionOut'
 				this.overlays[i] = {
 					channel: i + 1,
 					state: st,
 					active,
 					previewing: st === 'Previewing',
-					input: rawOv.input ? String(rawOv.input) : null,
+					input: rawOv?.input ? String(rawOv.input) : null,
 				}
 			}
 		}
@@ -881,7 +881,7 @@ export class StudioState {
 				input.audio.buses[busRouteMatch[1]] = isTrue
 				return { changed: true, feedbackIds: ['audio_input_state'], needsHttpRefresh: false }
 			}
-			const ovInputMatch = /^Overlay([1-4])$/.exec(name)
+			const ovInputMatch = /^Overlay([1-8])$/.exec(name)
 			if (ovInputMatch) {
 				const ov = this.overlays[Number.parseInt(ovInputMatch[1], 10) - 1]
 				if (isTrue) {
@@ -900,7 +900,7 @@ export class StudioState {
 		}
 
 		// Global activators
-		const ovAnyMatch = /^Overlay([1-4])Any$/.exec(name)
+		const ovAnyMatch = /^Overlay([1-8])Any$/.exec(name)
 		if (ovAnyMatch) {
 			const ov = this.overlays[Number.parseInt(ovAnyMatch[1], 10) - 1]
 			ov.active = isTrue

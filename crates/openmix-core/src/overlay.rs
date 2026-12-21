@@ -1,4 +1,4 @@
-//! Downstream overlay channel (1–4) data model.
+//! Downstream overlay channel (1–8) data model.
 
 use serde::{Deserialize, Serialize};
 

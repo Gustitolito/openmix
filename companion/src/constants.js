@@ -58,7 +58,15 @@ export const OVERLAY_CHANNEL_CHOICES = Object.freeze([
 	{ id: '2', label: 'Overlay 2' },
 	{ id: '3', label: 'Overlay 3' },
 	{ id: '4', label: 'Overlay 4' },
+	{ id: '5', label: 'Overlay 5' },
+	{ id: '6', label: 'Overlay 6' },
+	{ id: '7', label: 'Overlay 7' },
+	{ id: '8', label: 'Overlay 8' },
 ])
+
+export const STINGER_EFFECTS = Object.freeze(
+	Array.from({ length: 8 }, (_, index) => 'Stinger' + (index + 1)),
+)
 
 export const TRANSITION_EFFECTS = Object.freeze([
 	'Fade',
@@ -75,10 +83,7 @@ export const TRANSITION_EFFECTS = Object.freeze([
 	'Merge',
 	'WipeReverse',
 	'SlideReverse',
-	'Stinger1',
-	'Stinger2',
-	'Stinger3',
-	'Stinger4',
+	...STINGER_EFFECTS,
 ])
 
 export const AUDIO_BUS_TOKENS = Object.freeze(['M', 'A', 'B', 'C', 'D', 'E', 'F', 'G'])

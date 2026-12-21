@@ -38,7 +38,11 @@ pub const fn opcode_for(kind: TransitionKind) -> GpuTransitionOpcode {
         TransitionKind::Stinger1
         | TransitionKind::Stinger2
         | TransitionKind::Stinger3
-        | TransitionKind::Stinger4 => GpuTransitionOpcode::Stinger,
+        | TransitionKind::Stinger4
+        | TransitionKind::Stinger5
+        | TransitionKind::Stinger6
+        | TransitionKind::Stinger7
+        | TransitionKind::Stinger8 => GpuTransitionOpcode::Stinger,
     }
 }
 

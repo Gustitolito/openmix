@@ -260,7 +260,7 @@ impl TryFrom<u8> for MixId {
     }
 }
 
-/// One of the 4 downstream overlay channels (`Channel1` bottommost).
+/// One of the 8 downstream overlay channels (`Channel1` bottommost).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum OverlayChannel {
@@ -268,9 +268,19 @@ pub enum OverlayChannel {
     Channel2 = 2,
     Channel3 = 3,
     Channel4 = 4,
+    Channel5 = 5,
+    Channel6 = 6,
+    Channel7 = 7,
+    Channel8 = 8,
 }
 
-one_based_index_enum!(OverlayChannel, 4, [Channel1, Channel2, Channel3, Channel4]);
+one_based_index_enum!(
+    OverlayChannel,
+    8,
+    [
+        Channel1, Channel2, Channel3, Channel4, Channel5, Channel6, Channel7, Channel8
+    ]
+);
 
 /// Configurable quick-transition button slot (Transition 1..4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -284,7 +294,7 @@ pub enum TransitionSlotIndex {
 
 one_based_index_enum!(TransitionSlotIndex, 4, [Slot1, Slot2, Slot3, Slot4]);
 
-/// Stinger graphic & cut-point definition slot (Stinger 1..4).
+/// Stinger graphic & cut-point definition slot (Stinger 1..8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum StingerSlot {
@@ -292,9 +302,19 @@ pub enum StingerSlot {
     Stinger2 = 2,
     Stinger3 = 3,
     Stinger4 = 4,
+    Stinger5 = 5,
+    Stinger6 = 6,
+    Stinger7 = 7,
+    Stinger8 = 8,
 }
 
-one_based_index_enum!(StingerSlot, 4, [Stinger1, Stinger2, Stinger3, Stinger4]);
+one_based_index_enum!(
+    StingerSlot,
+    8,
+    [
+        Stinger1, Stinger2, Stinger3, Stinger4, Stinger5, Stinger6, Stinger7, Stinger8
+    ]
+);
 
 /// Dynamic input / value register (`DynamicInput1..4`, `DynamicValue1..4`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

@@ -99,30 +99,42 @@ fn overlays_are_ordered_before_ftb_and_preview_pip_stays_off_air() {
     let ch1 = color(&mut studio, 2, RED);
     let ch2 = color(&mut studio, 3, [0, 255, 0, 255]);
     let ch3 = color(&mut studio, 4, BLUE);
-    let ch4 = color(&mut studio, 5, WHITE);
+    let overlay_colors = [
+        RED,
+        [0, 255, 0, 255],
+        BLUE,
+        [255, 255, 0, 255],
+        [255, 0, 255, 255],
+        [0, 255, 255, 255],
+        RED,
+        WHITE,
+    ];
+    let overlay_inputs = std::array::from_fn::<_, 8, _>(|index| {
+        color(&mut studio, 10 + index as u128, overlay_colors[index])
+    });
     let mut snapshot = studio.snapshot();
     snapshot.mixes[0].program = Some(base);
     snapshot.mixes[1].program = Some(ch1);
     snapshot.mixes[2].program = Some(ch2);
     snapshot.mixes[3].program = Some(ch3);
     snapshot.mixes[0].fade_to_black.progress = 0.5;
-    for (overlay, id) in snapshot.overlays.iter_mut().zip([ch1, ch2, ch3, ch4]) {
+    for (overlay, id) in snapshot.overlays.iter_mut().zip(overlay_inputs) {
         overlay.input = Some(id);
         overlay.state = OverlayState::OnAir;
     }
     let mut ctx = CompositorContext::new_headless(config()).unwrap();
-    for (index, rgb) in [WHITE, BLUE, [0, 255, 0, 255], RED].into_iter().enumerate() {
+    for (index, rgb) in overlay_colors.into_iter().rev().enumerate() {
         let frame = render(&mut ctx, index as u64 + 1, &snapshot);
         let [r, g, b, _] = rgb.map(|v| if v == 255 { encode(0.5) } else { 0 });
         near(pixel(&frame, 64, 32, 32), [r, g, b, 255], 1);
-        snapshot.overlays[3 - index].state = OverlayState::Off;
+        snapshot.overlays[7 - index].state = OverlayState::Off;
     }
-    let overlay = &mut snapshot.overlays[3];
+    let overlay = &mut snapshot.overlays[7];
     overlay.state = OverlayState::Previewing;
     overlay.layout.full_screen = false;
     overlay.layout.transform.zoom_x = 0.5;
     overlay.layout.transform.zoom_y = 0.5;
-    let output = render(&mut ctx, 5, &snapshot);
+    let output = render(&mut ctx, 9, &snapshot);
     assert_eq!(pixel(&output, 64, 32, 32), BLACK);
     let preview = |ctx: &CompositorContext| {
         ctx.read_surface_blocking(SurfaceTarget::Preview(MixId::Main))
@@ -130,8 +142,8 @@ fn overlays_are_ordered_before_ftb_and_preview_pip_stays_off_air() {
     };
     assert_eq!(pixel(&preview(&ctx), 64, 32, 32), WHITE);
     assert_eq!(pixel(&preview(&ctx), 64, 4, 4), BLACK);
-    snapshot.overlays[3].zoomed = true;
-    render(&mut ctx, 6, &snapshot);
+    snapshot.overlays[7].zoomed = true;
+    render(&mut ctx, 10, &snapshot);
     assert_eq!(pixel(&preview(&ctx), 64, 4, 4), WHITE);
     for (mix, rgb) in [
         (MixId::Mix2, RED),

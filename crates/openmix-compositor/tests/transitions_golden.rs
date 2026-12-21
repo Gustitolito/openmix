@@ -1,7 +1,7 @@
 mod common;
 
 use openmix_compositor::{CompositorContext, SurfaceTarget};
-use openmix_core::{MixId, TransitionDirection, TransitionDriver, TransitionKind};
+use openmix_core::{MixId, StingerSlot, TransitionDirection, TransitionDriver, TransitionKind};
 
 use common::{color, config, encode, engine, near, pixel, render, transition};
 
@@ -15,8 +15,8 @@ fn transition_endpoints_midpoints_and_manual_reversal() {
     let b = color(&mut studio, 2, BLUE);
     let graphic = color(&mut studio, 3, [0, 255, 0, 128]);
     let mut snapshot = studio.snapshot();
-    for stinger in &mut snapshot.transitions.stingers {
-        stinger.input_id = Some(graphic);
+    for slot in StingerSlot::ALL {
+        snapshot.transitions.stinger_mut(slot).input_id = Some(graphic);
     }
     let mut ctx = CompositorContext::new_headless(config()).unwrap();
     let mut tick = 0;

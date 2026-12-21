@@ -121,9 +121,10 @@ impl StudioEngine {
                 if let Some(id) = config.input_id {
                     self.require_input(id)?;
                 }
-                let stinger = &mut self.state.transitions.stingers[config.slot.index()];
-                if *stinger != config {
-                    *stinger = config;
+                let slot = config.slot;
+                if *self.state.transitions.stinger(slot) != config {
+                    *self.state.transitions.stinger_mut(slot) = config;
+                    self.state.transitions.canonicalize_extended_stingers();
                     tx.dirty();
                 }
             }

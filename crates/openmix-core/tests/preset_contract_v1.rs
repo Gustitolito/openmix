@@ -1,8 +1,9 @@
 mod common;
 
 use openmix_core::{
-    CoreCommand, CoreError, LoadedPreset, MIN_SUPPORTED_PRESET_SCHEMA_VERSION, PRESET_FORMAT_ID,
-    PRESET_SCHEMA_VERSION, PresetFormat, StudioPreset, serialize_preset,
+    CoreCommand, CoreError, LoadedPreset, MIN_SUPPORTED_PRESET_SCHEMA_VERSION, OverlayChannel,
+    PRESET_FORMAT_ID, PRESET_SCHEMA_VERSION, PresetFormat, StingerConfig, StingerSlot,
+    StudioPreset, TransitionKind, serialize_preset,
 };
 use serde_json::Value;
 
@@ -54,6 +55,8 @@ fn load_and_round_trip(loaded: LoadedPreset) -> StudioPreset {
     let toml = serialize_preset(&exported, PresetFormat::Toml).unwrap();
     assert_eq!(StudioPreset::from_json(&json).unwrap(), exported);
     assert_eq!(StudioPreset::from_toml(&toml).unwrap(), exported);
+    assert_eq!(json, serialize_preset(&preset, PresetFormat::Json).unwrap());
+    assert_eq!(toml, serialize_preset(&preset, PresetFormat::Toml).unwrap());
     preset
 }
 
@@ -63,11 +66,17 @@ fn shipped_eras_round_trip_through_a_live_engine() {
     assert_eq!(PRESET_SCHEMA_VERSION, 1);
     for (json, toml) in GOLDENS {
         let expected = load_and_round_trip(StudioPreset::load_json_migrated(json).unwrap());
-        if let Some(toml) = toml {
-            assert_eq!(
-                load_and_round_trip(StudioPreset::load_toml_migrated(toml).unwrap()),
-                expected
-            );
+        let canonical_toml = serialize_preset(&expected, PresetFormat::Toml).unwrap();
+        assert_eq!(
+            load_and_round_trip(
+                StudioPreset::load_toml_migrated(toml.unwrap_or(&canonical_toml)).unwrap()
+            ),
+            expected
+        );
+        for format in [PresetFormat::Json, PresetFormat::Toml] {
+            let text = serialize_preset(&expected, format).unwrap();
+            assert!(!text.contains("extended_overlays"));
+            assert!(!text.contains("extended_stingers"));
         }
     }
 }
@@ -153,6 +162,10 @@ fn schema_declares_the_serialized_top_level_fields_and_legacy_defaults() {
             .get("rundown")
             .is_none()
     );
+    preset.extended_overlays.push(openmix_core::OverlayPreset {
+        channel: OverlayChannel::Channel5,
+        ..preset.overlays[0].clone()
+    });
     preset.rundown.name = "Studio A".into();
     let serialized = serde_json::to_value(preset).unwrap();
     assert_eq!(serialized["rundown"]["name"], "Studio A");
@@ -173,4 +186,77 @@ fn schema_declares_the_serialized_top_level_fields_and_legacy_defaults() {
         .map(String::as_str)
         .collect();
     assert_eq!(required, expected_required);
+}
+
+#[test]
+fn v130_extended_overlays_and_stingers_round_trip_in_both_formats() {
+    let mut engine = common::engine();
+    let graphic = common::add_color(&mut engine, 1, "Stinger media");
+    for (&channel, &slot) in OverlayChannel::ALL[4..]
+        .iter()
+        .zip(&StingerSlot::ALL[4..])
+        .rev()
+    {
+        common::apply(
+            &mut engine,
+            CoreCommand::ConfigureStinger {
+                config: StingerConfig {
+                    input_id: Some(graphic),
+                    duration_ms: 400 + u32::from(slot.number()),
+                    ..StingerConfig::new(slot)
+                },
+            },
+        );
+        common::apply(
+            &mut engine,
+            CoreCommand::ConfigureOverlay {
+                channel,
+                effect: TransitionKind::from_stinger_slot(slot),
+                duration_ms: 450,
+                is_stinger: true,
+                stinger_slot: Some(slot),
+                layout: openmix_core::OverlayLayout::default(),
+                auto_off_ms: Some(500),
+            },
+        );
+    }
+    let preset = engine.export_preset("Extended production", "");
+    assert_eq!(preset.overlays.len(), 4);
+    assert_eq!(preset.transitions.stingers.len(), 4);
+    assert_eq!(preset.extended_overlays.len(), 4);
+    assert_eq!(preset.transitions.extended_stingers.len(), 4);
+    let mut unordered = preset.clone();
+    unordered.extended_overlays.reverse();
+    unordered.transitions.extended_stingers.reverse();
+    for format in [PresetFormat::Json, PresetFormat::Toml] {
+        let canonical = serialize_preset(&preset, format).unwrap();
+        let raw_unordered = match format {
+            PresetFormat::Json => serde_json::to_string_pretty(&unordered).unwrap(),
+            PresetFormat::Toml => toml::to_string_pretty(&unordered).unwrap(),
+        };
+        for raw in [&canonical, &raw_unordered] {
+            let loaded = match format {
+                PresetFormat::Json => StudioPreset::load_json_migrated(raw),
+                PresetFormat::Toml => StudioPreset::load_toml_migrated(raw),
+            }
+            .unwrap();
+            assert_eq!(load_and_round_trip(loaded), preset);
+        }
+        assert_eq!(serialize_preset(&unordered, format).unwrap(), canonical);
+    }
+
+    let mut invalid = preset.clone();
+    invalid.extended_overlays[0].channel = OverlayChannel::Channel1;
+    assert!(invalid.validate().is_err());
+    invalid.extended_overlays[0].channel = OverlayChannel::Channel6;
+    assert!(invalid.validate().is_err());
+
+    let mut invalid = preset.clone();
+    invalid.transitions.extended_stingers[0].slot = StingerSlot::Stinger1;
+    assert!(invalid.validate().is_err());
+    invalid.transitions.extended_stingers[0].slot = StingerSlot::Stinger6;
+    assert!(invalid.validate().is_err());
+    invalid.transitions.extended_stingers[0].slot = StingerSlot::Stinger5;
+    invalid.transitions.extended_stingers[0].input_id = Some(openmix_core::InputId::new());
+    assert!(invalid.validate().is_err());
 }

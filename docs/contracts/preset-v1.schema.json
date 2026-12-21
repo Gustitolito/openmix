@@ -22,8 +22,20 @@
     "switcher": {"$ref": "#/$defs/SwitcherPreset"},
     "overlays": {
       "type": "array",
-      "items": {"$ref": "#/$defs/OverlayPreset"},
+      "items": {
+        "$ref": "#/$defs/OverlayPreset",
+        "properties": {"channel": {"enum": ["Channel1", "Channel2", "Channel3", "Channel4"]}}
+      },
       "minItems": 4,
+      "maxItems": 4
+    },
+    "extended_overlays": {
+      "type": "array",
+      "description": "Customized entries 5 through 8 in ascending order. Each channel must be unique.",
+      "items": {
+        "$ref": "#/$defs/OverlayPreset",
+        "properties": {"channel": {"enum": ["Channel5", "Channel6", "Channel7", "Channel8"]}}
+      },
       "maxItems": 4
     },
     "transitions": {"$ref": "#/$defs/TransitionBankState"},
@@ -783,7 +795,7 @@
     },
     "OverlayChannel": {
       "type": "string",
-      "enum": ["Channel1", "Channel2", "Channel3", "Channel4"]
+      "enum": ["Channel1", "Channel2", "Channel3", "Channel4", "Channel5", "Channel6", "Channel7", "Channel8"]
     },
     "OverlayLayout": {
       "type": "object",
@@ -1355,7 +1367,7 @@
     },
     "StingerSlot": {
       "type": "string",
-      "enum": ["Stinger1", "Stinger2", "Stinger3", "Stinger4"]
+      "enum": ["Stinger1", "Stinger2", "Stinger3", "Stinger4", "Stinger5", "Stinger6", "Stinger7", "Stinger8"]
     },
     "StreamChannelPreset": {
       "type": "object",
@@ -1455,8 +1467,20 @@
         },
         "stingers": {
           "type": "array",
-          "items": {"$ref": "#/$defs/StingerConfig"},
+          "items": {
+            "$ref": "#/$defs/StingerConfig",
+            "properties": {"slot": {"enum": ["Stinger1", "Stinger2", "Stinger3", "Stinger4"]}}
+          },
           "minItems": 4,
+          "maxItems": 4
+        },
+        "extended_stingers": {
+          "type": "array",
+          "description": "Customized entries 5 through 8 in ascending order. Each slot must be unique.",
+          "items": {
+            "$ref": "#/$defs/StingerConfig",
+            "properties": {"slot": {"enum": ["Stinger5", "Stinger6", "Stinger7", "Stinger8"]}}
+          },
           "maxItems": 4
         },
         "quick_play_effect": {"$ref": "#/$defs/TransitionKind"},
@@ -1467,7 +1491,7 @@
     },
     "TransitionKind": {
       "type": "string",
-      "enum": ["Cut", "Fade", "Zoom", "Wipe", "Slide", "Fly", "CrossZoom", "FlyRotate", "Cube", "CubeZoom", "VerticalWipe", "VerticalSlide", "Merge", "WipeReverse", "SlideReverse", "Stinger1", "Stinger2", "Stinger3", "Stinger4"]
+      "enum": ["Cut", "Fade", "Zoom", "Wipe", "Slide", "Fly", "CrossZoom", "FlyRotate", "Cube", "CubeZoom", "VerticalWipe", "VerticalSlide", "Merge", "WipeReverse", "SlideReverse", "Stinger1", "Stinger2", "Stinger3", "Stinger4", "Stinger5", "Stinger6", "Stinger7", "Stinger8"]
     },
     "TransitionSlotConfig": {
       "type": "object",

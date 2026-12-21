@@ -65,7 +65,21 @@ test('dispatches mapped v1 baseline and optional v1.2.0 actions to expected API 
 		params: { Mix: '0', Value: '128' },
 	})
 
+	for (let slot = 1; slot <= 8; slot++) {
+		const effect = 'Stinger' + slot
+		assert.deepEqual((await runAndPop('switcher_transition', { effect, duration: 0, mix: '0' })).body, {
+			kind: 'function',
+			function: effect,
+			params: { Mix: '0' },
+		})
+	}
+
 	// Overlays
+	assert.deepEqual((await runAndPop('overlay_control', { channel: '8', mode: 'in', input: INPUT_3_ID })).body, {
+		kind: 'function',
+		function: 'OverlayInput8In',
+		params: { Input: INPUT_3_ID },
+	})
 	assert.deepEqual((await runAndPop('overlay_control', { channel: '2', mode: 'in', input: INPUT_3_ID })).body, {
 		kind: 'function',
 		function: 'OverlayInput2In',

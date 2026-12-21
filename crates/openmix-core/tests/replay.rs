@@ -356,12 +356,8 @@ fn marks_edits_playlist_and_auto_return() {
 }
 #[test]
 fn stinger_duration_and_manual_override() {
-    for (slot, kind) in StingerSlot::ALL.into_iter().zip([
-        TransitionKind::Stinger1,
-        TransitionKind::Stinger2,
-        TransitionKind::Stinger3,
-        TransitionKind::Stinger4,
-    ]) {
+    for slot in StingerSlot::ALL {
+        let kind = TransitionKind::from_stinger_slot(slot);
         let mut s = setup();
         let graphic = add_color(&mut s, 3, "Graphic");
         apply(

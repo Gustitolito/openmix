@@ -3,7 +3,7 @@
  * Returns `{ structure, presets }` for `this.setPresetDefinitions(structure, presets)`.
  */
 
-import { AUX_BUS_TOKENS, COLORS } from './constants.js'
+import { AUX_BUS_TOKENS, COLORS, OVERLAY_CHANNEL_CHOICES, STINGER_EFFECTS } from './constants.js'
 
 function simplePreset(name, style, downActions = [], feedbacks = []) {
 	return {
@@ -132,12 +132,26 @@ export function getPresetDefinitions(state) {
 			{ id: 'switcher_pvw', name: 'Main Preview Bus', type: 'simple', presets: pvwIds },
 			{ id: 'switcher_pgm', name: 'Main Program Bus (Cut Direct)', type: 'simple', presets: pgmIds },
 			{ id: 'switcher_transitions', name: 'Transitions', type: 'simple', presets: transIds },
+			{
+				id: 'switcher_stingers',
+				name: 'Stingers',
+				type: 'simple',
+				presets: STINGER_EFFECTS.map((effect, index) =>
+					addPreset(
+						'switcher_stinger_' + (index + 1),
+						simplePreset('Stinger ' + (index + 1), { text: 'STINGER ' + (index + 1) }, [
+							{ actionId: 'switcher_transition', options: { effect, duration: 0, mix: '0', input: '' } },
+						]),
+					),
+				),
+			},
 		],
 	})
 
 	// --- 2. Overlays & FTB ---
 	const ovIds = []
-	for (let ch = 1; ch <= 4; ch++) {
+	for (const { id } of OVERLAY_CHANNEL_CHOICES) {
+		const ch = Number(id)
 		ovIds.push(
 			addPreset(
 				`overlay_${ch}_toggle`,
@@ -198,7 +212,7 @@ export function getPresetDefinitions(state) {
 	structure.push({
 		id: 'overlays_ftb',
 		name: 'Overlays & FTB',
-		groups: [{ id: 'overlays_main', name: 'Overlays 1–4 & Fade to Black', type: 'simple', presets: ovIds }],
+		groups: [{ id: 'overlays_main', name: 'Overlays 1–8 & Fade to Black', type: 'simple', presets: ovIds }],
 	})
 
 	// --- 3. Audio Mixer ---

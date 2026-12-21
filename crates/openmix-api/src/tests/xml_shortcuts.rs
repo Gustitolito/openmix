@@ -138,6 +138,7 @@ fn shortcut_wire_model_and_recursion_guard() {
             "SlideReverse",
             "Transition4",
             "Stinger2",
+            "Stinger8",
             "CancelTransition",
         ] {
             r.action.function = f.into();

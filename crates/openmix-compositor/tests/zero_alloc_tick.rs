@@ -14,7 +14,7 @@ use openmix_compositor::{
 use openmix_core::{
     AudioMeterFrame, CueHealthIssue, CueId, InputId, LayerConfig, OutputRoutingSource,
     OverlayState, RundownCue, RundownCueAction, RundownDefinition, RundownFault, RundownFaultKind,
-    RundownState, RundownStatus, TransitionKind,
+    RundownState, RundownStatus, StingerSlot, TransitionKind,
 };
 use uuid::Uuid;
 
@@ -24,13 +24,23 @@ use common::{config, engine, media, transition};
 fn prepares_one_hundred_steady_state_ticks_without_allocating() {
     let mut studio = engine();
     let ids = [1, 2, 3, 4, 5, 6].map(|n| media(&mut studio, n));
+    let overlay_media = [7, 8, 9, 10].map(|n| media(&mut studio, n));
+    let stinger_media = [11, 12, 13, 14].map(|n| media(&mut studio, n));
     let mut snapshot = studio.snapshot();
     for input in &mut snapshot.inputs[..2] {
         std::sync::Arc::make_mut(input).layers.slots[9] = Some(LayerConfig::new(ids[4]));
     }
-    for (channel, id) in snapshot.overlays.iter_mut().zip(&ids[2..]) {
-        channel.input = Some(*id);
+    for (channel, id) in snapshot
+        .overlays
+        .iter_mut()
+        .zip(ids[2..].iter().copied().chain(overlay_media))
+    {
+        channel.input = Some(id);
         channel.state = OverlayState::OnAir;
+    }
+    let slots = &StingerSlot::ALL[4..];
+    for (slot, id) in slots.iter().zip(stinger_media) {
+        snapshot.transitions.stinger_mut(*slot).input_id = Some(id);
     }
     let fullscreen = &mut snapshot.outputs.fullscreen;
     fullscreen.active = true;
@@ -42,7 +52,7 @@ fn prepares_one_hundred_steady_state_ticks_without_allocating() {
         ..config()
     };
     let mut plan = CompositorPlan::new(PlanConfig::from_compositor(&config, 256));
-    for (handle, id) in (0..).zip(ids) {
+    for (handle, id) in (0..).zip(ids.into_iter().chain(overlay_media).chain(stinger_media)) {
         plan.set_residency(
             id,
             InputResidency {
@@ -65,7 +75,12 @@ fn prepares_one_hundred_steady_state_ticks_without_allocating() {
     let meters = AudioMeterFrame::default();
     plan.prepare_tick(&snapshot, &meters);
     let counts = allocation_counter::measure(|| {
-        for tick in 0..100 {
+        for (tick, &slot) in (0..100).zip(slots.iter().cycle()) {
+            snapshot.mixes[0].active_transition = Some(transition(
+                TransitionKind::from_stinger_slot(slot),
+                ids[0],
+                ids[1],
+            ));
             snapshot.clock_us = tick * 16_667;
             let stats = black_box(plan.prepare_tick(&snapshot, &meters));
             assert_eq!(stats.dropped_draws, 0);

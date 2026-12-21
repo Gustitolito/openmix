@@ -693,7 +693,7 @@ fn picker<T: Copy + PartialEq>(ui: &mut Ui, label: Message, value: &mut T, choic
 fn transition_setup(ui: &mut Ui, label: Message, kind: &mut TransitionKind, duration: &mut u32) {
     use TransitionKind as T;
 
-    const PRIMARY: [T; 8] = [
+    const PRIMARY: [T; 12] = [
         T::Cut,
         T::Fade,
         T::Wipe,
@@ -702,6 +702,10 @@ fn transition_setup(ui: &mut Ui, label: Message, kind: &mut TransitionKind, dura
         T::Stinger2,
         T::Stinger3,
         T::Stinger4,
+        T::Stinger5,
+        T::Stinger6,
+        T::Stinger7,
+        T::Stinger8,
     ];
     ui.push_id(label, |ui| {
         egui::ComboBox::new(label, tr(label))
@@ -744,6 +748,10 @@ fn transition_label(kind: TransitionKind) -> &'static str {
         T::Stinger2 => tr(Message::PanelReplayStinger2),
         T::Stinger3 => tr(Message::PanelReplayStinger3),
         T::Stinger4 => tr(Message::PanelReplayStinger4),
+        T::Stinger5 => tr(Message::PanelReplayStinger5),
+        T::Stinger6 => tr(Message::PanelReplayStinger6),
+        T::Stinger7 => tr(Message::PanelReplayStinger7),
+        T::Stinger8 => tr(Message::PanelReplayStinger8),
     }
 }
 

@@ -1,4 +1,4 @@
-//! Transition engine: all 19 kinds, quick slots, deterministic ticks, T-Bar,
+//! Transition engine: all 23 kinds, quick slots, deterministic ticks, T-Bar,
 //! reversal, takeover, stingers, and `QuickPlay`.
 
 mod common;
@@ -154,7 +154,7 @@ fn run_kind(kind: TransitionKind) {
 
 #[test]
 fn every_transition_kind_completes_with_its_resolved_duration() {
-    assert_eq!(TransitionKind::ALL.len(), 19);
+    assert_eq!(TransitionKind::ALL.len(), 23);
     for kind in TransitionKind::ALL {
         run_kind(kind);
     }

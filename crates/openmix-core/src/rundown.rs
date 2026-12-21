@@ -140,7 +140,7 @@ pub enum RundownCueAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         overlay_action: Option<PairedOverlayAction>,
     },
-    /// Bring in, transition out, toggle, or cut off an overlay channel (`Channel1..Channel4`).
+    /// Bring in, transition out, toggle, or cut off an overlay channel (`Channel1..Channel8`).
     OverlayControl {
         channel: OverlayChannel,
         operation: RundownOverlayOperation,

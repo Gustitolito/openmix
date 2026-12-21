@@ -47,8 +47,8 @@ type Route = fn(&mut StudioEngine, CoreCommand, &mut Tx) -> Result<Dispatch, Cor
 struct Timers {
     transition_progress: [f64; 4],
     ftb_progress: f64,
-    overlay_progress: [f64; 4],
-    overlay_on_air_us: [u64; 4],
+    overlay_progress: [f64; 8],
+    overlay_on_air_us: [u64; 8],
     recording_us: u64,
     stream_us: [u64; 3],
     external_us: u64,

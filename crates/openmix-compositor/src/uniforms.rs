@@ -122,7 +122,7 @@ impl TransitionEasing {
     }
 }
 
-/// Canonical GPU opcode mapping for all 19 `openmix_core::TransitionKind` variants.
+/// Canonical GPU opcode mapping for all 23 `openmix_core::TransitionKind` variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u32)]
 pub enum GpuTransitionOpcode {
@@ -140,7 +140,7 @@ pub enum GpuTransitionOpcode {
     CubeZoom = 9,
     /// Multi-layer geometry interpolation (falls back to `Fade` in the full-screen shader).
     Merge = 10,
-    /// `Stinger1..Stinger4` via `stinger_channel`.
+    /// `Stinger1..Stinger8` via `stinger_channel`.
     Stinger = 11,
 }
 
@@ -156,7 +156,7 @@ pub struct TransitionParams {
     pub anchor: [f32; 4],
     /// `[canvas_aspect, camera_focal_d, cube_z_peak, stinger_cut_point]`
     pub camera: [f32; 4],
-    /// `[stinger_channel (0..=4), stinger_cut_executed (0|1), luma_matte_flag (0|1), 0]`
+    /// `[stinger_channel (0..=8), stinger_cut_executed (0|1), luma_matte_flag (0|1), 0]`
     pub media: [u32; 4],
 }
 
