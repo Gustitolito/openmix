@@ -4,6 +4,14 @@ All notable changes to OpenMix are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-21
+
+### Added
+
+- **8 Overlays & 8 Stingers (`v1`-Compatible Extension — `#29`):** Expanded overlay channels and stinger slots from 4 to 8 across the compositor, shortcuts, TCP `:8099` activators (`Overlay5`–`8`, `Overlay5Any`–`8Any`), legacy XML, Desktop UI, Web Controller, and Bitfocus Companion module, while storing customized slots 5–8 in optional additive `v1` preset extensions (`extended_overlays`, `extended_stingers`) so legacy 4-slot presets round-trip identically.
+- **MultiView 24 & Selectable Bus ISO Audio (`#30`):** Added `Grid6x4` (24-cell) and `TopPreviewProgram24` (26-cell) MultiView layouts with persistent HUD toggles and per-cell source overrides wired live to the zero-allocation GPU compositor. Added global and per-input selectable audio mixer bus routing (`Master`, `Bus A`–`G`) for ISO/MultiCorder recording, writing each selected bus as a titled stereo track with preflight validation and active-recording `CoreConflict` protection.
+- **Replay Quad View, Multi-Drive `.omxr` Storage & Safe Config Undo/Redo (`#31`):** Added time-synced 2×2 4-angle Replay Quad View preview (with click-to-switch camera angle and off-thread compositing), per-camera `.omxr` storage directory overrides with independent per-drive free-space and retention checks, and a bounded 64-step configuration Undo/Redo engine (`Ctrl+Z` / `Ctrl+Y` / `/api/v1/history/{undo,redo}`) strictly excluding irreversible on-air actions and enforcing `ProtectedOutputs` conflict guards.
+
 ## [1.2.0] - 2026-12-20
 
 ### Added

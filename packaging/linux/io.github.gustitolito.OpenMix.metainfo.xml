@@ -39,6 +39,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.3.0" date="2026-12-21">
+      <description>
+        <p>Expanded studio capacity with 8 overlays and 8 stingers, MultiView 24 layouts, selectable multi-bus ISO audio recording, 4-angle Replay Quad View, per-camera multi-drive replay storage, and safe configuration Undo/Redo.</p>
+      </description>
+    </release>
     <release version="1.2.0" date="2026-12-20">
       <description>
         <p>Trim clips without changing the originals, prepare cues and run a live show with shared timers. Control the studio from Bitfocus Companion.</p>
