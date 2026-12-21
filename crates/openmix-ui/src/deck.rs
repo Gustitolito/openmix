@@ -359,24 +359,32 @@ impl StudioApp {
                         .input_id
                         .and_then(|id| snapshot.input_by_id(id))
                         .map_or(tr(Message::DesktopUnassigned), |input| &input.title);
-                    egui::ComboBox::from_id_salt(config.slot)
-                        .selected_text(input_name)
-                        .truncate()
-                        .height(200.0)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut config.input_id,
-                                None,
-                                tr(Message::DesktopUnassigned),
-                            );
-                            for input in &snapshot.inputs {
-                                ui.selectable_value(
-                                    &mut config.input_id,
-                                    Some(input.id),
-                                    &input.title,
-                                );
-                            }
-                        });
+                    ui.menu_button(input_name, |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(200.0)
+                            .show(ui, |ui| {
+                                if ui
+                                    .selectable_label(
+                                        config.input_id.is_none(),
+                                        tr(Message::DesktopUnassigned),
+                                    )
+                                    .clicked()
+                                {
+                                    config.input_id = None;
+                                }
+                                for input in &snapshot.inputs {
+                                    if ui
+                                        .selectable_label(
+                                            config.input_id == Some(input.id),
+                                            &input.title,
+                                        )
+                                        .clicked()
+                                    {
+                                        config.input_id = Some(input.id);
+                                    }
+                                }
+                            });
+                    });
                     ui.label(tr(Message::PanelDuration));
                     ui.add(
                         egui::DragValue::new(&mut config.duration_ms)
