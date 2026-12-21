@@ -41,9 +41,9 @@ OpenMix follows [Semantic Versioning](https://semver.org/) and enforces frozen `
 
 *High-channel-count studio expansion while strictly preserving `v1` preset and API compatibility.*
 
-- [ ] **8 Overlays & 8 Stingers (`v1`-Compatible Extension):** Additive extension collections for channels 5–8 preserving legacy 1–4 fields, updated compositor plan, shortcuts, activators, and Web Controller controls.
-- [ ] **MultiView 24 & Selectable Bus ISO Audio:** Expand MultiView layouts up to 24 cells (building on existing 10/12/18 layouts) and allow per-track audio bus selection (`Master`, `Bus A–G`, multi-bus groups) in ISO/MultiCorder recording.
-- [ ] **Replay Quad View, Multi-Drive Storage & Config Undo/Redo:** Simultaneous 4-angle Replay preview, per-camera disk assignment for high-bitrate `.omxr` capture, and safe configuration Undo/Redo (excluding irreversible on-air actions).
+- [ ] **8 Overlays & 8 Stingers (`v1`-Compatible Extension) (#29):** Additive extension collections for channels 5–8 preserving legacy 1–4 fields, updated compositor plan, shortcuts, activators, and Web Controller controls.
+- [ ] **MultiView 24 & Selectable Bus ISO Audio (#30):** Expand MultiView layouts up to 24 cells (building on existing 10/12/18 layouts) and allow per-track audio bus selection (`Master`, `Bus A–G`, multi-bus groups) in ISO/MultiCorder recording.
+- [ ] **Replay Quad View, Multi-Drive Storage & Config Undo/Redo (#31):** Simultaneous 4-angle Replay preview, per-camera disk assignment for high-bitrate `.omxr` capture, and safe configuration Undo/Redo (excluding irreversible on-air actions).
 
 ---
 
