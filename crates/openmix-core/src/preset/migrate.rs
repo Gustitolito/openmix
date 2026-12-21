@@ -78,6 +78,7 @@ fn finish(
 ) -> Result<LoadedPreset, CoreError> {
     preset.canonicalize_floats()?;
     preset.validate()?;
+    preset.canonicalize_extensions();
     Ok(LoadedPreset { preset, report })
 }
 

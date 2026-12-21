@@ -185,6 +185,10 @@ fn visible_text(shape: &Shape, label: &str) -> Option<Rect> {
 
 fn click_visible(h: &mut Harness, scale: f32, key: Message, case: &str) {
     let label = with_locale(h.app.locale(), h.app.language.pseudo, || tr(key));
+    click_visible_label(h, scale, label, case);
+}
+
+fn click_visible_label(h: &mut Harness, scale: f32, label: &str, case: &str) {
     let viewport = Rect::from_min_size(Pos2::ZERO, h.size);
     let (bounds, clip) = h
         .output
@@ -193,10 +197,10 @@ fn click_visible(h: &mut Harness, scale: f32, key: Message, case: &str) {
         .find_map(|item| {
             visible_text(&item.shape, label).map(|rect| (rect, item.clip_rect.intersect(viewport)))
         })
-        .unwrap_or_else(|| panic!("{case}: missing {key:?} ({label})"));
+        .unwrap_or_else(|| panic!("{case}: missing {label}"));
     assert!(
         bounds.is_positive() && clip.expand(0.5).contains_rect(bounds),
-        "{case}: clipped {key:?} {bounds:?} outside {clip:?}"
+        "{case}: clipped {label} {bounds:?} outside {clip:?}"
     );
     let pos = bounds.center();
     scaled_frame(h, scale, vec![Event::PointerMoved(pos)]);
@@ -242,6 +246,40 @@ fn desktop_action_hit_tests_across_locales_native_dpi_and_zoom() {
                 }
                 assert!(
                     (h.ctx.pixels_per_point() - scale * zoom).abs() < 0.01,
+                    "{case}"
+                );
+                let input = h.id(1);
+                {
+                    let mut snapshot = h.backend.snapshot.lock().unwrap();
+                    snapshot.mixes[0].preview = Some(input);
+                    snapshot
+                        .transitions
+                        .stinger_mut(openmix_core::StingerSlot::Stinger8)
+                        .input_id = Some(input);
+                }
+                scaled_frame(&mut h, scale, vec![]);
+                for channel in openmix_core::OverlayChannel::ALL {
+                    click_visible_label(&mut h, scale, &channel.number().to_string(), &case);
+                    assert_eq!(
+                        h.take(),
+                        [CoreCommand::OverlayToggle { channel, input }],
+                        "{case}"
+                    );
+                }
+                click_visible(&mut h, scale, Message::EffectStinger, &case);
+                let stinger8 = with_locale(lang, pseudo, || {
+                    crate::deck::effect_name(openmix_core::TransitionKind::Stinger8)
+                });
+                click_visible_label(&mut h, scale, &stinger8, &case);
+                click_visible(&mut h, scale, Message::DesktopRunStinger, &case);
+                assert_eq!(
+                    h.take(),
+                    [CoreCommand::StartTransition {
+                        mix: MixId::Main,
+                        kind: openmix_core::TransitionKind::Stinger8,
+                        duration_ms: None,
+                        target_input: None,
+                    }],
                     "{case}"
                 );
                 click_visible(&mut h, scale, Message::Cut, &case);

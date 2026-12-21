@@ -374,11 +374,12 @@ impl StudioEngine {
                 });
             }
         }
-        for stinger in &mut self.state.transitions.stingers {
+        for stinger in self.state.transitions.stored_stingers_mut() {
             if stinger.input_id == Some(id) {
                 stinger.input_id = None;
             }
         }
+        self.state.transitions.canonicalize_extended_stingers();
         let outputs = &mut self.state.outputs;
         outputs
             .iso_recorder

@@ -130,7 +130,7 @@ async fn version_and_health_preserve_auth_and_advertise_the_contract() {
             "preset_format":"openmix-preset", "preset_schema_version":1, "plugin_abi_version":1,
             "protocols":{"http_json":"1.0","legacy_xml":"1.0","websocket":"1.0","tcp_tally":"1.0"},
             "capabilities":[
-                "switcher", "overlays", "audio_mixer", "recording", "iso_recording", "streaming",
+                "switcher", "overlays", "extended_overlays", "audio_mixer", "recording", "iso_recording", "streaming",
                 "openmix_call", "fullscreen_outputs", "web_controller", "animated_titles",
                 "live_data_sources", "instant_replay", "virtual_camera", "web_browser", "ptz",
                 "media_plugins", "app_audio", "media_trim", "media_cues", "rundown",
@@ -217,6 +217,13 @@ async fn state_cache_errors_and_catalog_keep_their_wire_shape() {
     }
     for required in include_str!("support/function_names_v1.txt").lines() {
         assert!(names.contains(required), "missing {required}");
+    }
+    for channel in 5..=8 {
+        for suffix in ["", "In", "Out", "Off", "Zoom", "Last"] {
+            assert!(names.contains(format!("OverlayInput{channel}{suffix}").as_str()));
+        }
+        assert!(names.contains(format!("PreviewOverlayInput{channel}").as_str()));
+        assert!(names.contains(format!("Stinger{channel}").as_str()));
     }
     fixture.stop().await;
 }
@@ -422,4 +429,65 @@ async fn operator_actions_require_auth_and_share_rundown_and_trim_state() {
     post("rundown/stop", json!({})).await;
     assert_eq!(f.get("rundown").await.json()["status"], "idle");
     f.stop().await;
+}
+
+#[tokio::test]
+async fn extended_overlays_share_named_functions_xml_and_tcp_activators() {
+    let fixture = Fixture::start().await;
+    let mut stream = BufReader::new(TcpStream::connect(fixture.server.tcp_addr).await.unwrap());
+    assert_eq!(line(&mut stream).await, "VERSION OK OpenMix 0.1.0\r\n");
+    assert_eq!(
+        exchange(&mut stream, &format!("AUTH {TOKEN}")).await,
+        "AUTH OK\r\n"
+    );
+    assert_eq!(
+        exchange(&mut stream, "SUBSCRIBE ACTS").await,
+        "SUBSCRIBE OK ACTS\r\n"
+    );
+    let addr = fixture.server.http_addr;
+    for channel in 5..=8 {
+        let path = format!("/api?Function=OverlayInput{channel}In&Input=1");
+        assert_eq!(http(addr, "GET", &path, AUTH, "").await.status(), 200);
+        let mut expected = BTreeSet::from([
+            format!("ACTS OK Overlay{channel} 1 1\r\n"),
+            format!("ACTS OK Overlay{channel}Any 1\r\n"),
+        ]);
+        timeout(DEADLINE, async {
+            while !expected.is_empty() {
+                expected.remove(&line(&mut stream).await);
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    let xml = http(addr, "GET", "/api", AUTH, "").await;
+    let overlays = xml
+        .body
+        .split_once("<overlays>")
+        .unwrap()
+        .1
+        .split_once("</overlays>")
+        .unwrap()
+        .0;
+    let mut reader = Reader::from_str(overlays);
+    let mut numbers = Vec::new();
+    loop {
+        match reader.read_event().unwrap() {
+            Event::Start(tag) | Event::Empty(tag) if tag.name().as_ref() == b"overlay" => {
+                let attr = tag.try_get_attribute("number").unwrap().unwrap();
+                numbers.push(
+                    std::str::from_utf8(attr.value.as_ref())
+                        .unwrap()
+                        .parse::<u8>()
+                        .unwrap(),
+                );
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    assert_eq!(numbers, (1..=8).collect::<Vec<_>>());
+    drop(stream);
+    fixture.stop().await;
 }

@@ -130,12 +130,11 @@ pub(super) fn assets(snapshot: &StudioSnapshot, stop: &AtomicBool) -> Vec<Asset>
         asset.sequence_fps = sequence_fps;
         if let Some(stinger) = snapshot
             .transitions
-            .stingers
-            .iter()
-            .position(|stinger| stinger.input_id == Some(input.id))
+            .all_stingers()
+            .find(|stinger| stinger.input_id == Some(input.id))
         {
             asset.category = CheckTarget::Stinger;
-            asset.channel = u32::try_from(stinger + 1).ok();
+            asset.channel = Some(u32::from(stinger.slot.number()));
         }
         result.push(asset);
     }

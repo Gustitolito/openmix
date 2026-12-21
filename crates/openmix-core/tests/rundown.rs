@@ -221,7 +221,7 @@ fn go_executes_overlay_media_title_data_and_marker_actions() {
                 cue_id(3),
                 "Bug In",
                 RundownCueAction::OverlayControl {
-                    channel: OverlayChannel::Channel2,
+                    channel: OverlayChannel::Channel8,
                     operation: RundownOverlayOperation::Toggle,
                     input_id: Some(gfx),
                 },
@@ -251,7 +251,7 @@ fn go_executes_overlay_media_title_data_and_marker_actions() {
 
     apply(&mut engine, CoreCommand::RundownGo);
     assert_eq!(
-        engine.state().overlay(OverlayChannel::Channel2).input,
+        engine.state().overlay(OverlayChannel::Channel8).input,
         Some(gfx)
     );
 

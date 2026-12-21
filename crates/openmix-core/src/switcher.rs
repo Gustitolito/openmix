@@ -105,17 +105,22 @@ impl TallyState {
 }
 
 bitflags::bitflags! {
-    /// Bitmask indicating which Overlay channels (1..4) currently display an input.
+    /// Bitmask indicating which Overlay channels (1..8) currently display an input.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
     pub struct OverlayMask: u8 {
         const OVERLAY_1 = 1 << 0;
         const OVERLAY_2 = 1 << 1;
         const OVERLAY_3 = 1 << 2;
         const OVERLAY_4 = 1 << 3;
+        const OVERLAY_5 = 1 << 4;
+        const OVERLAY_6 = 1 << 5;
+        const OVERLAY_7 = 1 << 6;
+        const OVERLAY_8 = 1 << 7;
+        const ALL = u8::MAX;
     }
 }
 
-/// All 19 supported broadcast transition effects.
+/// All 23 supported broadcast transition effects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum TransitionKind {
     Cut,
@@ -138,11 +143,15 @@ pub enum TransitionKind {
     Stinger2,
     Stinger3,
     Stinger4,
+    Stinger5,
+    Stinger6,
+    Stinger7,
+    Stinger8,
 }
 
 impl TransitionKind {
     /// Every transition kind in declaration order.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 23] = [
         Self::Cut,
         Self::Fade,
         Self::Zoom,
@@ -162,9 +171,13 @@ impl TransitionKind {
         Self::Stinger2,
         Self::Stinger3,
         Self::Stinger4,
+        Self::Stinger5,
+        Self::Stinger6,
+        Self::Stinger7,
+        Self::Stinger8,
     ];
 
-    /// The stinger slot used by `Stinger1..4`, if any.
+    /// The stinger slot used by `Stinger1..8`, if any.
     #[must_use]
     pub const fn stinger_slot(self) -> Option<StingerSlot> {
         match self {
@@ -172,7 +185,26 @@ impl TransitionKind {
             Self::Stinger2 => Some(StingerSlot::Stinger2),
             Self::Stinger3 => Some(StingerSlot::Stinger3),
             Self::Stinger4 => Some(StingerSlot::Stinger4),
+            Self::Stinger5 => Some(StingerSlot::Stinger5),
+            Self::Stinger6 => Some(StingerSlot::Stinger6),
+            Self::Stinger7 => Some(StingerSlot::Stinger7),
+            Self::Stinger8 => Some(StingerSlot::Stinger8),
             _ => None,
+        }
+    }
+
+    /// Transition kind associated with a stinger slot.
+    #[must_use]
+    pub const fn from_stinger_slot(slot: StingerSlot) -> Self {
+        match slot {
+            StingerSlot::Stinger1 => Self::Stinger1,
+            StingerSlot::Stinger2 => Self::Stinger2,
+            StingerSlot::Stinger3 => Self::Stinger3,
+            StingerSlot::Stinger4 => Self::Stinger4,
+            StingerSlot::Stinger5 => Self::Stinger5,
+            StingerSlot::Stinger6 => Self::Stinger6,
+            StingerSlot::Stinger7 => Self::Stinger7,
+            StingerSlot::Stinger8 => Self::Stinger8,
         }
     }
 }
@@ -236,6 +268,9 @@ pub struct TransitionBankState {
     pub quick_play_duration_ms: u32,
     /// Default `Fade`.
     pub tbar_effect: TransitionKind,
+    /// Configured slots 5 through 8, keyed by slot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extended_stingers: Vec<StingerConfig>,
 }
 
 impl Default for TransitionBankState {
@@ -252,7 +287,8 @@ impl Default for TransitionBankState {
                 slot(TransitionSlotIndex::Slot3, TransitionKind::Wipe, 500),
                 slot(TransitionSlotIndex::Slot4, TransitionKind::CubeZoom, 1000),
             ],
-            stingers: StingerSlot::ALL.map(StingerConfig::new),
+            stingers: std::array::from_fn(|index| StingerConfig::new(StingerSlot::ALL[index])),
+            extended_stingers: Vec::new(),
             quick_play_effect: TransitionKind::Fade,
             quick_play_duration_ms: 500,
             tbar_effect: TransitionKind::Fade,
@@ -270,7 +306,58 @@ impl TransitionBankState {
     /// Configuration of a stinger slot.
     #[must_use]
     pub fn stinger(&self, slot: StingerSlot) -> &StingerConfig {
-        &self.stingers[slot.index()]
+        const DEFAULTS: [StingerConfig; 4] = [
+            StingerConfig::new(StingerSlot::Stinger5),
+            StingerConfig::new(StingerSlot::Stinger6),
+            StingerConfig::new(StingerSlot::Stinger7),
+            StingerConfig::new(StingerSlot::Stinger8),
+        ];
+        if let Some(config) = self.stingers.get(slot.index()) {
+            return config;
+        }
+        self.extended_stingers
+            .iter()
+            .find(|config| config.slot == slot)
+            .unwrap_or(&DEFAULTS[slot.index() - self.stingers.len()])
+    }
+
+    /// Mutably accesses a slot, materializing an extended default on demand.
+    pub fn stinger_mut(&mut self, slot: StingerSlot) -> &mut StingerConfig {
+        if slot.index() < self.stingers.len() {
+            return &mut self.stingers[slot.index()];
+        }
+        self.extended_stingers
+            .sort_unstable_by_key(|config| config.slot.index());
+        let index = self
+            .extended_stingers
+            .iter()
+            .position(|config| config.slot.index() >= slot.index())
+            .unwrap_or(self.extended_stingers.len());
+        if self
+            .extended_stingers
+            .get(index)
+            .is_none_or(|config| config.slot != slot)
+        {
+            self.extended_stingers
+                .insert(index, StingerConfig::new(slot));
+        }
+        &mut self.extended_stingers[index]
+    }
+
+    /// All slots in ascending order, including implicit defaults.
+    pub fn all_stingers(&self) -> impl ExactSizeIterator<Item = &StingerConfig> {
+        StingerSlot::ALL.into_iter().map(|slot| self.stinger(slot))
+    }
+
+    pub(crate) fn canonicalize_extended_stingers(&mut self) {
+        self.extended_stingers
+            .retain(|config| *config != StingerConfig::new(config.slot));
+        self.extended_stingers
+            .sort_unstable_by_key(|config| config.slot.index());
+    }
+
+    pub(crate) fn stored_stingers_mut(&mut self) -> impl Iterator<Item = &mut StingerConfig> {
+        self.stingers.iter_mut().chain(&mut self.extended_stingers)
     }
 
     /// Validates slot ordering and every per-slot bound.
@@ -289,6 +376,17 @@ impl TransitionBankState {
                     reason: format!("stinger at index {index} is {:?}", config.slot),
                 });
             }
+            config.validate()?;
+        }
+        let mut seen = 0_u8;
+        for config in &self.extended_stingers {
+            let bit = 1 << config.slot.index();
+            if config.slot.index() < self.stingers.len() || seen & bit != 0 {
+                return Err(CoreError::PresetValidationError {
+                    reason: format!("invalid or duplicate extended stinger {:?}", config.slot),
+                });
+            }
+            seen |= bit;
             config.validate()?;
         }
         duration_ms("quick_play_duration_ms", self.quick_play_duration_ms)
@@ -322,7 +420,7 @@ pub struct ActiveTransition {
     pub progress: f32,
     pub direction: TransitionDirection,
     pub driver: TransitionDriver,
-    /// True once a `Stinger1..4` transition crosses `cut_point` and performs the underlying cut.
+    /// True once a `Stinger1..8` transition crosses `cut_point` and performs the underlying cut.
     pub stinger_cut_executed: bool,
 }
 

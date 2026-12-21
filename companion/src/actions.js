@@ -121,7 +121,7 @@ export function getActionDefinitions(controller) {
 
 		switcher_transition: {
 			name: 'Switcher: Transition Effect',
-			description: 'Triggers a named transition effect (Fade, Wipe, Merge, Stinger1–4, etc.).',
+			description: 'Triggers a named transition effect (Fade, Wipe, Merge, Stinger1–8, etc.).',
 			options: [
 				{
 					type: 'dropdown',
@@ -294,10 +294,10 @@ export function getActionDefinitions(controller) {
 			},
 		},
 
-		// --- Overlays 1..4 ---
+		// --- Overlays 1..8 ---
 		overlay_control: {
-			name: 'Overlay: Channel 1–4 Control',
-			description: 'Toggle, In, Out, Off (cut), or Preview an Overlay channel (1–4).',
+			name: 'Overlay: Channel 1–8 Control',
+			description: 'Toggle, In, Out, Off (cut), or Preview an Overlay channel (1–8).',
 			options: [
 				{
 					type: 'dropdown',
@@ -355,7 +355,7 @@ export function getActionDefinitions(controller) {
 
 		overlay_all_off: {
 			name: 'Overlay: All Overlays Off',
-			description: 'Takes all four overlay channels off-air.',
+			description: 'Takes all overlay channels off-air.',
 			options: [
 				{
 					type: 'checkbox',

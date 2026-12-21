@@ -465,7 +465,10 @@ fn find_matches(
 pub(crate) fn inputs_changed(previous: &StudioSnapshot, next: &StudioSnapshot) -> bool {
     previous.production != next.production
         || previous.outputs.recording.dual_record != next.outputs.recording.dual_record
-        || previous.transitions.stingers != next.transitions.stingers
+        || previous
+            .transitions
+            .all_stingers()
+            .ne(next.transitions.all_stingers())
         || rundown_changed(previous, next)
         || previous.inputs.len() != next.inputs.len()
         || previous.inputs.iter().zip(&next.inputs).any(|(old, new)| {

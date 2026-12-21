@@ -601,7 +601,7 @@ impl TriggerCursor {
 struct TriggerProgress {
     program: [Option<InputId>; 4],
     transitioning: [bool; 4],
-    overlays: [(OverlayState, Option<InputId>); 4],
+    overlays: [(OverlayState, Option<InputId>); 8],
 }
 
 impl TriggerProgress {

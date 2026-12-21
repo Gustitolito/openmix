@@ -466,7 +466,7 @@ async fn version() -> Json<Value> {
             "websocket": API_CONTRACT_VERSION, "tcp_tally": API_CONTRACT_VERSION,
         },
         "capabilities": [
-            "switcher", "overlays", "audio_mixer", "recording", "iso_recording",
+            "switcher", "overlays", "extended_overlays", "audio_mixer", "recording", "iso_recording",
             "streaming", "openmix_call", "fullscreen_outputs", "web_controller",
             "animated_titles", "live_data_sources", "instant_replay", "virtual_camera",
             "web_browser", "ptz", "media_plugins", "app_audio", "media_trim", "media_cues", "rundown",

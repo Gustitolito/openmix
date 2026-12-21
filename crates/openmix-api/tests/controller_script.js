@@ -360,9 +360,18 @@ async function test() {
   assert.equal(sent.pop().function, 'TitlePlayIntro');
   heading.children[2].onclick();
   assert.equal(sent.pop().function, 'TitlePlayOutro');
-  assert.equal(deck.children.length, 4);
-  deck.children[3].onclick();
-  assert.equal(sent.pop().function, 'OverlayInput4');
+  assert.equal(deck.children.length, 8);
+  deck.children[7].onclick();
+  assert.equal(sent.pop().function, 'OverlayInput8');
+  assert.equal($('overlays').children.length, 8);
+  const stingers = $('stingers').children;
+  assert.equal(stingers.length, 8);
+  for (const [index, control] of stingers.entries()) {
+    assert.equal(control.textContent, 'Stinger ' + (index + 1));
+    assert.equal(control.disabled, false);
+    control.onclick();
+    assert.equal(sent.pop().function, 'Stinger' + (index + 1));
+  }
   assert.equal($('data-sources').children.length, 1);
   const [source, stepper] = $('data-sources').firstElementChild.children;
   assert.equal(source.firstElementChild.textContent, '<live>');

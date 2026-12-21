@@ -9,7 +9,7 @@
 //!    chroma / luma keying, 3-way color grade),
 //! 3. compose each input's 10-slot `LayerStack` with 2D/3D DVE placement,
 //! 4. compose `Mix2..Mix4` then Main Preview / Program (or the active transition),
-//! 5. apply downstream overlays `Channel1..Channel4` and Fade-To-Black,
+//! 5. apply downstream overlays `Channel1..Channel8` and Fade-To-Black,
 //! 6. render the multiview monitor wall with its procedural HUD,
 //! 7. resolve sRGB outputs, publish stable UI textures, and schedule async readback.
 //!

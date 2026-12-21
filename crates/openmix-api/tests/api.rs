@@ -358,6 +358,16 @@ fn controller_rundown_fixture(
 
 fn controller_script_fixture(html: &str) -> String {
     let (mut engine, program, program_layer) = layered_controller_studio();
+    for slot in openmix_core::StingerSlot::ALL {
+        engine
+            .apply(C::ConfigureStinger {
+                config: openmix_core::StingerConfig {
+                    input_id: Some(program_layer),
+                    ..openmix_core::StingerConfig::new(slot)
+                },
+            })
+            .unwrap();
+    }
     let snapshot: StudioSnapshot = engine.snapshot();
     let mut meters = AudioMeterFrame::default();
     meters.inputs.entry(program).or_default().peak_left = 0.25;

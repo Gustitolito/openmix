@@ -26,7 +26,7 @@ All paths in the HTTP tables are relative to `/api/v1`.
 | `POST /ws-ticket` | Issue a single-use WebSocket ticket. Returns `ticket` and `expires_in_secs` (30). |
 | `GET /ws` | Upgrade to WebSocket. See framing below. |
 
-The `capabilities` array advertises contract support for `switcher`, `overlays`, `audio_mixer`, `recording`, `iso_recording`, `streaming`, `openmix_call`, `fullscreen_outputs`, `web_controller`, `animated_titles`, `live_data_sources`, `instant_replay`, `virtual_camera`, `web_browser`, `ptz`, `media_plugins` and `app_audio`. Runtime availability of platform backends is reported by their corresponding endpoints.
+The `capabilities` array advertises contract support for `switcher`, `overlays`, `extended_overlays`, `audio_mixer`, `recording`, `iso_recording`, `streaming`, `openmix_call`, `fullscreen_outputs`, `web_controller`, `animated_titles`, `live_data_sources`, `instant_replay`, `virtual_camera`, `web_browser`, `ptz`, `media_plugins` and `app_audio`. Runtime availability of platform backends is reported by their corresponding endpoints.
 
 Diagnostics returns string fields `app_version` and `api_version`. Its integer fields are `uptime_ms` (monotonic elapsed milliseconds since server startup), `revision`, `clock_us` (studio clock), `input_count`, `ws_clients`, `tcp_clients` and `streaming_active_channels` (connecting, live or reconnecting). `active_program_input` is the Main Program input UUID or null. `recording_active`, `iso_active`, `virtual_camera_active`, `replay_recording` and `replay_playing` are booleans. Replay playback is active when either channel is playing.
 
@@ -142,7 +142,7 @@ HTTP routing, transport policy, media-type and upgrade rejections may carry an e
 | --- | --- |
 | `version`, `application`, optional `preset` | Application build version, `OpenMix` and loaded preset name |
 | `inputs/input` | Inputs in slot order with `key` (UUID), `number` (slot), title, type, playback and audio attributes, and child elements for layers and dynamic fields |
-| `overlays/overlay` | Four numbered channels. Empty when off. Active channels contain an input slot. Preview channels carry `preview="True"`. |
+| `overlays/overlay` | Eight channels numbered 1 through 8. Empty when off. Active channels contain an input slot. Preview channels carry `preview="True"`. |
 | `preview`, `active`, `mix`, `fadeToBlack` | Main Preview and Program slots at the root. Mixes 2 through 4 each have a numbered `mix` with the same two children. A missing assignment is slot 0. |
 | `transitions/transition` | Four slots with `number`, `effect` and `duration` in milliseconds |
 | `recording`, `streaming` | Recording has `duration` in whole seconds and `filename1`. Streaming has `channel1` through `channel3` flags. Element text is the corresponding activity flag. |
@@ -155,6 +155,8 @@ Legacy flag fields use `True` and `False` unless specified otherwise. XML text a
 Each `input` has `key`, `number`, `type`, `title`, `shortTitle`, `state`, `position`, `duration`, `loop`, `muted`, `volume`, `balance`, `solo`, `audiobusses`, `meterF1`, `meterF2` and `gainDb` attributes. `markIn`, `markOut` and `selectedIndex` appear when set. Playback time attributes are in milliseconds. Input text contains the title. Input layers use child `overlay` elements with a zero-based `index`, a source UUID `key` and a `position` child with `panX`, `panY`, `zoomX`, `zoomY`, `cropX1`, `cropY1`, `cropX2` and `cropY2`. Dynamic fields use `text`, `image` and `color` children with zero-based `index`, `name` and the field value as text. Colors use `#RRGGBBAA`.
 
 The `audio` element has `master` and `busA` through `busG` children with `volume`, `muted`, `meterF1` and `meterF2` attributes. Master adds `headphonesVolume`. Buses add `sendToMaster` and `name`.
+
+Overlay functions accept channels 1 through 8 via `OverlayInputN`, its `In`, `Out`, `Off`, `Zoom` and `Last` suffixes, and `PreviewOverlayInputN`. Named transitions `Stinger1` through `Stinger8` use the corresponding configured media slots.
 
 Invoke functions with `GET /api?Function=Cut&Input=2` or `POST /api` using a URL-encoded form or a JSON object. Keys are case-insensitive, with query parameters overriding body fields. A plain-text success is `Function completed successfully.`. Request JSON with `format=json` or `Accept: application/json` to receive `ok`, `function` and `revision`. Legacy function errors default to status 500 and text. With strict HTTP status enabled, errors use semantic statuses and a JSON request for the response returns the legacy flat `ok`, `code`, `message` error body.
 
@@ -197,7 +199,7 @@ The default TCP listener is loopback port 8099. Client commands use UTF-8 with L
 
 Activator updates use `ACTS OK <name> [input_slot] <value>` framing. Errors use `<verb> ER <reason>` or `ER <reason>` when a command cannot be identified. With auth enabled, only `AUTH` and `QUIT` are accepted before authentication. [TCP protocol](../../crates/openmix-api/src/tcp/protocol.rs) · [TCP session](../../crates/openmix-api/src/tcp/mod.rs)
 
-Per-input activators take a one-based slot. They include `Input` and `InputPreview` (with `Mix2` through `Mix4` suffixes for auxiliary mixes), `InputDynamic1` through `InputDynamic4`, `InputPlaying`, `InputAudio`, `InputAudioAuto`, `InputSolo`, `InputVolume`, `InputMasterAudio`, `InputBusAAudio` through `InputBusGAudio` and `Overlay1` through `Overlay4`. Global activators include `Overlay1Any` through `Overlay4Any`, `FadeToBlack`, `Recording`, `Streaming`, `External`, `MultiCorder`, `Fullscreen`, `MasterHeadphones`, and master and bus audio, volume and bus solo signals. Flags use `0` and `1`. Volume activators use a normalized decimal with four fractional digits. [Activator mapping](../../crates/openmix-api/src/tcp/activators.rs)
+Per-input activators take a one-based slot. They include `Input` and `InputPreview` (with `Mix2` through `Mix4` suffixes for auxiliary mixes), `InputDynamic1` through `InputDynamic4`, `InputPlaying`, `InputAudio`, `InputAudioAuto`, `InputSolo`, `InputVolume`, `InputMasterAudio`, `InputBusAAudio` through `InputBusGAudio` and `Overlay1` through `Overlay8`. Global activators include `Overlay1Any` through `Overlay8Any`, `FadeToBlack`, `Recording`, `Streaming`, `External`, `MultiCorder`, `Fullscreen`, `MasterHeadphones`, and master and bus audio, volume and bus solo signals. Flags use `0` and `1`. Volume activators use a normalized decimal with four fractional digits. [Activator mapping](../../crates/openmix-api/src/tcp/activators.rs)
 
 ## Compatibility and evolution
 

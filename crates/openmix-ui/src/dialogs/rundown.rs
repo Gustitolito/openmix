@@ -1381,6 +1381,7 @@ fn optional_input_picker(
 fn overlay_channel_picker(ui: &mut Ui, salt: &str, channel: &mut OverlayChannel) {
     ComboBox::from_id_salt(salt)
         .width(ui.available_width().min(120.0))
+        .height(200.0)
         .selected_text(channel_label(*channel))
         .show_ui(ui, |ui| {
             for option in OverlayChannel::ALL {

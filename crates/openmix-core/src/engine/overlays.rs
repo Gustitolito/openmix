@@ -1,4 +1,4 @@
-//! Overlay channel (1–4) state machine.
+//! Overlay channel (1–8) state machine.
 //!
 //! Every `(OverlayState, Trigger)` combination not listed in the specification's
 //! transition table is a deterministic no-op: nothing is mutated, so the

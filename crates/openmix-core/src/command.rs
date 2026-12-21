@@ -520,7 +520,7 @@ pub enum CoreCommand {
         duration_ms: Option<u32>,
     },
 
-    // --- Overlay Channels 1..4 ---
+    // --- Overlay Channels 1..8 ---
     OverlayIn {
         channel: OverlayChannel,
         input: InputId,

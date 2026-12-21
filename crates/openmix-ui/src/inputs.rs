@@ -381,37 +381,41 @@ impl StudioApp {
     fn card_controls(&mut self, ui: &mut Ui, input: &InputRecord, snapshot: &StudioSnapshot) {
         let id = input.id;
         let mix = self.state.active_mix;
-        ui.horizontal_wrapped(|ui| {
-            let mask = snapshot.overlay_mask_for_input(id);
-            for channel in OverlayChannel::ALL {
-                let overlay = snapshot.overlay(channel);
-                let active = mask.bits() & (1 << channel.index()) != 0;
-                let label = (channel.index() + 1).to_string();
-                let response = status_pill(
-                    ui,
-                    &label,
-                    if active {
-                        overlay.state
-                    } else {
-                        OverlayState::Off
-                    },
-                    overlay.progress,
-                    overlay_color(channel),
-                );
-                let label = format(
-                    Message::DesktopOverlayInput,
-                    &[("number", &label), ("input", &input.title)],
-                );
-                response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
-                if response.on_hover_text(label).clicked() {
-                    let command = if ui.input(|i| i.modifiers.shift) {
-                        CoreCommand::OverlayPreview { channel, input: id }
-                    } else {
-                        CoreCommand::OverlayToggle { channel, input: id }
-                    };
-                    self.core(command);
+        let mask = snapshot.overlay_mask_for_input(id);
+        for bank in OverlayChannel::ALL.chunks(4) {
+            ui.horizontal_wrapped(|ui| {
+                for &channel in bank {
+                    let overlay = snapshot.overlay(channel);
+                    let active = mask.bits() & (1 << channel.index()) != 0;
+                    let label = (channel.index() + 1).to_string();
+                    let response = status_pill(
+                        ui,
+                        &label,
+                        if active {
+                            overlay.state
+                        } else {
+                            OverlayState::Off
+                        },
+                        overlay.progress,
+                        overlay_color(channel),
+                    );
+                    let label = format(
+                        Message::DesktopOverlayInput,
+                        &[("number", &label), ("input", &input.title)],
+                    );
+                    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+                    if response.on_hover_text(label).clicked() {
+                        let command = if ui.input(|i| i.modifiers.shift) {
+                            CoreCommand::OverlayPreview { channel, input: id }
+                        } else {
+                            CoreCommand::OverlayToggle { channel, input: id }
+                        };
+                        self.core(command);
+                    }
                 }
-            }
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
             if input.kind() == InputKind::WebBrowser
                 && ui.button(tr(Message::DesktopBrowser)).clicked()
             {

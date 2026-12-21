@@ -194,7 +194,7 @@ pub fn referenced_ids(state: &StudioSnapshot) -> Vec<InputId> {
         ids.extend(overlay.pending_input);
         ids.extend(overlay.last_input);
     }
-    ids.extend(state.transitions.stingers.iter().filter_map(|s| s.input_id));
+    ids.extend(state.transitions.all_stingers().filter_map(|s| s.input_id));
     ids.extend(state.outputs.iso_recorder.selected_inputs.iter().copied());
     for source in [
         state.outputs.fullscreen.source_1,

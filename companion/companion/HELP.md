@@ -16,7 +16,7 @@ If authentication fails (`401` or TCP `AUTH ER`), the connection enters **Authen
 
 ### Features
 
-- **Switcher & Overlays**: Cut, Cut Direct, QuickPlay, 19 Transition effects, Transition 1–4, Preview/Program selection across Main and Mix 2–4, Fade to Black, T-Bar fader, Reverse/Cancel transitions, and Overlays 1–4.
+- **Switcher & Overlays**: Cut, Cut Direct, QuickPlay, 23 transition effects, Transition 1–4, Preview/Program selection across Main and Mix 2–4, Fade to Black, T-Bar fader, Reverse/Cancel transitions, and Overlays 1–8.
 - **Audio Mixer**: Input mute, AFV, solo, absolute/step volume, bus routing (`M`, `A`–`G`), and Master / Bus A–G mute, solo, and volume.
 - **Outputs & Safety**: Recording start/stop/pause, Streaming (all or channels 1–3), External output, Virtual Camera, ISO Recorder (`MultiCorder`), Fullscreen 1 & 2, and Preflight readiness feedbacks/variables.
 - **Media, Replay, Titles, Data & PTZ**: Playback transport, playlist selection, Instant Replay marking/playback/banks/cameras, title animation phases, live data source row navigation/refresh, and PTZ movement/presets.

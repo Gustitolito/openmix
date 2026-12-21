@@ -75,7 +75,7 @@ export function getFeedbackDefinitions(state) {
 		overlay_state: {
 			type: 'boolean',
 			name: 'Overlay: Channel On-Air / Previewing',
-			description: 'Highlights when an overlay channel (1–4) is On-Air or Previewing.',
+			description: 'Highlights when an overlay channel (1–8) is On-Air or Previewing.',
 			defaultStyle: {
 				bgcolor: COLORS.RED,
 				color: COLORS.WHITE,
