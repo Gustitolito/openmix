@@ -670,6 +670,22 @@ pub enum CoreCommand {
     SetIsoRecorder {
         active: bool,
     },
+    SetMultiviewConfig {
+        config: crate::MultiviewConfig,
+    },
+    SetMultiviewLayout {
+        layout: crate::MultiviewLayout,
+    },
+    SetMultiviewCellOverride {
+        cell: u8,
+        source: crate::MultiviewCellSource,
+    },
+    SetIsoAudioBuses {
+        #[serde(default)]
+        audio_buses: Vec<AudioBusId>,
+        #[serde(default)]
+        per_input_audio_buses: BTreeMap<String, Vec<AudioBusId>>,
+    },
     SetIsoRecorderInputs {
         inputs: Vec<InputId>,
     },

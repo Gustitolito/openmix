@@ -759,6 +759,42 @@
         }
       ]
     },
+    "MultiviewLayout": {
+      "enum": ["TopPreviewProgram8", "TopPreviewProgram10", "TopPreviewProgram16", "TopPreviewProgram24", "Grid2x2", "Grid3x3", "Grid4x4", "Grid6x4", "PreviewProgramSplit", "ProgramOnly"]
+    },
+    "MultiviewCellSource": {
+      "oneOf": [
+        {"enum": ["Auto", "Program", "Preview", "Blank"]},
+        {"type": "object", "required": ["Input"], "properties": {"Input": {"$ref": "#/$defs/InputId"}}, "additionalProperties": false},
+        {"type": "object", "required": ["MixProgram"], "properties": {"MixProgram": {"$ref": "#/$defs/MixId"}}, "additionalProperties": false},
+        {"type": "object", "required": ["MixPreview"], "properties": {"MixPreview": {"$ref": "#/$defs/MixId"}}, "additionalProperties": false},
+        {"type": "object", "required": ["ReplayChannel"], "properties": {"ReplayChannel": {"$ref": "#/$defs/ReplayChannel"}}, "additionalProperties": false},
+        {"type": "object", "required": ["ReplayQuad"], "properties": {"ReplayQuad": {"$ref": "#/$defs/ReplayChannel"}}, "additionalProperties": false}
+      ]
+    },
+    "MultiviewConfig": {
+      "type": "object",
+      "properties": {
+        "layout": {"$ref": "#/$defs/MultiviewLayout", "default": "TopPreviewProgram8"},
+        "cell_overrides": {
+          "type": "object",
+          "propertyNames": {"pattern": "^(?:[1-9]|1[0-9]|2[0-6])$"},
+          "additionalProperties": {"$ref": "#/$defs/MultiviewCellSource"}
+        },
+        "show_labels": {"type": "boolean", "default": true},
+        "show_audio_meters": {"type": "boolean", "default": true},
+        "show_tally_borders": {"type": "boolean", "default": true},
+        "show_safe_guides": {"type": "boolean", "default": true},
+        "show_rundown": {"type": "boolean", "default": true},
+        "program_meter_bus": {"$ref": "#/$defs/AudioBusId", "default": "Master"}
+      }
+    },
+    "IsoAudioBusList": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/AudioBusId"},
+      "uniqueItems": true,
+      "maxItems": 8
+    },
     "OutputsConfigPreset": {
       "type": "object",
       "properties": {
@@ -775,6 +811,13 @@
         "iso_recorder_inputs": {
           "type": "array",
           "items": {"$ref": "#/$defs/InputId"}
+        },
+        "multiview": {"$ref": "#/$defs/MultiviewConfig"},
+        "audio_buses": {"$ref": "#/$defs/IsoAudioBusList"},
+        "per_input_audio_buses": {
+          "type": "object",
+          "propertyNames": {"pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+          "additionalProperties": {"$ref": "#/$defs/IsoAudioBusList"}
         },
         "fullscreen_source_1": {"$ref": "#/$defs/OutputRoutingSource"},
         "fullscreen_source_2": {"$ref": "#/$defs/OutputRoutingSource"},

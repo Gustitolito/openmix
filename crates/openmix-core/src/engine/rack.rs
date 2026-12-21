@@ -385,6 +385,20 @@ impl StudioEngine {
             .iso_recorder
             .selected_inputs
             .retain(|input| *input != id);
+        if outputs
+            .iso_recorder
+            .per_input_audio_buses
+            .remove(&id.to_string())
+            .is_some()
+        {
+            tx.event(StudioEventKind::IsoAudioBusesUpdated);
+        }
+        let overrides = &mut outputs.multiview.cell_overrides;
+        let old_len = overrides.len();
+        overrides.retain(|_, source| *source != crate::MultiviewCellSource::Input(id));
+        if overrides.len() != old_len {
+            tx.event(StudioEventKind::MultiviewConfigUpdated);
+        }
         for source in [
             &mut outputs.external.source,
             &mut outputs.fullscreen.source_1,

@@ -268,6 +268,7 @@ pub enum InputSettingsTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OutputSettingsTab {
+    Multiview,
     #[default]
     Streaming,
     Recording,

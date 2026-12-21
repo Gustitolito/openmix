@@ -18,6 +18,14 @@ pub(super) fn commands(r: &Resolve<'_>) -> Result<Vec<C>, ApiError> {
     let name = r.name;
     let state = &r.snapshot.outputs;
     Ok(vec![match name {
+        "SetMultiviewLayout" => {
+            let layout = openmix_core::MultiviewLayout::ALL
+                .into_iter()
+                .find(|layout| format!("{layout:?}").eq_ignore_ascii_case(r.value.trim()))
+                .ok_or_else(|| ApiError::invalid("Value", "expected a MultiView layout name"))?;
+            C::SetMultiviewLayout { layout }
+        }
+
         _ if name.ends_with("Recording") => C::SetRecording {
             active: active(name, state.recording.active),
         },

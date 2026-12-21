@@ -13,6 +13,8 @@ pub enum CoreError {
     ProtectedOutput,
     #[error("This input feeds a live output. Reroute it or stop the output before removal.")]
     ProtectedInput,
+    #[error("Stop ISO recording before changing its audio buses.")]
+    IsoAudioBusesActive,
     #[error("{0}")]
     Validation(String),
     #[error("input not found: {0}")]

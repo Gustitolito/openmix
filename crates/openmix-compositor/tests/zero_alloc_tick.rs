@@ -153,8 +153,8 @@ fn rundown_hud_fixture_state() -> (RundownState, [CueId; 3], RundownFault) {
     (state, [cue_unicode, cue_ascii, cue_untimed], fault)
 }
 
-fn seed_residency(plan: &mut CompositorPlan, ids: [InputId; 6]) {
-    for (handle, id) in (0..).zip(ids) {
+fn seed_residency(plan: &mut CompositorPlan, ids: &[InputId]) {
+    for (handle, &id) in (0..).zip(ids) {
         plan.set_residency(
             id,
             InputResidency {
@@ -177,14 +177,27 @@ fn seed_residency(plan: &mut CompositorPlan, ids: [InputId; 6]) {
 
 #[test]
 fn prepares_one_hundred_ticks_with_rundown_hud_and_long_titles_without_allocating() {
+    for layout in [
+        MultiviewLayout::TopPreviewProgram16,
+        MultiviewLayout::TopPreviewProgram24,
+        MultiviewLayout::Grid6x4,
+    ] {
+        assert_rundown_hud_zero_alloc(layout);
+    }
+}
+
+fn assert_rundown_hud_zero_alloc(layout: MultiviewLayout) {
     let mut studio = engine();
-    let ids = [1, 2, 3, 4, 5, 6].map(|n| media(&mut studio, n));
+    let ids: Vec<_> = (1..=24).map(|n| media(&mut studio, n)).collect();
     let mut snapshot = studio.snapshot();
+    for input in &mut snapshot.inputs {
+        Arc::make_mut(input).short_title = "Transmissão – Long Live Input É Label".repeat(3);
+    }
     for input in &mut snapshot.inputs[..2] {
         Arc::make_mut(input).layers.slots[9] = Some(LayerConfig::new(ids[4]));
     }
-    for (channel, id) in snapshot.overlays.iter_mut().zip(&ids[2..]) {
-        channel.input = Some(*id);
+    for channel in &mut snapshot.overlays {
+        channel.input = Some(ids[23]);
         channel.state = OverlayState::OnAir;
     }
     snapshot.mixes[0].active_transition = Some(transition(TransitionKind::Merge, ids[0], ids[1]));
@@ -196,7 +209,12 @@ fn prepares_one_hundred_ticks_with_rundown_hud_and_long_titles_without_allocatin
         height: 1080,
         readback_format: Some(ReadbackFormat::Nv12),
         multiview: MultiviewConfig {
-            layout: MultiviewLayout::TopPreviewProgram16,
+            layout,
+            cell_overrides: [(
+                layout.cell_count().to_string(),
+                openmix_compositor::MultiviewCellSource::Input(ids[23]),
+            )]
+            .into(),
             show_rundown: true,
             ..MultiviewConfig::default()
         },
@@ -211,10 +229,19 @@ fn prepares_one_hundred_ticks_with_rundown_hud_and_long_titles_without_allocatin
     };
     let mut plan = CompositorPlan::new(PlanConfig::from_compositor(&hd_config, 256));
     let mut baseline_plan = CompositorPlan::new(PlanConfig::from_compositor(&hidden_config, 256));
-    seed_residency(&mut plan, ids);
-    seed_residency(&mut baseline_plan, ids);
+    seed_residency(&mut plan, &ids);
+    seed_residency(&mut baseline_plan, &ids);
 
-    let meters = AudioMeterFrame::default();
+    let reading = openmix_core::StereoMeterReading {
+        peak_left: 0.9,
+        peak_right: 0.7,
+        ..Default::default()
+    };
+    let mut meters = AudioMeterFrame::default();
+    meters.buses.fill(reading);
+    meters
+        .inputs
+        .extend(ids.into_iter().map(|id| (id, reading)));
     let base_hud = baseline_plan.prepare_tick(&snapshot, &meters).hud_instances;
     assert!(plan.prepare_tick(&snapshot, &meters).hud_instances > base_hud);
 
@@ -252,7 +279,7 @@ fn prepares_one_hundred_ticks_with_rundown_hud_and_long_titles_without_allocatin
             let stats = black_box(plan.prepare_tick(&snapshot, &meters));
             assert_eq!(stats.dropped_draws, 0);
             assert!(stats.hud_instances > base_hud);
-            assert!(stats.hud_instances <= hud_capacity);
+            assert!(stats.hud_instances < hud_capacity);
             assert_eq!(stats.uniform_bytes % 256, 0);
         }
     });

@@ -79,10 +79,11 @@ pub use crate::input::{
     InputState, PlaybackState, PlaylistEntry, ScreenCaptureTarget, SourceHealth, StreamProtocol,
     TestPatternKind,
 };
+pub mod multiview;
 pub use crate::outputs::{
     DynamicSlotsState, ExternalOutputState, FullscreenState, IsoRecorderState, OutputRoutingSource,
     OutputsState, PlaylistSessionState, RecordingState, StreamChannelState, StreamStatus,
-    StreamingState, dynamic_inputs_serde,
+    StreamingState, dynamic_inputs_serde, iso_audio_buses_for_input, validate_iso_audio_buses,
 };
 pub use crate::overlay::{OverlayChannelState, OverlayLayout, OverlayState};
 pub use crate::preset::{
@@ -110,3 +111,4 @@ pub use crate::visual::{
     AspectFitMode, BorderConfig, ChromaKeyConfig, ColorCorrectionConfig, CropRect, LayerConfig,
     LayerStack, LumaKeyConfig, Transform2D3D, layer_slots_serde,
 };
+pub use multiview::{MultiviewCellSource, MultiviewConfig, MultiviewLayout};

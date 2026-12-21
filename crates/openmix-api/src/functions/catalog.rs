@@ -86,6 +86,7 @@ static CATALOG: std::sync::LazyLock<Vec<FunctionDefinition>> = std::sync::LazyLo
         Output [] StartVirtualCamera StopVirtualCamera ToggleVirtualCamera;
         Output [] StartRecording StopRecording StartStopRecording StartExternal StopExternal StartStopExternal StartIsoRecord StopIsoRecord StartStopIsoRecord StartMultiCorder StopMultiCorder StartStopMultiCorder Fullscreen FullscreenOn FullscreenOff Fullscreen2 Fullscreen2On Fullscreen2Off NextPlayListEntry PreviousPlayListEntry;
         Output [Value,Channel] StartStreaming StopStreaming StartStopStreaming;
+        Output [Value] SetMultiviewLayout;
         Output [Input,Value] SetOutputFullscreen SetOutputFullscreen2 SnapshotInput;
         Output [Value] StartPlayList StopPlayList SelectPlayList Snapshot;
         Dynamic [Value] SetDynamicInput1 SetDynamicInput2 SetDynamicInput3 SetDynamicInput4 SetDynamicValue1 SetDynamicValue2 SetDynamicValue3 SetDynamicValue4;

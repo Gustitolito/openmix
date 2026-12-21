@@ -616,9 +616,11 @@ impl Actor {
     }
 
     fn refresh_preflight(&self) {
-        self.gateway
-            .preflight
-            .refresh(self.gateway.snapshot(), self.gateway.outputs.load_full());
+        self.gateway.preflight.refresh(
+            self.gateway.snapshot(),
+            self.gateway.outputs.load_full(),
+            self.audio.clone(),
+        );
     }
 
     fn apply_relink(

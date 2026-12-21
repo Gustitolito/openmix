@@ -822,7 +822,7 @@ fn vid_13_disk_preflight_and_finalize() {
         disk.clone(),
         Some(events),
         false,
-        Some(0),
+        Some(Vec::new()),
     )
     .unwrap();
     assert_eq!(sink.check_disk().unwrap(), DiskAction::Continue);
@@ -1027,7 +1027,7 @@ fn vid_15_mkv_and_fragmented_mp4_survive_ungraceful_exit() {
             mock_disk(),
             None,
             false,
-            Some(0),
+            Some(Vec::new()),
         )
         .unwrap();
         let path = recorder.path().to_owned();
@@ -2164,4 +2164,90 @@ fn vid_22_playlist_per_entry_trim_audio_only_and_still_reconfig() {
     );
     assert!(max_sample_step(&pcm, 2) < 0.08);
     playlist.shutdown();
+}
+
+#[test]
+fn iso_muxes_ordered_stereo_bus_tracks_with_titles() {
+    use openmix_core::AudioBusId as Bus;
+
+    let Some(backend) = ffmpeg() else {
+        return;
+    };
+    let dir = Fixture::new();
+    let prod = production(FPS_30);
+    for container in [
+        RecordingContainer::Mkv,
+        RecordingContainer::Mov,
+        RecordingContainer::FragmentedMp4,
+    ] {
+        let mut manager = IsoRecorderManager::default();
+        let mut source = synthetic(TestPatternKind::MovingSweep, true, FPS_30);
+        let id = source.id();
+        let config = IsoRecorderConfig {
+            directory: dir.path().into(),
+            container,
+            video: software_video(),
+            include_input_audio: true,
+            include_master_audio_track: true,
+            audio_buses: vec![Bus::BusA],
+            per_input_audio_buses: [(id.to_string(), vec![Bus::BusG, Bus::Master, Bus::BusB])]
+                .into(),
+            ..IsoRecorderConfig::default()
+        };
+        manager
+            .add_with(
+                id,
+                1,
+                "Buses",
+                &config,
+                &prod,
+                backend.clone(),
+                mock_disk(),
+                None,
+            )
+            .unwrap();
+        let path = manager.path(id).unwrap().to_owned();
+        for index in 0..30 {
+            let frame = source.poll_frame(tick(index, FPS_30)).unwrap();
+            manager.push_frame(id, frame).unwrap();
+            for track in 0..4 {
+                manager
+                    .push_audio(id, track, &[0.0; 3200], index * 1600)
+                    .unwrap();
+            }
+        }
+        assert_eq!(manager.stop(), 1, "{container:?}");
+        let mut probe = std::process::Command::new(&backend.ffprobe);
+        let json = crate::ffmpeg::capture(
+            probe
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "a",
+                    "-show_streams",
+                    "-of",
+                    "json",
+                ])
+                .arg(&path),
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let probe: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        let tracks = probe["streams"].as_array().unwrap();
+        assert_eq!(tracks.len(), 4);
+        let metadata = if container == RecordingContainer::Mkv {
+            "title"
+        } else {
+            "handler_name"
+        };
+        for (track, title) in tracks
+            .iter()
+            .zip(["Input Audio", "Bus G", "Master", "Bus B"])
+        {
+            assert_eq!(track["channels"], 2);
+            assert_eq!(track["tags"][metadata], title, "{container:?}");
+        }
+    }
 }

@@ -109,6 +109,11 @@ impl StudioEngine {
                 let iso = &mut self.state.outputs.iso_recorder;
                 if iso.active != active {
                     iso.active = active;
+                    iso.start_revision = if active {
+                        self.state.revision.saturating_add(1)
+                    } else {
+                        0
+                    };
                     iso.elapsed_ms = 0;
                     self.timers.iso_us = 0;
                     tx.event(output_event(OutputEventKind::IsoRecorder { active }));
@@ -214,6 +219,70 @@ impl StudioEngine {
                 if playlist.current_item_index != index {
                     playlist.current_item_index = index;
                     tx.touch();
+                }
+            }
+            other => return self.dispatch_output_config(other, tx),
+        }
+        Ok(Dispatch::Handled)
+    }
+
+    fn dispatch_output_config(
+        &mut self,
+        cmd: CoreCommand,
+        tx: &mut Tx,
+    ) -> Result<Dispatch, CoreError> {
+        match cmd {
+            CoreCommand::SetMultiviewConfig { config } => {
+                config.validate(|id| self.require_input(id).map(|_| ()))?;
+                if config != self.state.outputs.multiview {
+                    self.state.outputs.multiview = config;
+                    tx.dirty();
+                    tx.event(StudioEventKind::MultiviewConfigUpdated);
+                }
+            }
+            CoreCommand::SetMultiviewLayout { layout } => {
+                if self.state.outputs.multiview.layout != layout {
+                    self.state.outputs.multiview.layout = layout;
+                    tx.dirty();
+                    tx.event(StudioEventKind::MultiviewConfigUpdated);
+                }
+            }
+            CoreCommand::SetMultiviewCellOverride { cell, source } => {
+                let mut config = self.state.outputs.multiview.clone();
+                if cell == 0 || usize::from(cell) > crate::multiview::MAX_CELLS {
+                    return Err(CoreError::InvalidParameter {
+                        field: "cell",
+                        detail: "expected cell index 1 through 26".into(),
+                    });
+                }
+                let key = cell.to_string();
+                if source == crate::MultiviewCellSource::Auto {
+                    config.cell_overrides.remove(&key);
+                } else {
+                    config.cell_overrides.insert(key, source);
+                }
+                return self.dispatch_output_config(CoreCommand::SetMultiviewConfig { config }, tx);
+            }
+            CoreCommand::SetIsoAudioBuses {
+                audio_buses,
+                per_input_audio_buses,
+            } => {
+                let iso = &self.state.outputs.iso_recorder;
+                if iso.audio_buses != audio_buses
+                    || iso.per_input_audio_buses != per_input_audio_buses
+                {
+                    if iso.active {
+                        return Err(CoreError::IsoAudioBusesActive);
+                    }
+                    for id in crate::validate_iso_audio_buses(&audio_buses, &per_input_audio_buses)?
+                    {
+                        self.require_input(id)?;
+                    }
+                    let iso = &mut self.state.outputs.iso_recorder;
+                    iso.audio_buses = audio_buses;
+                    iso.per_input_audio_buses = per_input_audio_buses;
+                    tx.dirty();
+                    tx.event(StudioEventKind::IsoAudioBusesUpdated);
                 }
             }
             other => return self.dispatch_dynamic(other, tx),

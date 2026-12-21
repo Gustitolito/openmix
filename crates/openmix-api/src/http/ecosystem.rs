@@ -9,7 +9,10 @@ use axum::{
     routing::{get, post},
 };
 use futures_util::stream;
+use openmix_core::{AudioBusId, CoreCommand, MultiviewConfig};
+use serde::Deserialize;
 use serde::{Serialize, de::DeserializeOwned};
+use std::collections::BTreeMap;
 
 use crate::{ApiError, HttpErrorMode, VirtualCameraConfig, server::ServerState};
 
@@ -22,6 +25,11 @@ pub(super) fn routes() -> Router<Arc<ServerState>> {
             get(status).post(configure),
         )
         .route("/api/v1/outputs/virtual-camera/stream.mjpeg", get(mjpeg))
+        .route(
+            "/api/v1/outputs/multiview",
+            get(multiview).post(set_multiview),
+        )
+        .route("/api/v1/outputs/iso/audio-buses", post(set_iso_audio_buses))
         .route("/api/v1/plugins", get(plugins))
         .route("/api/v1/plugins/rescan", post(rescan))
         .route("/api/v1/audio/applications", get(applications))
@@ -50,6 +58,43 @@ pub(super) fn reply<T: Serialize>(result: Result<T, ApiError>) -> Response {
         Ok(value) => ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response(),
         Err(err) => super::error(&err, HttpErrorMode::StrictSemantic, true),
     }
+}
+
+async fn multiview(State(state): State<Arc<ServerState>>) -> Response {
+    let snapshot = state.dispatcher().sink().snapshot();
+    reply(Ok(&snapshot.outputs.multiview))
+}
+
+async fn set_multiview(State(state): State<Arc<ServerState>>, request: Request) -> Response {
+    super::titles::execute(
+        &state,
+        read::<MultiviewConfig>(&state, request, None)
+            .await
+            .map(|config| CoreCommand::SetMultiviewConfig { config }),
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IsoAudioBuses {
+    #[serde(default)]
+    audio_buses: Vec<AudioBusId>,
+    #[serde(default)]
+    per_input_audio_buses: BTreeMap<String, Vec<AudioBusId>>,
+}
+
+async fn set_iso_audio_buses(State(state): State<Arc<ServerState>>, request: Request) -> Response {
+    super::titles::execute(
+        &state,
+        read::<IsoAudioBuses>(&state, request, None)
+            .await
+            .map(|body| CoreCommand::SetIsoAudioBuses {
+                audio_buses: body.audio_buses,
+                per_input_audio_buses: body.per_input_audio_buses,
+            }),
+    )
+    .await
 }
 
 async fn status(State(state): State<Arc<ServerState>>) -> Response {

@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use egui::Ui;
 use openmix_core::{
-    AudioBusId, CoreCommand, InputRecord, MixId, OutputRoutingSource, StreamProtocol, StreamStatus,
+    AudioBusId, CoreCommand, InputRecord, MixId, MultiviewCellSource as CellSource,
+    MultiviewLayout, OutputRoutingSource, ReplayChannel, StreamProtocol, StreamStatus,
     StudioSnapshot,
 };
 use openmix_i18n::Message;
@@ -30,11 +31,16 @@ impl StudioApp {
         snapshot: &StudioSnapshot,
         mut tab: OutputSettingsTab,
     ) {
+        let multiview_settings = translate(
+            Message::DesktopOutputConfig,
+            &[("output", tr(Message::DlgMultiview))],
+        );
         ui.horizontal_wrapped(|ui| {
             for (value, label) in [
                 (OutputSettingsTab::Streaming, tr(Message::Stream)),
                 (OutputSettingsTab::Recording, tr(Message::Record)),
                 (OutputSettingsTab::IsoRecord, tr(Message::DlgIsoRecord)),
+                (OutputSettingsTab::Multiview, multiview_settings.as_str()),
                 (
                     OutputSettingsTab::ExternalFullscreen,
                     tr(Message::DlgExternalFullscreen),
@@ -50,6 +56,10 @@ impl StudioApp {
             self.plugin_settings(ui);
             return;
         }
+        if tab == OutputSettingsTab::Multiview {
+            self.multiview_settings(ui, snapshot);
+            return;
+        }
         let mut config = self
             .output
             .take()
@@ -59,7 +69,9 @@ impl StudioApp {
             OutputSettingsTab::Recording => self.recording(ui, snapshot, &mut config),
             OutputSettingsTab::IsoRecord => self.iso(ui, snapshot, &mut config),
             OutputSettingsTab::ExternalFullscreen => self.external(ui, snapshot, &mut config),
-            OutputSettingsTab::Plugins => unreachable!("plugins have separate settings"),
+            OutputSettingsTab::Plugins | OutputSettingsTab::Multiview => {
+                unreachable!("this tab has separate settings")
+            }
         }
         ui.separator();
         ui.horizontal_wrapped(|ui| {
@@ -287,6 +299,87 @@ impl StudioApp {
         }
     }
 
+    fn multiview_settings(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot) {
+        let mut config = snapshot.outputs.multiview.clone();
+        choose(
+            ui,
+            Message::DlgMultiviewLayout,
+            &mut config.layout,
+            &MultiviewLayout::ALL,
+            multiview_layout_name,
+        );
+        ui.horizontal_wrapped(|ui| {
+            for (flag, label) in [
+                (&mut config.show_labels, Message::DlgMultiviewLabels),
+                (&mut config.show_audio_meters, Message::DlgMultiviewMeters),
+                (&mut config.show_tally_borders, Message::DlgMultiviewTally),
+                (
+                    &mut config.show_safe_guides,
+                    Message::DlgMultiviewSafeGuides,
+                ),
+                (&mut config.show_rundown, Message::DlgMultiviewRundown),
+            ] {
+                ui.checkbox(flag, tr(label));
+            }
+        });
+        if config != snapshot.outputs.multiview {
+            self.core(CoreCommand::SetMultiviewConfig {
+                config: config.clone(),
+            });
+        }
+
+        ui.collapsing(tr(Message::DlgMultiviewCellOverrides), |ui| {
+            for (index, cell) in (1_u8..).enumerate().take(config.layout.cell_count()) {
+                let current = config.cell_override(index);
+                let mut source = current;
+                let index = cell.to_string();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(translate(Message::DlgMultiviewCell, &[("cell", &index)]));
+                    egui::ComboBox::from_id_salt(("multiview_cell", cell))
+                        .width(190.0)
+                        .selected_text(cell_source_name(snapshot, current))
+                        .show_ui(ui, |ui| {
+                            for choice in [
+                                CellSource::Auto,
+                                CellSource::Program,
+                                CellSource::Preview,
+                                CellSource::Blank,
+                            ]
+                            .into_iter()
+                            .chain(
+                                [MixId::Mix2, MixId::Mix3, MixId::Mix4]
+                                    .into_iter()
+                                    .flat_map(|mix| {
+                                        [CellSource::MixProgram(mix), CellSource::MixPreview(mix)]
+                                    }),
+                            )
+                            .chain(ReplayChannel::ALL.into_iter().flat_map(|channel| {
+                                [
+                                    CellSource::ReplayChannel(channel),
+                                    CellSource::ReplayQuad(channel),
+                                ]
+                            }))
+                            .chain(
+                                snapshot
+                                    .inputs
+                                    .iter()
+                                    .map(|input| CellSource::Input(input.id)),
+                            ) {
+                                ui.selectable_value(
+                                    &mut source,
+                                    choice,
+                                    cell_source_name(snapshot, choice),
+                                );
+                            }
+                        });
+                });
+                if source != current {
+                    self.core(CoreCommand::SetMultiviewCellOverride { cell, source });
+                }
+            }
+        });
+    }
+
     fn iso(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, config: &mut OutputSinkConfig) {
         let iso = &mut config.iso_recorder;
         if directory(ui, &mut iso.directory) {
@@ -303,33 +396,25 @@ impl StudioApp {
             &mut iso.prefer_stream_copy,
             tr(Message::DlgPreferStreamCopy),
         );
-        ui.checkbox(
-            &mut iso.include_input_audio,
-            tr(Message::DlgRecordInputAudio),
-        );
-        ui.checkbox(
-            &mut iso.include_master_audio_track,
-            tr(Message::DlgRecordMasterReference),
-        );
+        ui.add_enabled_ui(!snapshot.outputs.iso_recorder.active, |ui| {
+            ui.checkbox(
+                &mut iso.include_input_audio,
+                tr(Message::DlgRecordInputAudio),
+            );
+            ui.add_enabled_ui(snapshot.outputs.iso_recorder.audio_buses.is_empty(), |ui| {
+                ui.checkbox(
+                    &mut iso.include_master_audio_track,
+                    tr(Message::DlgRecordMasterReference),
+                );
+            });
+        });
         encode_fields(ui, &mut iso.video);
         ui.separator();
         let mut inputs = snapshot.outputs.iso_recorder.selected_inputs.clone();
         let mut changed = false;
         for input in &snapshot.inputs {
             let mut selected = inputs.contains(&input.id);
-            if ui
-                .checkbox(
-                    &mut selected,
-                    translate(
-                        Message::DlgInputSlotTitle,
-                        &[
-                            ("slot", &input.slot.get().to_string()),
-                            ("title", &input.title),
-                        ],
-                    ),
-                )
-                .changed()
-            {
+            if ui.checkbox(&mut selected, input_label(input)).changed() {
                 if selected {
                     inputs.push(input.id);
                 } else {
@@ -338,9 +423,66 @@ impl StudioApp {
                 changed = true;
             }
         }
+        self.iso_audio_buses(ui, snapshot, &inputs, iso.include_master_audio_track);
         if changed {
             self.core(CoreCommand::SetIsoRecorderInputs { inputs });
         }
+    }
+
+    fn iso_audio_buses(
+        &mut self,
+        ui: &mut Ui,
+        snapshot: &StudioSnapshot,
+        inputs: &[openmix_core::InputId],
+        legacy_master: bool,
+    ) {
+        let iso = &snapshot.outputs.iso_recorder;
+        ui.collapsing(tr(Message::DlgIsoAudioBuses), |ui| {
+            if iso.active {
+                ui.label(tr(Message::DlgIsoAudioBusesActive));
+            }
+            ui.add_enabled_ui(!iso.active, |ui| {
+                let mut audio_buses = iso.audio_buses.clone();
+                let mut per_input_audio_buses = iso.per_input_audio_buses.clone();
+                bus_checkboxes(ui, &mut audio_buses);
+                ui.label(tr(Message::DlgIsoPerInputBuses));
+                for input in &snapshot.inputs {
+                    let key = input.id.to_string();
+                    if !inputs.contains(&input.id) && !per_input_audio_buses.contains_key(&key) {
+                        continue;
+                    }
+                    ui.push_id(input.id, |ui| {
+                        let mut override_enabled = per_input_audio_buses.contains_key(&key);
+                        if ui
+                            .checkbox(&mut override_enabled, input_label(input))
+                            .changed()
+                        {
+                            if override_enabled {
+                                let inherited = if audio_buses.is_empty() && legacy_master {
+                                    vec![AudioBusId::Master]
+                                } else {
+                                    audio_buses.clone()
+                                };
+                                per_input_audio_buses.insert(key.clone(), inherited);
+                            } else {
+                                per_input_audio_buses.remove(&key);
+                            }
+                        }
+                        if let Some(buses) = per_input_audio_buses.get_mut(&key) {
+                            bus_checkboxes(ui, buses);
+                        }
+                    });
+                }
+                if audio_buses != iso.audio_buses
+                    || per_input_audio_buses != iso.per_input_audio_buses
+                {
+                    self.core(CoreCommand::SetIsoAudioBuses {
+                        audio_buses,
+                        per_input_audio_buses,
+                    });
+                }
+            });
+        });
     }
 
     fn virtual_camera_panel(
@@ -599,6 +741,90 @@ fn encode_fields(ui: &mut Ui, video: &mut VideoEncodeSettings) {
     }
     if let RateControlMode::Crf { crf } = &mut video.rate_control {
         ui.add(egui::DragValue::new(crf).range(0..=51).prefix("CRF "));
+    }
+}
+
+fn bus_checkboxes(ui: &mut Ui, buses: &mut Vec<AudioBusId>) {
+    ui.horizontal_wrapped(|ui| {
+        for bus in AudioBusId::ALL {
+            let mut selected = buses.contains(&bus);
+            if ui
+                .checkbox(&mut selected, crate::mixer::bus_name(bus))
+                .changed()
+            {
+                if selected {
+                    buses.push(bus);
+                } else {
+                    buses.retain(|&value| value != bus);
+                }
+            }
+        }
+    });
+}
+
+fn input_label(input: &InputRecord) -> String {
+    translate(
+        Message::DlgInputSlotTitle,
+        &[
+            ("slot", &input.slot.get().to_string()),
+            ("title", &input.title),
+        ],
+    )
+}
+
+fn multiview_layout_name(layout: MultiviewLayout) -> String {
+    use MultiviewLayout as L;
+    match layout {
+        L::TopPreviewProgram8
+        | L::TopPreviewProgram10
+        | L::TopPreviewProgram16
+        | L::TopPreviewProgram24 => translate(
+            Message::DlgMultiviewTop,
+            &[("count", &(layout.cell_count() - 2).to_string())],
+        ),
+        L::Grid2x2 | L::Grid3x3 | L::Grid4x4 | L::Grid6x4 => {
+            let (columns, rows) = match layout {
+                L::Grid2x2 => ("2", "2"),
+                L::Grid3x3 => ("3", "3"),
+                L::Grid4x4 => ("4", "4"),
+                _ => ("6", "4"),
+            };
+            translate(
+                Message::DlgMultiviewGrid,
+                &[
+                    ("columns", columns),
+                    ("rows", rows),
+                    ("count", &layout.cell_count().to_string()),
+                ],
+            )
+        }
+        L::PreviewProgramSplit => tr(Message::DlgMultiviewSplit).into(),
+        L::ProgramOnly => tr(Message::DlgMultiviewProgramOnly).into(),
+    }
+}
+
+fn cell_source_name(snapshot: &StudioSnapshot, source: CellSource) -> String {
+    match source {
+        CellSource::Auto => tr(Message::DlgMultiviewAuto).into(),
+        CellSource::Blank => tr(Message::DlgMultiviewBlank).into(),
+        CellSource::Program => tr(Message::DlgMultiviewProgram).into(),
+        CellSource::Preview => tr(Message::DlgMultiviewPreview).into(),
+        CellSource::Input(id) => snapshot
+            .input_by_id(id)
+            .map_or_else(String::new, input_label),
+        CellSource::MixProgram(mix) => {
+            translate(Message::DlgMultiviewMixProgram, &[("mix", &mix_name(mix))])
+        }
+        CellSource::MixPreview(mix) => {
+            translate(Message::DlgMultiviewMixPreview, &[("mix", &mix_name(mix))])
+        }
+        CellSource::ReplayChannel(channel) => {
+            translate(Message::DlgMultiviewReplay, &[("channel", channel.label())])
+        }
+        CellSource::ReplayQuad(channel) => translate(
+            Message::DlgMultiviewReplayQuad,
+            &[("channel", channel.label())],
+        ),
     }
 }
 

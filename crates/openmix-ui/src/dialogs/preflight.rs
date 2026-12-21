@@ -217,6 +217,9 @@ impl StudioApp {
 }
 
 fn details(ui: &mut Ui, check: &Check) {
+    if let Some(bus) = check.details.audio_bus {
+        ui.label(crate::mixer::bus_name(bus));
+    }
     if let Some(bytes) = check.details.available_bytes {
         ui.label(format(
             M::PreflightAvailableSpace,
@@ -270,6 +273,8 @@ const fn check_message(code: CheckCode) -> M {
         C::DeviceBusy => M::PreflightDeviceBusy,
         C::DevicePermissionDenied => M::PreflightDevicePermission,
         C::DeviceUnknown => M::PreflightDeviceUnknown,
+        C::AudioBusAvailable => M::PreflightAudioBusAvailable,
+        C::AudioBusUnavailable => M::PreflightAudioBusUnavailable,
         C::DestinationWritable => M::PreflightDiskWritable,
         C::DestinationInaccessible => M::PreflightDiskInaccessible,
         C::DiskLow => M::PreflightDiskLow,
