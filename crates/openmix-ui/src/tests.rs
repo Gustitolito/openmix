@@ -464,6 +464,64 @@ fn replay_entry_points_create_inputs_and_select_the_on_air_channel() {
 }
 
 #[test]
+fn replay_quad_toggles_the_selected_channel_and_selects_a_quadrant() {
+    let (mut h, mut studio, _) = replay_studio();
+    add_replay_channel(&mut h, &mut studio, ReplayChannel::B);
+    h.press_control("Replay");
+    h.press_control("Channel B");
+    h.apply_commands(&mut studio);
+    h.press_control("Quad View");
+    assert_eq!(
+        h.apply_commands(&mut studio),
+        [CoreCommand::ReplaySetQuadView {
+            channel: ReplayChannel::B,
+            enabled: true,
+        }]
+    );
+    assert!(studio.state().replay.channels[1].quad_view);
+    assert!(!studio.state().replay.channels[0].quad_view);
+    h.press_control("Cam 4");
+    assert_eq!(
+        h.apply_commands(&mut studio),
+        [CoreCommand::ReplayChannelSelectCamera {
+            channel: ReplayChannel::B,
+            camera: 3,
+        }]
+    );
+}
+
+#[test]
+fn configuration_history_toolbar_and_keyboard_use_the_snapshot() {
+    let mut h = Harness::new(0);
+    h.key(Key::Z, Modifiers::CTRL);
+    assert_eq!(h.take(), []);
+    {
+        let mut state = h.backend.snapshot.lock().unwrap();
+        state.history.can_undo = true;
+        state.history.can_redo = true;
+    }
+    h.idle();
+    h.press_control("Undo");
+    assert_eq!(h.take(), [CoreCommand::Undo]);
+    h.key(Key::Y, Modifiers::CTRL);
+    assert_eq!(h.take(), [CoreCommand::Redo]);
+    h.key(
+        Key::Z,
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::NONE
+        },
+    );
+    assert_eq!(h.take(), [CoreCommand::Redo]);
+
+    h.key(Key::F, Modifiers::CTRL);
+    assert!(h.ctx.egui_wants_keyboard_input());
+    h.key(Key::Z, Modifiers::CTRL);
+    assert_eq!(h.take(), []);
+}
+
+#[test]
 fn replay_setup_applies_config_and_directory_and_draws_labels() {
     let (mut h, mut studio, camera) = replay_studio();
     add_replay_channel(&mut h, &mut studio, ReplayChannel::B);

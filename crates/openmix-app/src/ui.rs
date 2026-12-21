@@ -309,17 +309,19 @@ impl UiBackend for AppUiBackend {
 
     fn request_file_dialog(&self, request: FileDialogRequest) {
         if let Some(ctx) = self.context.lock().clone() {
-            let directory = matches!(
-                request.kind,
-                openmix_ui::FileDialogKind::SelectReplayDirectory
-                    | openmix_ui::FileDialogKind::ExportReplayClip { .. }
-            )
-            .then(|| {
-                let snapshot = self.snapshot();
-                let path = &snapshot.replay.config.storage_directory;
-                (!path.is_empty()).then(|| PathBuf::from(path))
-            })
-            .flatten();
+            use openmix_ui::FileDialogKind as Kind;
+            let snapshot = self.snapshot();
+            let config = &snapshot.replay.config;
+            let directory = match request.kind {
+                Kind::SelectReplayCameraDirectory { camera } => {
+                    config.storage_directory_for_camera(camera)
+                }
+                Kind::SelectReplayDirectory | Kind::ExportReplayClip { .. } => {
+                    config.storage_directory.trim()
+                }
+                _ => "",
+            };
+            let directory = (!directory.is_empty()).then(|| PathBuf::from(directory));
             let receiver = spawn_file_dialog_in(request.clone(), ctx, directory);
             self.dialogs.lock().push((request, receiver));
         }

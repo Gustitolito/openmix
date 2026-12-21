@@ -1,5 +1,7 @@
 //! Replay preferences, session highlights, dual transports and media telemetry.
 use crate::{CoreError, InputId, ReplayEventId, TransitionKind};
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 pub const MAX_REPLAY_CAMERAS: usize = 4;
 pub const MAX_REPLAY_BANKS: usize = 8;
@@ -81,6 +83,8 @@ pub struct ReplayConfig {
     /// Directory for `.omxr` rolling segments when `storage_mode == Disk` (and default export folder).
     #[serde(default)]
     pub storage_directory: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub camera_storage_directories: BTreeMap<String, String>,
     /// Target rolling window in seconds (`5..=600`, default `60`).
     #[serde(default = "default_buffer_seconds")]
     pub buffer_seconds: u32,
@@ -159,6 +163,8 @@ pub struct ReplayEvent {
 pub struct ReplayChannelState {
     pub channel: ReplayChannel,
     pub playing: bool,
+    #[serde(default)]
+    pub quad_view: bool,
     /// When true, playhead tracks the live rolling buffer edge.
     pub live_follow: bool,
     pub looping: bool,
@@ -295,6 +301,7 @@ impl Default for ReplayConfig {
             camera_inputs: [None; 4],
             storage_mode: ReplayStorageMode::default(),
             storage_directory: String::new(),
+            camera_storage_directories: BTreeMap::new(),
             buffer_seconds: default_buffer_seconds(),
             max_memory_mb: default_max_memory_mb(),
             min_free_disk_mb: default_min_free_disk_mb(),
@@ -330,6 +337,21 @@ impl Default for ReplayState {
 }
 
 impl ReplayChannel {
+    /// Internal frame target shared by the Replay worker and the compositor.
+    #[must_use]
+    pub const fn quad_surface_id(self) -> InputId {
+        InputId(uuid::Uuid::from_u128(
+            0x4f70_656e_4d69_7800_0052_6570_6c61_7900 + self.index() as u128,
+        ))
+    }
+
+    #[must_use]
+    pub fn from_quad_surface_id(id: InputId) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|channel| channel.quad_surface_id() == id)
+    }
+
     pub const ALL: [Self; 2] = [Self::A, Self::B];
     #[must_use]
     pub const fn index(self) -> usize {
@@ -351,6 +373,7 @@ fn default_channels() -> [ReplayChannelState; 2] {
     ReplayChannel::ALL.map(|channel| ReplayChannelState {
         channel,
         playing: false,
+        quad_view: false,
         live_follow: true,
         looping: false,
         active_camera: 0,
@@ -364,8 +387,69 @@ fn default_channels() -> [ReplayChannelState; 2] {
         pending_step_frames: 0,
     })
 }
+fn valid_storage_directory(path: &str) -> bool {
+    let path = path.trim();
+    let rest = if path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && path.as_bytes().get(1) == Some(&b':')
+        && path
+            .as_bytes()
+            .get(2)
+            .is_some_and(|b| matches!(b, b'/' | b'\\'))
+    {
+        &path[2..]
+    } else {
+        path
+    };
+    !rest.contains(['\0', ':'])
+        && !path.starts_with("\\\\?\\")
+        && !path.starts_with("\\\\.\\")
+        && !rest.split(['/', '\\']).any(|part| {
+            let trimmed = part.trim_end_matches(' ');
+            trimmed == ".."
+                || trimmed
+                    .trim_end_matches('.')
+                    .eq_ignore_ascii_case(".openmix-recovery-v1")
+        })
+}
+
 impl ReplayConfig {
+    #[must_use]
+    pub fn storage_directory_for_camera(&self, camera_1_based: u8) -> &str {
+        ["1", "2", "3", "4"]
+            .get(usize::from(camera_1_based).wrapping_sub(1))
+            .and_then(|key| self.camera_storage_directories.get(*key))
+            .map(|path| path.trim())
+            .filter(|path| !path.is_empty())
+            .unwrap_or(&self.storage_directory)
+    }
+
+    /// Checks a resolved destination before opening or probing a replay directory.
+    #[must_use]
+    pub fn is_safe_resolved_storage_directory(path: &std::path::Path) -> bool {
+        let path = path.to_string_lossy();
+        // Windows canonicalization adds an extended-length prefix to local paths.
+        let local = path.strip_prefix(r"\\?\").unwrap_or(&path);
+        valid_storage_directory(local) && !local.starts_with("UNC\\")
+    }
+
     pub fn validate(&self) -> Result<(), CoreError> {
+        if !valid_storage_directory(&self.storage_directory) {
+            return Err(CoreError::Validation(
+                "invalid replay storage directory".into(),
+            ));
+        }
+        for (camera, path) in &self.camera_storage_directories {
+            if !matches!(camera.as_str(), "1" | "2" | "3" | "4") {
+                return Err(CoreError::Validation(
+                    "invalid replay storage camera".into(),
+                ));
+            }
+            if !valid_storage_directory(path) {
+                return Err(CoreError::Validation(
+                    "invalid replay storage directory".into(),
+                ));
+            }
+        }
         if !(MIN_BUFFER_SECONDS..=MAX_BUFFER_SECONDS).contains(&self.buffer_seconds) {
             return Err(CoreError::Validation(
                 "invalid replay buffer_seconds".into(),

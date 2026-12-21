@@ -143,7 +143,14 @@ fn check_recording(config: &ReplayConfig) -> Result<(), CoreError> {
     if config.camera_inputs == [None; 4] {
         return Err(invalid("assign a replay camera first"));
     }
-    if config.storage_mode == ReplayStorageMode::Disk && config.storage_directory.trim().is_empty()
+    if config.storage_mode == ReplayStorageMode::Disk
+        && (1_u8..=4).zip(config.camera_inputs).any(|(camera, input)| {
+            input.is_some()
+                && config
+                    .storage_directory_for_camera(camera)
+                    .trim()
+                    .is_empty()
+        })
     {
         return Err(invalid("missing replay storage directory"));
     }
@@ -169,6 +176,9 @@ impl StudioEngine {
                 }
                 if r.recording {
                     check_recording(&config)?;
+                }
+                if r.config == config {
+                    return Ok(Dispatch::Handled);
                 }
                 r.config = config;
                 tx.dirty();
@@ -324,6 +334,13 @@ impl StudioEngine {
                 c.seek(end, 0);
                 c.live_follow = true;
                 c.speed = 1.0;
+            }
+            C::ReplaySetQuadView { channel, enabled } => {
+                if channels[channel.index()].quad_view != enabled {
+                    channels[channel.index()].quad_view = enabled;
+                    tx.event(E::ReplayUpdated);
+                }
+                return Ok(Dispatch::Handled);
             }
             C::ReplayChannelSetLoop { channel, enabled } => {
                 channels[channel.index()].looping = enabled;

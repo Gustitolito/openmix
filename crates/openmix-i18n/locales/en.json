@@ -1,4 +1,12 @@
 {
+  "panelReplayQuadView": "Quad View",
+  "panelReplayCameraDirectory": "{camera} storage directory",
+  "panelReplayUseDefault": "Use default",
+  "desktopHistoryConflict": "This edit cannot be restored while it conflicts with the current studio.",
+  "desktopUndo": "Undo",
+  "desktopRedo": "Redo",
+  "desktopHistoryAction": "{shortcut} - {action}",
+  "preflightReplayStorage": "Replay storage",
   "active": "Active",
   "afv": "Audio follows video",
   "air": "ON AIR",

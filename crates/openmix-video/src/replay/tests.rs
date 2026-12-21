@@ -476,3 +476,120 @@ fn jpeg_workers_drop_when_backlogged_and_release_pool_slabs() {
         assert!(pixels[0].abs_diff(200) < 5);
     }
 }
+
+#[test]
+fn quad_samples_each_lane_at_the_same_playhead_and_marks_the_selected_camera() {
+    let hub = Arc::new(ReplayHub::default());
+    let mut state = ReplayState::default();
+    state.config.camera_inputs = [
+        Some(InputId::new()),
+        Some(InputId::new()),
+        None,
+        Some(InputId::new()),
+    ];
+    state.channels[1].quad_view = true;
+    state.channels[1].live_follow = false;
+    state.channels[1].active_camera = 1;
+    state.channels[1].position_ms = 100;
+    {
+        let mut store = hub.store.lock();
+        for (camera, value) in [(0, 25), (1, 50), (2, 75)] {
+            put(&mut store, &state, camera, 0, value);
+            put(&mut store, &state, camera, 100, value + 10);
+            put(&mut store, &state, camera, 200, value + 20);
+        }
+    }
+    hub.state.store(Arc::new(state));
+    let mut source = ReplaySource::new(
+        InputId::new(),
+        ReplayChannel::B,
+        hub,
+        Arc::new(FrameBufferPool::default()),
+        ProductionSettings {
+            width: 8,
+            height: 8,
+            ..ProductionSettings::default()
+        },
+        None,
+    );
+    let frame = source.poll_frame(tick()).unwrap();
+    assert_eq!((frame.width, frame.height), (8, 8));
+    let mut pixels = Vec::new();
+    frame
+        .cpu_planes()
+        .unwrap()
+        .write_tight(&mut pixels)
+        .unwrap();
+    let pixel = |x: usize, y: usize| &pixels[(y * 8 + x) * 4..][..4];
+    assert_eq!(pixel(2, 2), [35, 35, 35, 255]);
+    assert_eq!(pixel(6, 2), [60, 60, 60, 255]);
+    assert_eq!(pixel(4, 0), [100, 166, 184, 255]);
+    assert_eq!(pixel(0, 0), [35, 35, 35, 255]);
+    assert_eq!(pixel(2, 6), [16, 19, 24, 255]);
+    assert_eq!(pixel(6, 6), [16, 19, 24, 255]);
+}
+
+#[test]
+fn disk_lanes_use_camera_directories_and_rotate_independently() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = ["default", "second", "third"].map(|name| root.path().join(name));
+    for dir in &dirs {
+        fs::create_dir(dir).unwrap();
+    }
+    let mut state = ReplayState::default();
+    state.config.storage_mode = ReplayStorageMode::Disk;
+    state.config.storage_directory = dirs[0].to_string_lossy().into_owned();
+    state
+        .config
+        .camera_storage_directories
+        .insert("2".into(), dirs[1].to_string_lossy().into_owned());
+    state
+        .config
+        .camera_storage_directories
+        .insert("4".into(), dirs[2].to_string_lossy().into_owned());
+    state.config.min_free_disk_mb = 256;
+    state.config.buffer_seconds = 5;
+    let mut store = Store::default();
+    for (camera, value) in (0..4).zip(10_u8..14) {
+        put(&mut store, &state, camera, 0, value);
+        put(&mut store, &state, camera, 5_000, value);
+    }
+    let target = |camera| &dirs[[0, 1, 0, 2][camera]];
+    for camera in 0..4 {
+        assert!(
+            target(camera)
+                .join(format!("replay_cam{camera}_seg_000000.omxr"))
+                .exists()
+        );
+        assert!(
+            target(camera)
+                .join(format!("replay_cam{camera}_seg_000001.omxr"))
+                .exists()
+        );
+    }
+    for camera in 0..4 {
+        put(&mut store, &state, camera, 11_000, 30);
+    }
+    for camera in 0..4 {
+        assert!(
+            !target(camera)
+                .join(format!("replay_cam{camera}_seg_000000.omxr"))
+                .exists()
+        );
+        assert!(
+            !target(camera)
+                .join(format!("replay_cam{camera}_seg_000001.omxr"))
+                .exists()
+        );
+        assert!(
+            target(camera)
+                .join(format!("replay_cam{camera}_seg_000002.omxr"))
+                .exists()
+        );
+    }
+    drop(store);
+    assert!(
+        dirs.iter()
+            .all(|dir| fs::read_dir(dir).unwrap().next().is_none())
+    );
+}

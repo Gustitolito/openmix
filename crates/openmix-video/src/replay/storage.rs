@@ -56,6 +56,23 @@ impl Entry {
     pub fn decode(&self) -> io::Result<Vec<u8>> {
         self.format.decode(&self.video.read()?)
     }
+    pub fn read_video<'a>(&'a self, scratch: &'a mut Vec<u8>) -> io::Result<&'a [u8]> {
+        match &self.video {
+            Payload::Ram(bytes) => Ok(bytes),
+            Payload::Disk {
+                segment,
+                offset,
+                len,
+            } => {
+                let mut file = File::open(&segment.0)?;
+                file.seek(SeekFrom::Start(*offset))?;
+                scratch.resize(*len as usize, 0);
+                file.read_exact(scratch)?;
+                Ok(scratch)
+            }
+        }
+    }
+
     pub fn pcm(&self) -> io::Result<Vec<f32>> {
         Ok(self
             .audio
@@ -96,6 +113,14 @@ struct DiskLaneStore {
     writer: Option<Writer>,
     seq: u64,
 }
+fn lane_directory(config: &ReplayConfig, camera: usize) -> &Path {
+    Path::new(
+        config
+            .storage_directory_for_camera(u8::try_from(camera + 1).expect("replay lane"))
+            .trim(),
+    )
+}
+
 impl DiskLaneStore {
     fn open(
         &mut self,
@@ -104,8 +129,11 @@ impl DiskLaneStore {
         format: Format,
         cfg: &ReplayConfig,
     ) -> io::Result<u64> {
-        let dir = Path::new(&cfg.storage_directory);
+        let dir = lane_directory(cfg, camera);
         if !dir.is_dir() {
+            return Err(io::Error::other("invalid replay storage directory"));
+        }
+        if !ReplayConfig::is_safe_resolved_storage_directory(&dir.canonicalize()?) {
             return Err(io::Error::other("invalid replay storage directory"));
         }
         let free = fs2::available_space(dir)?;
@@ -158,6 +186,11 @@ impl Lane {
         let i = self.index.partition_point(|e| e.ms <= ms).saturating_sub(1);
         Some((self.index.get(i)?.clone(), self.index.get(i + 1).cloned()))
     }
+    pub fn quad_around(&self, ms: u64) -> Option<(Entry, Option<Entry>)> {
+        self.index.front().filter(|entry| entry.ms <= ms)?;
+        self.around(ms)
+    }
+
     pub fn step(&self, ms: u64, delta: i32) -> u64 {
         let i = if delta < 0 {
             self.index.partition_point(|e| e.ms < ms)
@@ -266,7 +299,7 @@ impl Store {
                 if disk.writer.as_ref().is_none_or(|w| {
                     ms.saturating_sub(w.start) >= 5000
                         || w.format != format
-                        || w.segment.0.parent() != Some(Path::new(&cfg.storage_directory))
+                        || w.segment.0.parent() != Some(lane_directory(cfg, camera))
                 }) {
                     self.status.storage_limit_bytes = self
                         .status
@@ -332,6 +365,11 @@ impl Store {
             s.storage_limit_bytes = limit;
         }
         let cutoff = s.buffer_end_ms.saturating_sub(window);
+        for lane in &mut self.lanes {
+            if lane.index.back().is_some_and(|entry| entry.ms < cutoff) {
+                lane.disk.writer = None;
+            }
+        }
         loop {
             let pressure = limit != 0 && self.ram_bytes > limit;
             let Some((camera, (start, end))) = self

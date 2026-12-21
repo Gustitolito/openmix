@@ -91,7 +91,9 @@ static CATALOG: std::sync::LazyLock<Vec<FunctionDefinition>> = std::sync::LazyLo
         Output [Value] StartPlayList StopPlayList SelectPlayList Snapshot;
         Dynamic [Value] SetDynamicInput1 SetDynamicInput2 SetDynamicInput3 SetDynamicInput4 SetDynamicValue1 SetDynamicValue2 SetDynamicValue3 SetDynamicValue4;
         Preset [Value] OpenPreset SavePreset;
-        Preset [] ResetStudio;
+        Preset [] ResetStudio UndoConfig RedoConfig;
+        Replay [Channel] ReplayToggleQuadView;
+        Replay [Channel,Value] ReplaySetQuadView;
         Automation [] ClearPendingTriggers RundownGo RundownHold RundownHoldOn RundownHoldOff RundownAutoAdvance RundownAutoAdvanceOn RundownAutoAdvanceOff RundownStop;
         Automation [Value] RundownSkip RundownSelectNext;
     }

@@ -29,6 +29,21 @@ use crate::plan::{
 };
 use crate::uniforms::{HudInstanceRecord, NormalizeUniforms, source_mode};
 
+fn quad_requested(snapshot: &StudioSnapshot, id: InputId) -> bool {
+    openmix_core::ReplayChannel::from_quad_surface_id(id)
+        .is_some_and(|channel| snapshot.wants_replay_quad(channel) && !snapshot.contains_input(id))
+}
+
+// Newest frame with pts <= deadline. Latest arrival wins equal PTS.
+fn newest_ready_frame(queue: &VecDeque<StagedFrame>, deadline: u64) -> Option<usize> {
+    queue
+        .iter()
+        .enumerate()
+        .filter(|(_, frame)| frame.pts_ns <= deadline)
+        .max_by_key(|(_, frame)| frame.pts_ns)
+        .map(|(index, _)| index)
+}
+
 /// Queued frames retained per input.
 const MAX_STAGED_FRAMES: usize = 8;
 /// Bind-group cache bound before it is flushed.
@@ -734,11 +749,12 @@ impl CompositorContext {
                 .inputs
                 .entries()
                 .filter(|(_, entry)| {
-                    !snapshot
-                        .inputs
-                        .iter()
-                        .take(self.config.max_inputs_capacity)
-                        .any(|record| record.id == entry.id)
+                    !quad_requested(snapshot, entry.id)
+                        && !snapshot
+                            .inputs
+                            .iter()
+                            .take(self.config.max_inputs_capacity)
+                            .any(|record| record.id == entry.id)
                 })
                 .map(|(_, entry)| entry.id),
         );
@@ -752,24 +768,19 @@ impl CompositorContext {
         let thumb = [self.config.thumbnail_width, self.config.thumbnail_height];
         let mut uploaded = 0;
         for (&id, queue) in &mut self.staged {
-            if !snapshot
-                .inputs
-                .iter()
-                .take(self.config.max_inputs_capacity)
-                .any(|record| record.id == id)
+            let quad = quad_requested(snapshot, id);
+            if !quad
+                && !snapshot
+                    .inputs
+                    .iter()
+                    .take(self.config.max_inputs_capacity)
+                    .any(|record| record.id == id)
             {
                 continue;
             }
-            // Newest frame with pts <= deadline (latest arrival wins equal PTS).
-            let mut chosen: Option<usize> = None;
-            for (i, frame) in queue.iter().enumerate() {
-                if frame.pts_ns <= deadline
-                    && chosen.is_none_or(|c| frame.pts_ns >= queue[c].pts_ns)
-                {
-                    chosen = Some(i);
-                }
-            }
-            let Some(chosen) = chosen else { continue };
+            let Some(chosen) = newest_ready_frame(queue, deadline) else {
+                continue;
+            };
             let frame = queue.remove(chosen).expect("selected frame is queued");
             queue.retain_mut(|pending| {
                 if pending.pts_ns > deadline {
@@ -790,6 +801,13 @@ impl CompositorContext {
                 self.spare_buffers.extend(frame.planes);
                 continue;
             }
+            // Quad frames use the uploaded plane for UI and a same-size normalization
+            // target for MultiView. Their unused rack textures need only a single texel.
+            let (canvas, thumb) = if quad {
+                ([1, 1], [1, 1])
+            } else {
+                (canvas, thumb)
+            };
             let (handle, created) = self
                 .resources
                 .inputs
@@ -887,6 +905,30 @@ impl CompositorContext {
                 handle,
                 norm_extent(&record.source, resident, canvas),
             );
+        }
+        for channel in openmix_core::ReplayChannel::ALL {
+            let id = channel.quad_surface_id();
+            if !quad_requested(snapshot, id) {
+                continue;
+            }
+            if let Some(handle) = self.resources.inputs.handle(id)
+                && let Some(entry) = self.resources.inputs.entry_mut(handle)
+            {
+                let display = entry
+                    .planes
+                    .as_ref()
+                    .and_then(|slab| slab.planes.first())
+                    .map(|plane| plane.id);
+                if entry.display_plane_id != display {
+                    entry.display_plane_id = display;
+                    self.surfaces_dirty = true;
+                }
+                if let ResidentSource::Frames { width, height, .. } = entry.resident {
+                    self.resources
+                        .inputs
+                        .ensure_norm(&self.device, handle, Some([width, height]));
+                }
+            }
         }
         for (handle, entry) in self.resources.inputs.entries() {
             self.plan.set_residency(

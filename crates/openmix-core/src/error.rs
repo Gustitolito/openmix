@@ -9,6 +9,8 @@ use crate::preset::PresetFormat;
 /// and emit zero events or audio deltas.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum CoreError {
+    #[error("{0}")]
+    Conflict(String),
     #[error("Stop the active outputs before replacing this session.")]
     ProtectedOutput,
     #[error("This input feeds a live output. Reroute it or stop the output before removal.")]

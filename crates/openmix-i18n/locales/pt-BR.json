@@ -1,4 +1,12 @@
 {
+  "panelReplayQuadView": "Visão em quatro ângulos",
+  "panelReplayCameraDirectory": "Pasta de armazenamento da {camera}",
+  "panelReplayUseDefault": "Usar padrão",
+  "desktopHistoryConflict": "Esta edição não pode ser restaurada enquanto houver conflito com o estúdio atual.",
+  "desktopUndo": "Desfazer",
+  "desktopRedo": "Refazer",
+  "desktopHistoryAction": "{shortcut} - {action}",
+  "preflightReplayStorage": "Armazenamento do Replay",
   "active": "Ativa",
   "afv": "Áudio segue vídeo",
   "air": "NO AR",

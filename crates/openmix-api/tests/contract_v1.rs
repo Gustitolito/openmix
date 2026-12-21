@@ -133,7 +133,7 @@ async fn version_and_health_preserve_auth_and_advertise_the_contract() {
                 "switcher", "overlays", "extended_overlays", "audio_mixer", "recording", "iso_recording", "streaming",
                 "openmix_call", "fullscreen_outputs", "web_controller", "animated_titles",
                 "live_data_sources", "instant_replay", "virtual_camera", "web_browser", "ptz",
-                "media_plugins", "app_audio", "media_trim", "media_cues", "rundown", "multiview_24", "iso_audio_buses",
+                "media_plugins", "app_audio", "media_trim", "media_cues", "rundown", "multiview_24", "iso_audio_buses", "replay_quad_view", "config_history",
             ],
         })
     );
@@ -225,6 +225,79 @@ async fn state_cache_errors_and_catalog_keep_their_wire_shape() {
         assert!(names.contains(format!("PreviewOverlayInput{channel}").as_str()));
         assert!(names.contains(format!("Stinger{channel}").as_str()));
     }
+    for name in [
+        "UndoConfig",
+        "RedoConfig",
+        "ReplaySetQuadView",
+        "ReplayToggleQuadView",
+    ] {
+        assert!(names.contains(name));
+    }
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn replay_quad_and_history_are_additive_v1_operations() {
+    let fixture = Fixture::start().await;
+    let addr = fixture.server.http_addr;
+    let headers = format!("{AUTH}Content-Type: application/json\r\n");
+    let response = http(
+        addr,
+        "POST",
+        "/api/v1/replay/config",
+        &headers,
+        r#"{"camera_storage_directories":{"2":"replay-secondary"}}"#,
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    let response = http(
+        addr,
+        "POST",
+        "/api/v1/replay/channel/b/transport",
+        &headers,
+        r#"{"action":"quad_view","enabled":true}"#,
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        fixture.get("replay").await.json()["channels"][1]["quad_view"],
+        true
+    );
+    let response = http(addr, "POST", "/api/v1/history/undo", AUTH, "").await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.json()["events"][0]["kind"]["ConfigHistoryApplied"]["action"],
+        "SetReplayConfig"
+    );
+    let replay = fixture.get("replay").await.json();
+    assert!(replay["config"].get("camera_storage_directories").is_none());
+    assert_eq!(replay["channels"][1]["quad_view"], true);
+
+    let response = http(addr, "GET", "/api?Function=RedoConfig", AUTH, "").await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        fixture.get("replay").await.json()["config"]["camera_storage_directories"]["2"],
+        "replay-secondary"
+    );
+    let response = http(
+        addr,
+        "GET",
+        "/api?Function=ReplayToggleQuadView&Channel=b",
+        AUTH,
+        "",
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        fixture.get("replay").await.json()["channels"][1]["quad_view"],
+        false
+    );
+
+    let response = http(addr, "POST", "/api/v1/history/undo", AUTH, "").await;
+    assert_eq!(response.status(), 200);
+    let response = http(addr, "POST", "/api/v1/history/undo", AUTH, "").await;
+    assert_eq!(response.status(), 409);
+    assert_eq!(response.json()["error"]["code"], "CoreConflict");
     fixture.stop().await;
 }
 

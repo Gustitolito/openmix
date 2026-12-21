@@ -214,6 +214,7 @@ pub fn spawn_file_dialog_in(
                 | FileDialogKind::SelectRecordDirectory
                 | FileDialogKind::SelectIsoDirectory
                 | FileDialogKind::SelectReplayDirectory
+                | FileDialogKind::SelectReplayCameraDirectory { .. }
                 | FileDialogKind::RelinkMedia {
                     directory: true, ..
                 } => dialog.pick_folder(),

@@ -1095,6 +1095,11 @@
         },
         "storage_mode": {"$ref": "#/$defs/ReplayStorageMode"},
         "storage_directory": {"type": "string"},
+        "camera_storage_directories": {
+          "type": "object",
+          "propertyNames": {"pattern": "^[1-4]$"},
+          "additionalProperties": {"type": "string"}
+        },
         "buffer_seconds": {"type": "integer", "minimum": 0, "maximum": 4294967295},
         "max_memory_mb": {"type": "integer", "minimum": 0, "maximum": 4294967295},
         "min_free_disk_mb": {"type": "integer", "minimum": 0, "maximum": 4294967295},

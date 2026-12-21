@@ -195,7 +195,7 @@ impl Actor {
     pub(super) fn check_protected_command(&self, command: &C) -> Result<(), CoreError> {
         if !matches!(
             command,
-            C::ResetStudio | C::LoadPreset { .. } | C::RemoveInput { .. }
+            C::ResetStudio | C::LoadPreset { .. } | C::RemoveInput { .. } | C::Undo | C::Redo
         ) {
             return Ok(());
         }
@@ -209,6 +209,27 @@ impl Actor {
                 Err(CoreError::ProtectedOutput)
             }
             C::ResetStudio => Err(CoreError::ProtectedOutput),
+            C::Undo | C::Redo => {
+                let Some(candidate) = self
+                    .engine
+                    .config_history_candidate(matches!(command, C::Undo))?
+                else {
+                    return Ok(());
+                };
+                let current = self.engine.state();
+                if current.production != candidate.production
+                    || current.inputs.iter().any(|input| {
+                        current.history_breaks_input(&candidate, input.id)
+                            && self.protected_input_route(input.id).is_some()
+                    })
+                {
+                    return Err(CoreError::Conflict(
+                        "ProtectedOutputs: configuration history would disrupt a live output."
+                            .into(),
+                    ));
+                }
+                Ok(())
+            }
             C::RemoveInput { id } => {
                 if !self.engine.state().contains_input(*id) {
                     return Err(CoreError::InputNotFound(*id));

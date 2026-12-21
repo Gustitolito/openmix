@@ -102,6 +102,14 @@ impl StudioApp {
         }
     }
 
+    pub(crate) fn accept_replay_camera_directory(&mut self, camera: u8, path: &Path) {
+        if let Some(config) = &mut self.replay.setup {
+            config
+                .camera_storage_directories
+                .insert(camera.to_string(), path.to_string_lossy().into_owned());
+        }
+    }
+
     pub(super) fn replay_controller(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot) {
         let replay = &snapshot.replay;
         let selected = replay.selected_channel;
@@ -111,27 +119,33 @@ impl StudioApp {
         if let Some(config) = &mut self.replay.setup {
             let (browse, apply) = setup(ui, snapshot, config);
             let updated = apply.then(|| config.clone());
-            if browse {
-                self.request_dialog(FileDialogKind::SelectReplayDirectory);
+            if let Some(browse) = browse {
+                self.request_dialog(browse);
             }
             if let Some(config) = updated {
                 self.core(Cmd::SetReplayConfig { config });
             }
         }
         ui.separator();
-        self.replay_monitor(
-            ui,
-            channel,
-            input,
-            program_channel(snapshot) == Some(selected),
-        );
+        if channel.quad_view {
+            self.replay_quad(ui, replay, channel);
+        } else {
+            self.replay_monitor(
+                ui,
+                channel,
+                input,
+                program_channel(snapshot) == Some(selected),
+            );
+        }
         if let Some(position_ms) = scrub(ui, replay, channel) {
             self.core(Cmd::ReplayChannelSeek {
                 channel: selected,
                 position_ms,
             });
         }
-        self.replay_angles(ui, replay, channel);
+        if !channel.quad_view {
+            self.replay_angles(ui, replay, channel);
+        }
         ui.separator();
         self.replay_controls(ui, replay, channel, input.is_some());
         ui.separator();
@@ -162,6 +176,16 @@ impl StudioApp {
                 },
             );
             let channel = replay.selected_channel;
+            let quad = replay.channels[channel.index()].quad_view;
+            if ui
+                .selectable_label(quad, tr(Message::PanelReplayQuadView))
+                .clicked()
+            {
+                self.core(Cmd::ReplaySetQuadView {
+                    channel,
+                    enabled: !quad,
+                });
+            }
             if input.is_none()
                 && ui
                     .button(tr(match channel {
@@ -258,6 +282,76 @@ impl StudioApp {
             rect.shrink(8.0),
             if on_air { &badges[..] } else { &badges[1..] },
         );
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn replay_quad(&mut self, ui: &mut Ui, replay: &ReplayState, channel: &ReplayChannelState) {
+        let width = ui.available_width().min(560.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::hover());
+        let buffered = replay
+            .runtime
+            .captured_frames
+            .iter()
+            .any(|&count| count > 0);
+        let active = channel.active_event_id.is_some()
+            || channel.playing
+            || (!channel.live_follow && channel.transport_seq > 0);
+        let quad = (buffered && active)
+            .then(|| {
+                self.surfaces
+                    .get(SurfaceTarget::Input(channel.channel.quad_surface_id()))
+            })
+            .flatten();
+        ui.painter().rect_filled(rect, 3.0, BG_ELEVATED);
+        let picture = if let Some(surface) = quad {
+            let size = vec2(surface.width as f32, surface.height as f32);
+            let scale = (rect.width() / size.x).min(rect.height() / size.y);
+            let picture = Rect::from_center_size(rect.center(), size * scale);
+            paint_aspect_fitted(ui, picture, surface);
+            picture
+        } else {
+            rect
+        };
+        let mut selected = None;
+        for (camera, input) in (0_u8..).zip(replay.config.camera_inputs) {
+            let size = picture.size() * 0.5;
+            let offset = vec2(f32::from(camera % 2), f32::from(camera / 2));
+            let tile = Rect::from_min_size(picture.min + size * offset, size);
+            let response = ui.interact(
+                tile,
+                ui.scope_id().with(("replay quad", camera)),
+                Sense::click(),
+            );
+            let label = camera_label(usize::from(camera) + 1);
+            let selected_camera = channel.active_camera == camera;
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, true, selected_camera, &label)
+            });
+            if quad.is_none() {
+                if let Some(surface) =
+                    input.and_then(|id| self.surfaces.get(SurfaceTarget::InputThumbnail(id)))
+                {
+                    paint_aspect_fitted(ui, tile, surface);
+                }
+                let border = if selected_camera {
+                    BORDER_FOCUS
+                } else {
+                    BORDER_SUBTLE
+                };
+                ui.painter()
+                    .rect_stroke(tile, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
+            }
+            hud_badges(ui, tile.shrink(4.0), &[(label.as_str(), BG_PANEL)]);
+            if response.on_hover_text(label).clicked() {
+                selected = Some(camera);
+            }
+        }
+        if let Some(camera) = selected {
+            self.core(Cmd::ReplayChannelSelectCamera {
+                channel: channel.channel,
+                camera,
+            });
+        }
     }
 
     fn replay_angles(&mut self, ui: &mut Ui, replay: &ReplayState, channel: &ReplayChannelState) {
@@ -470,14 +564,18 @@ fn timeline_fraction(offset: u64, span: u64) -> f32 {
     offset.min(span) as f32 / span.max(1) as f32
 }
 
-fn setup(ui: &mut Ui, snapshot: &StudioSnapshot, config: &mut ReplayConfig) -> (bool, bool) {
+fn setup(
+    ui: &mut Ui,
+    snapshot: &StudioSnapshot,
+    config: &mut ReplayConfig,
+) -> (Option<FileDialogKind>, bool) {
     ui.separator();
     let capture = |ui: &mut Ui, config: &mut ReplayConfig| {
         camera_setup(ui, snapshot, &mut config.camera_inputs);
         storage_setup(ui, config)
     };
     let browse = if ui.available_width() >= 680.0 {
-        let mut browse = false;
+        let mut browse = None;
         ui.columns(2, |cols| {
             let [capture_ui, playback_ui] = cols else {
                 unreachable!("two setup columns");
@@ -551,7 +649,7 @@ fn camera_setup(
     }
 }
 
-fn storage_setup(ui: &mut Ui, config: &mut ReplayConfig) -> bool {
+fn storage_setup(ui: &mut Ui, config: &mut ReplayConfig) -> Option<FileDialogKind> {
     picker(
         ui,
         Message::PanelReplayStorageMode,
@@ -562,7 +660,47 @@ fn storage_setup(ui: &mut Ui, config: &mut ReplayConfig) -> bool {
         ],
     );
     panel_text(ui, Message::PanelDirectory, &mut config.storage_directory);
-    let browse = ui.button(tr(Message::PanelBrowse)).clicked();
+    let mut browse = ui
+        .button(tr(Message::PanelBrowse))
+        .clicked()
+        .then_some(FileDialogKind::SelectReplayDirectory);
+    if config.storage_mode == ReplayStorageMode::Disk {
+        for camera in 1_u8..=4 {
+            let key = camera.to_string();
+            let mut path = config
+                .camera_storage_directories
+                .get(&key)
+                .cloned()
+                .unwrap_or_default();
+            let camera_name = camera_label(usize::from(camera));
+            ui.push_id(camera, |ui| {
+                ui.label(tr_format(
+                    Message::PanelReplayCameraDirectory,
+                    &[("camera", &camera_name)],
+                ));
+                ui.text_edit_singleline(&mut path);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(tr(Message::PanelBrowse)).clicked() {
+                        browse = Some(FileDialogKind::SelectReplayCameraDirectory { camera });
+                    }
+                    if ui
+                        .add_enabled(
+                            !path.is_empty(),
+                            egui::Button::new(tr(Message::PanelReplayUseDefault)),
+                        )
+                        .clicked()
+                    {
+                        path.clear();
+                    }
+                });
+            });
+            if path.trim().is_empty() {
+                config.camera_storage_directories.remove(&key);
+            } else {
+                config.camera_storage_directories.insert(key, path);
+            }
+        }
+    }
     number(
         ui,
         tr(Message::PanelReplayBufferDuration),

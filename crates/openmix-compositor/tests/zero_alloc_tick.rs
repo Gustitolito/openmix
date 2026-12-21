@@ -285,3 +285,61 @@ fn assert_rundown_hud_zero_alloc(layout: MultiviewLayout) {
     });
     assert_eq!(counts.count_total, 0, "{counts:?}");
 }
+
+#[test]
+fn replay_quad_cell_plans_an_independent_texture_without_allocating() {
+    use openmix_compositor::plan::TexRef;
+    use openmix_core::{MultiviewCellSource, ReplayChannel};
+
+    let mut snapshot = engine().snapshot();
+    let channel = ReplayChannel::B;
+    snapshot
+        .outputs
+        .multiview
+        .cell_overrides
+        .insert("1".into(), MultiviewCellSource::ReplayQuad(channel));
+    let settings = CompositorConfig {
+        multiview: snapshot.outputs.multiview.clone(),
+        ..config()
+    };
+    let mut plan = CompositorPlan::new(PlanConfig::from_compositor(&settings, 256));
+    plan.set_residency(
+        channel.quad_surface_id(),
+        InputResidency {
+            handle: 8,
+            source: ResidentSource::Frames {
+                width: 64,
+                height: 36,
+                color: FrameColorInfo {
+                    format: CompositorPixelFormat::Rgba8,
+                    matrix: ColorMatrix::SrgbIdentity,
+                    range: ColorRange::Full,
+                    alpha: AlphaMode::Opaque,
+                    siting: ChromaSiting::Centered,
+                },
+            },
+        },
+    );
+    let meters = AudioMeterFrame::default();
+    assert!(!snapshot.replay.channels[channel.index()].quad_view);
+    let counts = allocation_counter::measure(|| {
+        plan.prepare_tick(&snapshot, &meters);
+    });
+    assert_eq!(counts.count_total, 0, "{counts:?}");
+    let passes = plan.passes();
+    let quad = passes
+        .iter()
+        .position(|pass| pass.target == TargetRef::Norm(8))
+        .unwrap();
+    let mv = passes
+        .iter()
+        .position(|pass| pass.target == TargetRef::Multiview)
+        .unwrap();
+    assert!(quad < mv);
+    let [start, end] = passes[mv].draws.map(|index| index as usize);
+    assert!(
+        plan.draws()[start..end]
+            .iter()
+            .any(|draw| draw.textures[0] == TexRef::Norm(8))
+    );
+}

@@ -152,6 +152,10 @@ pub enum CoreCommand {
     ReplayChannelGoLive {
         channel: ReplayChannel,
     },
+    ReplaySetQuadView {
+        channel: ReplayChannel,
+        enabled: bool,
+    },
     ReplayChannelSetLoop {
         channel: ReplayChannel,
         enabled: bool,
@@ -781,4 +785,6 @@ pub enum CoreCommand {
         revision: u64,
     },
     ResetStudio,
+    Undo,
+    Redo,
 }

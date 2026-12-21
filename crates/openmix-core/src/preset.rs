@@ -384,7 +384,7 @@ fn input_to_preset(record: &InputRecord) -> InputPreset {
     }
 }
 
-fn preset_to_input(preset: InputPreset) -> InputRecord {
+pub(crate) fn preset_to_input(preset: InputPreset) -> InputRecord {
     let mut playback = PlaybackState::for_source(&preset.source);
     playback.loop_enabled = preset.playback.loop_enabled;
     playback.playback_rate = preset.playback.playback_rate;
@@ -518,7 +518,7 @@ fn visit_input(input: &mut InputPreset, f: &mut FloatVisitor<'_>) -> Result<(), 
     visit_dsp(&mut audio.dsp, f)
 }
 
-fn overlay_preset(overlay: &OverlayChannelState) -> OverlayPreset {
+pub(crate) fn overlay_preset(overlay: &OverlayChannelState) -> OverlayPreset {
     OverlayPreset {
         channel: overlay.channel,
         effect: overlay.effect,

@@ -15,12 +15,26 @@ use crate::outputs::{DynamicSlotsState, OutputsState};
 use crate::overlay::{OverlayChannelState, OverlayState};
 use crate::switcher::{MixBusState, OverlayMask, TallyState, TransitionBankState};
 
+/// Available configuration history in the current session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConfigHistorySummary {
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub undo_depth: usize,
+    pub redo_depth: usize,
+    pub undo_action: Option<String>,
+    pub redo_action: Option<String>,
+}
+
 /// Immutable point-in-time read-only view of the entire studio control plane.
 /// Wrapped in `Arc<StudioSnapshot>` for lock-free sharing across UI, API, and Compositor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StudioSnapshot {
     #[serde(default)]
     pub replay: crate::ReplayState,
+    #[serde(default)]
+    pub history: ConfigHistorySummary,
     pub revision: u64,
     /// Local generation for runtime resources which must not follow a preset swap.
     #[serde(skip)]
@@ -57,6 +71,7 @@ impl StudioSnapshot {
     pub fn new(production: ProductionSettings) -> Self {
         Self {
             revision: 0,
+            history: ConfigHistorySummary::default(),
             session_revision: 0,
             clock_us: 0,
             preset_dirty: false,
@@ -74,6 +89,18 @@ impl StudioSnapshot {
             calls: BTreeMap::new(),
             rundown: crate::RundownState::default(),
         }
+    }
+
+    /// A channel's independent quad monitor is needed by the desktop or `MultiView`.
+    #[must_use]
+    pub fn wants_replay_quad(&self, channel: crate::ReplayChannel) -> bool {
+        self.replay.channels[channel.index()].quad_view
+            || self
+                .outputs
+                .multiview
+                .cell_overrides
+                .values()
+                .any(|source| *source == crate::MultiviewCellSource::ReplayQuad(channel))
     }
 
     /// State of the given mix bus.
