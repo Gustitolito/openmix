@@ -748,6 +748,7 @@ impl StreamSinkManager {
             video: key.video.clone(),
             fps: self.production.frame_rate,
             audio_tracks: 1,
+            audio_titles: Vec::new(),
             audio_codec: key.audio_codec,
             audio_bitrate: key.audio_bitrate_kbps,
             events: self.events.clone(),

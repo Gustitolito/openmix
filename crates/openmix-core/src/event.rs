@@ -45,6 +45,8 @@ pub enum StudioEventKind {
         bank: u8,
     },
     ProductionSettingsChanged,
+    MultiviewConfigUpdated,
+    IsoAudioBusesUpdated,
     InputAdded {
         id: InputId,
         slot: SlotNumber,

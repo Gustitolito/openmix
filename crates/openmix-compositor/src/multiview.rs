@@ -1,18 +1,16 @@
 //! Multiview layouts, gap-free integer cell partitioning, the embedded procedural
 //! 5x7 glyph atlas, and allocation-free HUD quad primitives.
 
-use openmix_core::{
-    AudioBusId, InputId, InputRecord, InputSourceConfig, InputState, MixId, RundownStatus,
-    StereoMeterReading,
-};
+use openmix_core::{InputRecord, InputSourceConfig, InputState, RundownStatus, StereoMeterReading};
 
 use crate::color::hex_to_linear;
 use crate::uniforms::HudInstanceRecord;
 
-/// Maximum number of cells of any layout (`TopPreviewProgram16`).
-pub const MAX_CELLS: usize = 18;
+pub use openmix_core::multiview::{
+    CellRect, MAX_CELLS, MultiviewCellSource, MultiviewConfig, MultiviewLayout,
+};
 /// Pre-allocated HUD instance capacity.
-pub const HUD_CAPACITY: usize = 4096;
+pub const HUD_CAPACITY: usize = 8192;
 
 /// Broadcast red (Program tally, peak meter segments).
 pub const COLOR_PROGRAM_RED: u32 = 0x00E5_3935;
@@ -26,7 +24,7 @@ pub const COLOR_LABEL_TEXT: u32 = 0x00F1_F3F5;
 pub const COLOR_METER_GREEN: u32 = 0x0043_A047;
 pub const COLOR_METER_YELLOW: u32 = 0x00FD_D835;
 pub const COLOR_METER_RED: u32 = 0x00E5_3935;
-/// Overlay channel badge colors (`Ch1..Ch4`).
+/// Overlay channel badge colors (`Ch1..Ch8`).
 pub const COLOR_OVERLAY: [u32; 8] = [
     0x00FB_8C00,
     0x001E_88E5,
@@ -41,214 +39,6 @@ pub const COLOR_OVERLAY: [u32; 8] = [
 pub const COLOR_RUNDOWN_HOLD: u32 = 0x00D9_7706;
 /// Maximum sanitized ASCII characters copied from a rundown cue title into the HUD strip.
 pub const MAX_RUNDOWN_HUD_TITLE_CHARS: usize = 48;
-
-/// Multiview monitor wall arrangement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum MultiviewLayout {
-    /// Top: Preview + Program; bottom: 2x4 inputs.
-    #[default]
-    TopPreviewProgram8,
-    /// Top: Preview + Program; bottom: 2x5 inputs.
-    TopPreviewProgram10,
-    /// Top: Preview + Program; bottom: 2x8 inputs.
-    TopPreviewProgram16,
-    Grid2x2,
-    Grid3x3,
-    Grid4x4,
-    /// Side-by-side Preview (left) + Program (right).
-    PreviewProgramSplit,
-    /// Full-screen Main Program monitor.
-    ProgramOnly,
-}
-
-impl MultiviewLayout {
-    /// Every layout.
-    pub const ALL: [Self; 8] = [
-        Self::TopPreviewProgram8,
-        Self::TopPreviewProgram10,
-        Self::TopPreviewProgram16,
-        Self::Grid2x2,
-        Self::Grid3x3,
-        Self::Grid4x4,
-        Self::PreviewProgramSplit,
-        Self::ProgramOnly,
-    ];
-
-    /// Number of cells.
-    #[must_use]
-    pub const fn cell_count(self) -> usize {
-        match self {
-            Self::TopPreviewProgram8 => 10,
-            Self::TopPreviewProgram10 => 12,
-            Self::TopPreviewProgram16 => 18,
-            Self::Grid2x2 => 4,
-            Self::Grid3x3 => 9,
-            Self::Grid4x4 => 16,
-            Self::PreviewProgramSplit => 2,
-            Self::ProgramOnly => 1,
-        }
-    }
-
-    /// Writes the cell rectangles for a `width x height` raster; returns the count.
-    pub fn cells(self, width: u32, height: u32, out: &mut [CellRect; MAX_CELLS]) -> usize {
-        let full = CellRect {
-            x0: 0,
-            y0: 0,
-            x1: width,
-            y1: height,
-        };
-        let mut n = 0;
-        let mut grid = |region: CellRect, cols: u32, rows: u32| {
-            for r in 0..rows {
-                for c in 0..cols {
-                    out[n] = region.subdivide(c, r, cols, rows);
-                    n += 1;
-                }
-            }
-        };
-        match self {
-            Self::TopPreviewProgram8 | Self::TopPreviewProgram10 | Self::TopPreviewProgram16 => {
-                let mid = height / 2;
-                grid(
-                    CellRect {
-                        x0: 0,
-                        y0: 0,
-                        x1: width,
-                        y1: mid,
-                    },
-                    2,
-                    1,
-                );
-                let cols = match self {
-                    Self::TopPreviewProgram8 => 4,
-                    Self::TopPreviewProgram10 => 5,
-                    _ => 8,
-                };
-                grid(
-                    CellRect {
-                        x0: 0,
-                        y0: mid,
-                        x1: width,
-                        y1: height,
-                    },
-                    cols,
-                    2,
-                );
-            }
-            Self::Grid2x2 => grid(full, 2, 2),
-            Self::Grid3x3 => grid(full, 3, 3),
-            Self::Grid4x4 => grid(full, 4, 4),
-            Self::PreviewProgramSplit => grid(full, 2, 1),
-            Self::ProgramOnly => grid(full, 1, 1),
-        }
-        n
-    }
-
-    /// True when the layout reserves cells 0/1 for Preview/Program.
-    #[must_use]
-    pub const fn has_monitor_row(self) -> bool {
-        matches!(
-            self,
-            Self::TopPreviewProgram8
-                | Self::TopPreviewProgram10
-                | Self::TopPreviewProgram16
-                | Self::PreviewProgramSplit
-                | Self::ProgramOnly
-        )
-    }
-}
-
-/// Source displayed by one multiview cell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MultiviewCellSource {
-    Program(MixId),
-    Preview(MixId),
-    Input(InputId),
-    Empty,
-}
-
-/// Multiview layout, routing overrides, and HUD visibility.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MultiviewConfig {
-    pub layout: MultiviewLayout,
-    /// Explicit per-cell routing overrides indexed by cell order. Unspecified cells default
-    /// to `[Preview(Main), Program(Main)]` on monitor rows and ascending rack slots after.
-    pub cell_overrides: Vec<MultiviewCellSource>,
-    pub show_labels: bool,
-    pub show_audio_meters: bool,
-    pub show_tally_borders: bool,
-    pub show_safe_guides: bool,
-    /// Shows the live show rundown HUD strip while a rundown is active (`Running` or `Held`).
-    pub show_rundown: bool,
-    pub program_meter_bus: AudioBusId,
-}
-
-impl Default for MultiviewConfig {
-    fn default() -> Self {
-        Self {
-            layout: MultiviewLayout::default(),
-            cell_overrides: Vec::new(),
-            show_labels: true,
-            show_audio_meters: true,
-            show_tally_borders: true,
-            show_safe_guides: true,
-            show_rundown: true,
-            program_meter_bus: AudioBusId::Master,
-        }
-    }
-}
-
-/// Half-open integer pixel rectangle `[x0, x1) x [y0, y1)`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct CellRect {
-    pub x0: u32,
-    pub y0: u32,
-    pub x1: u32,
-    pub y1: u32,
-}
-
-impl CellRect {
-    /// Gap-free subdivision: column `c` spans `[x0 + floor(c * w / cols), x0 + floor((c + 1) * w / cols))`.
-    #[must_use]
-    pub fn subdivide(self, c: u32, r: u32, cols: u32, rows: u32) -> Self {
-        let w = u64::from(self.x1 - self.x0);
-        let h = u64::from(self.y1 - self.y0);
-        let edge = |origin: u32, span: u64, i: u32, n: u32| {
-            origin + u32::try_from(u64::from(i) * span / u64::from(n)).unwrap_or(0)
-        };
-        Self {
-            x0: edge(self.x0, w, c, cols),
-            x1: edge(self.x0, w, c + 1, cols),
-            y0: edge(self.y0, h, r, rows),
-            y1: edge(self.y0, h, r + 1, rows),
-        }
-    }
-
-    #[must_use]
-    pub const fn width(&self) -> u32 {
-        self.x1 - self.x0
-    }
-
-    #[must_use]
-    pub const fn height(&self) -> u32 {
-        self.y1 - self.y0
-    }
-
-    /// Letterboxed rectangle (floating point) of a `src_aspect` picture centered in this cell.
-    #[must_use]
-    pub fn letterbox(&self, src_aspect: f32) -> [f32; 4] {
-        let w = self.width() as f32;
-        let h = self.height() as f32;
-        let (fw, fh) = if w / h.max(1.0) > src_aspect {
-            (h * src_aspect, h)
-        } else {
-            (w, w / src_aspect.max(1e-6))
-        };
-        let x = self.x0 as f32 + 0.5 * (w - fw);
-        let y = self.y0 as f32 + 0.5 * (h - fh);
-        [x, y, x + fw, y + fh]
-    }
-}
 
 /// Converts a linear meter amplitude to a normalized bar height in `[0, 1]`
 /// (`-60 dBFS -> 0`, `0 dBFS -> 1`; `NaN` treated as silence).
@@ -916,7 +706,7 @@ mod tests {
         };
 
         let mut studio = StudioEngine::new(ProductionSettings::default());
-        let video_id = InputId(uuid::Uuid::from_u128(1));
+        let video_id = openmix_core::InputId(uuid::Uuid::from_u128(1));
         studio
             .apply(CoreCommand::AddInput {
                 id: Some(video_id),
@@ -978,7 +768,7 @@ mod tests {
             label: None,
         }];
         let e1 = PlaylistEntry::new("b.mp4", "B", 10_000);
-        let pl_id = InputId(uuid::Uuid::from_u128(2));
+        let pl_id = openmix_core::InputId(uuid::Uuid::from_u128(2));
         studio
             .apply(CoreCommand::AddInput {
                 id: Some(pl_id),

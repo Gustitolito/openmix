@@ -1403,17 +1403,27 @@ impl CompositorPlan {
     // --- Phase 6: multiview --------------------------------------------------------------
 
     fn cell_source(&self, snapshot: &StudioSnapshot, cell: usize) -> MultiviewCellSource {
-        if let Some(source) = self.config.multiview.cell_overrides.get(cell) {
-            return *source;
+        match self.config.multiview.cell_override(cell) {
+            MultiviewCellSource::Auto => {}
+            MultiviewCellSource::Program => return MultiviewCellSource::MixProgram(MixId::Main),
+            MultiviewCellSource::Preview => return MultiviewCellSource::MixPreview(MixId::Main),
+            MultiviewCellSource::ReplayChannel(channel)
+            | MultiviewCellSource::ReplayQuad(channel) => {
+                // The replay input supplies the channel's current video frame.
+                return snapshot.inputs.iter().find(|record| {
+                    matches!(&record.source, openmix_core::InputSourceConfig::Replay(config) if config.channel == channel)
+                }).map_or(MultiviewCellSource::Blank, |record| MultiviewCellSource::Input(record.id));
+            }
+            source => return source,
         }
         let layout = self.config.multiview.layout;
         let input_index = if layout.has_monitor_row() {
             match cell {
                 0 if layout == crate::multiview::MultiviewLayout::ProgramOnly => {
-                    return MultiviewCellSource::Program(MixId::Main);
+                    return MultiviewCellSource::MixProgram(MixId::Main);
                 }
-                0 => return MultiviewCellSource::Preview(MixId::Main),
-                1 => return MultiviewCellSource::Program(MixId::Main),
+                0 => return MultiviewCellSource::MixPreview(MixId::Main),
+                1 => return MultiviewCellSource::MixProgram(MixId::Main),
                 n => n - 2,
             }
         } else {
@@ -1422,17 +1432,17 @@ impl CompositorPlan {
         snapshot
             .inputs
             .get(input_index)
-            .map_or(MultiviewCellSource::Empty, |record| {
+            .map_or(MultiviewCellSource::Blank, |record| {
                 MultiviewCellSource::Input(record.id)
             })
     }
 
     fn cell_texture(&self, source: MultiviewCellSource) -> TexRef {
         match source {
-            MultiviewCellSource::Program(mix) if self.config.mix_enabled(mix) => {
+            MultiviewCellSource::MixProgram(mix) if self.config.mix_enabled(mix) => {
                 TexRef::BusProgram(mix)
             }
-            MultiviewCellSource::Preview(mix) if self.config.mix_enabled(mix) => {
+            MultiviewCellSource::MixPreview(mix) if self.config.mix_enabled(mix) => {
                 TexRef::BusPreview(mix)
             }
             MultiviewCellSource::Input(id) => self.canvas_tex(Some(id)),
@@ -1458,7 +1468,7 @@ impl CompositorPlan {
                     tex,
                     rect,
                     Some([cell.x0, cell.y0, cell.width(), cell.height()]),
-                    if source == MultiviewCellSource::Program(MixId::Main) {
+                    if source == MultiviewCellSource::MixProgram(MixId::Main) {
                         ftb
                     } else {
                         0.0
@@ -1550,7 +1560,7 @@ impl CompositorPlan {
         let label_h = self.px(24.0).min((inner[3] - inner[1]) * 0.5);
         let is_monitor = matches!(
             source,
-            MultiviewCellSource::Program(_) | MultiviewCellSource::Preview(_)
+            MultiviewCellSource::MixProgram(_) | MultiviewCellSource::MixPreview(_)
         );
 
         // 1. Safe guides over the fitted picture.
@@ -1606,9 +1616,9 @@ impl CompositorPlan {
             let max_w = (timer_x - text_x).max(0.0);
             let mut digits = [0_u8; 8];
             match source {
-                MultiviewCellSource::Program(mix) | MultiviewCellSource::Preview(mix) => {
+                MultiviewCellSource::MixProgram(mix) | MultiviewCellSource::MixPreview(mix) => {
                     let n = write_decimal(mix.index() as u64 + 1, &mut digits);
-                    let prefix: &[u8] = if matches!(source, MultiviewCellSource::Program(_)) {
+                    let prefix: &[u8] = if matches!(source, MultiviewCellSource::MixProgram(_)) {
                         b"PGM  Mix "
                     } else {
                         b"PRV  Mix "
@@ -1635,7 +1645,7 @@ impl CompositorPlan {
                         );
                     }
                 }
-                MultiviewCellSource::Empty => {}
+                _ => {}
             }
         }
 
@@ -1644,15 +1654,30 @@ impl CompositorPlan {
             let mask = snapshot.overlay_mask_for_input(record.id).bits();
             let scale = (label_h / 10.0).floor().max(1.0);
             let size = 7.0 * scale + 2.0 * self.px(2.0);
-            let mut x = inner[0] + pad;
+            let start_x = inner[0] + pad;
+            let right = inner[2]
+                - pad
+                - if mv.show_audio_meters {
+                    self.px(10.0)
+                } else {
+                    0.0
+                };
+            let (mut x, mut y) = (start_x, inner[1] + pad);
+            let gap = self.px(2.0);
             for (ch, hex) in COLOR_OVERLAY.iter().enumerate() {
                 if mask & (1 << ch) != 0 {
-                    let y = inner[1] + pad;
+                    if x > start_x && x + size > right {
+                        x = start_x;
+                        y += size + gap;
+                    }
+                    if x + size > right || y + size > inner[3] - label_h {
+                        break;
+                    }
                     hud.rect(x, y, x + size, y + size, hex_to_linear(*hex, 1.0));
                     let gx = x + ((size - 5.0 * scale) * 0.5).floor();
                     let gy = y + ((size - 7.0 * scale) * 0.5).floor();
                     hud.glyph(gx, gy, scale, b'1' + ch as u8, [1.0, 1.0, 1.0, 1.0]);
-                    x += size + self.px(2.0);
+                    x += size + gap;
                 }
             }
         }
@@ -1661,7 +1686,7 @@ impl CompositorPlan {
         if mv.show_audio_meters {
             let reading = match source {
                 MultiviewCellSource::Input(id) => meters.inputs.get(&id).copied(),
-                MultiviewCellSource::Program(MixId::Main) => {
+                MultiviewCellSource::MixProgram(MixId::Main) => {
                     meters.buses.get(mv.program_meter_bus.index()).copied()
                 }
                 _ => None,
@@ -1691,8 +1716,8 @@ impl CompositorPlan {
         // 5. Inside tally border.
         if mv.show_tally_borders {
             let hex = match source {
-                MultiviewCellSource::Program(MixId::Main) => COLOR_PROGRAM_RED,
-                MultiviewCellSource::Preview(MixId::Main) => COLOR_PREVIEW_GREEN,
+                MultiviewCellSource::MixProgram(MixId::Main) => COLOR_PROGRAM_RED,
+                MultiviewCellSource::MixPreview(MixId::Main) => COLOR_PREVIEW_GREEN,
                 MultiviewCellSource::Input(id) => match self.node_of(id).map(|n| self.tally[n]) {
                     Some(TALLY_PROGRAM) => COLOR_PROGRAM_RED,
                     Some(TALLY_PREVIEW) => COLOR_PREVIEW_GREEN,

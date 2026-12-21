@@ -469,7 +469,7 @@ async fn version() -> Json<Value> {
             "switcher", "overlays", "extended_overlays", "audio_mixer", "recording", "iso_recording",
             "streaming", "openmix_call", "fullscreen_outputs", "web_controller",
             "animated_titles", "live_data_sources", "instant_replay", "virtual_camera",
-            "web_browser", "ptz", "media_plugins", "app_audio", "media_trim", "media_cues", "rundown",
+            "web_browser", "ptz", "media_plugins", "app_audio", "media_trim", "media_cues", "rundown", "multiview_24", "iso_audio_buses",
         ],
     }))
 }

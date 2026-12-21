@@ -3,7 +3,7 @@
 
 mod migrate;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -177,6 +177,12 @@ pub struct OutputsConfigPreset {
     pub dual_record: bool,
     pub stream_channels: [StreamChannelPreset; 3],
     pub iso_recorder_inputs: Vec<InputId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_buses: Vec<AudioBusId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_input_audio_buses: BTreeMap<String, Vec<AudioBusId>>,
+    #[serde(default, skip_serializing_if = "crate::MultiviewConfig::is_default")]
+    pub multiview: crate::MultiviewConfig,
     pub fullscreen_source_1: OutputRoutingSource,
     pub fullscreen_source_2: OutputRoutingSource,
     #[serde(default)]
@@ -302,6 +308,9 @@ impl StudioPreset {
                     }
                 }),
                 iso_recorder_inputs: outputs.iso_recorder.selected_inputs.clone(),
+                audio_buses: outputs.iso_recorder.audio_buses.clone(),
+                per_input_audio_buses: outputs.iso_recorder.per_input_audio_buses.clone(),
+                multiview: outputs.multiview.clone(),
                 fullscreen_source_1: outputs.fullscreen.source_1,
                 fullscreen_source_2: outputs.fullscreen.source_2,
                 fullscreen_monitor_1: outputs.fullscreen.monitor_1,
@@ -716,6 +725,11 @@ fn check_input_refs(preset: &StudioPreset, ids: &BTreeSet<InputId>) -> Result<()
         check_ref(ids, *id)?;
     }
     let outputs = &preset.outputs_config;
+    outputs.multiview.validate(|id| check_ref(ids, id))?;
+    for id in crate::validate_iso_audio_buses(&outputs.audio_buses, &outputs.per_input_audio_buses)?
+    {
+        check_ref(ids, id)?;
+    }
     for id in &outputs.iso_recorder_inputs {
         check_ref(ids, *id)?;
     }
@@ -896,6 +910,9 @@ pub(crate) fn build_state(mut preset: StudioPreset) -> Result<StudioSnapshot, Co
         channel.destination_label = stream.destination_label;
     }
     outputs.iso_recorder.selected_inputs = config.iso_recorder_inputs;
+    outputs.iso_recorder.audio_buses = config.audio_buses;
+    outputs.iso_recorder.per_input_audio_buses = config.per_input_audio_buses;
+    outputs.multiview = config.multiview;
     outputs.fullscreen.source_1 = config.fullscreen_source_1;
     outputs.fullscreen.source_2 = config.fullscreen_source_2;
     outputs.fullscreen.monitor_1 = config.fullscreen_monitor_1;

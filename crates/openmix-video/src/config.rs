@@ -1,7 +1,7 @@
 use crate::{EncoderPreference, PixelFormat, VideoCodec};
 use openmix_core::{AudioBusId, FrameRate, InputId, OutputRoutingSource};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 /// Runtime credentials for the native Call signaling client.
 #[derive(Clone, PartialEq, Eq, Default)]
@@ -316,6 +316,32 @@ pub struct IsoRecorderConfig {
     pub video: VideoEncodeSettings,
     pub include_input_audio: bool, // Records raw pre-fader input audio alongside optional Master reference track
     pub include_master_audio_track: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_buses: Vec<AudioBusId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_input_audio_buses: BTreeMap<String, Vec<AudioBusId>>,
+}
+
+impl IsoRecorderConfig {
+    #[must_use]
+    pub fn buses_for_input(&self, id: InputId) -> &[AudioBusId] {
+        openmix_core::iso_audio_buses_for_input(
+            id,
+            &self.audio_buses,
+            &self.per_input_audio_buses,
+            self.include_master_audio_track,
+        )
+    }
+
+    /// Applies the studio-owned routing to a device-local recording profile.
+    pub(crate) fn with_studio_routing(&self, state: &openmix_core::IsoRecorderState) -> Self {
+        let mut config = self.clone();
+        config.audio_buses.clone_from(&state.audio_buses);
+        config
+            .per_input_audio_buses
+            .clone_from(&state.per_input_audio_buses);
+        config
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -422,6 +448,8 @@ impl Default for IsoRecorderConfig {
             video: RecordingConfig::default().video,
             include_input_audio: false,
             include_master_audio_track: false,
+            audio_buses: Vec::new(),
+            per_input_audio_buses: BTreeMap::new(),
         }
     }
 }

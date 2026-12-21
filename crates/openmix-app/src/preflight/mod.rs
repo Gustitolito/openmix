@@ -12,11 +12,14 @@ use std::{
 };
 
 use openmix_core::{
-    InputId, OutputRoutingSource, StudioSnapshot,
-    preflight::{Assessment, Freshness, ProtectedRoute, RelinkEdit, RelinkError},
+    AudioBusId, InputId, OutputRoutingSource, StudioSnapshot,
+    preflight::{
+        Assessment, Check, CheckCode, CheckTarget, Freshness, ProtectedRoute, RelinkEdit,
+        RelinkError,
+    },
 };
 use openmix_ui::{MediaIssue, PreflightView, RelinkMatch, RelinkSelection, RelinkUpdate};
-use openmix_video::{ExternalOutputBackendKind, OutputSinkConfig};
+use openmix_video::{AudioBridgeFactory, ExternalOutputBackendKind, OutputSinkConfig};
 use parking_lot::Mutex;
 
 use crate::control::{Gateway, Request};
@@ -154,7 +157,12 @@ impl Preflight {
             && state.freshness() == Freshness::Fresh
     }
 
-    pub(crate) fn refresh(&self, snapshot: Arc<StudioSnapshot>, outputs: Arc<OutputSinkConfig>) {
+    pub(crate) fn refresh(
+        &self,
+        snapshot: Arc<StudioSnapshot>,
+        outputs: Arc<OutputSinkConfig>,
+        audio: Arc<dyn AudioBridgeFactory>,
+    ) {
         let (generation, job) = {
             let mut state = self.state.lock();
             state.expire();
@@ -179,7 +187,11 @@ impl Preflight {
         let worker = std::thread::Builder::new()
             .name("openmix-preflight".into())
             .spawn(move || {
-                let (checks, media) = probes::assess(&snapshot, &outputs, job.deadline, &job.stop);
+                let (mut checks, media) =
+                    probes::assess(&snapshot, &outputs, job.deadline, &job.stop);
+                if !probes::timed_out(job.deadline, &job.stop) {
+                    checks.extend(iso_bus_checks(&snapshot, &outputs, audio.as_ref()));
+                }
                 let checks = checks.into();
                 let media = media.into();
                 let timed_out = probes::timed_out(job.deadline, &job.stop);
@@ -465,6 +477,9 @@ fn find_matches(
 pub(crate) fn inputs_changed(previous: &StudioSnapshot, next: &StudioSnapshot) -> bool {
     previous.production != next.production
         || previous.outputs.recording.dual_record != next.outputs.recording.dual_record
+        || previous.outputs.iso_recorder.audio_buses != next.outputs.iso_recorder.audio_buses
+        || previous.outputs.iso_recorder.per_input_audio_buses
+            != next.outputs.iso_recorder.per_input_audio_buses
         || previous
             .transitions
             .all_stingers()
@@ -500,6 +515,49 @@ fn rundown_changed(previous: &StudioSnapshot, next: &StudioSnapshot) -> bool {
             && previous.rundown.cue_faults != next.rundown.cue_faults)
 }
 
+fn iso_bus_checks(
+    snapshot: &StudioSnapshot,
+    outputs: &OutputSinkConfig,
+    audio: &dyn AudioBridgeFactory,
+) -> impl Iterator<Item = Check> {
+    let iso = &snapshot.outputs.iso_recorder;
+    let global = if iso.audio_buses.is_empty() && outputs.iso_recorder.include_master_audio_track {
+        &[AudioBusId::Master][..]
+    } else {
+        &iso.audio_buses
+    };
+    let available = AudioBusId::ALL.map(|bus| {
+        (global.contains(&bus)
+            || iso
+                .per_input_audio_buses
+                .values()
+                .any(|buses| buses.contains(&bus)))
+            && audio.attach_bus_tap(bus).is_some()
+    });
+    let check = move |input, bus: AudioBusId| {
+        let code = if available[bus.index()] {
+            CheckCode::AudioBusAvailable
+        } else {
+            CheckCode::AudioBusUnavailable
+        };
+        let mut check = Check::new(code, CheckTarget::IsoRecording);
+        check.item_id = input;
+        check.details.audio_bus = Some(bus);
+        check
+    };
+    global
+        .iter()
+        .map(move |&bus| check(None, bus))
+        .chain(snapshot.inputs.iter().flat_map(move |input| {
+            let id = input.id;
+            iso.per_input_audio_buses
+                .get(&id.to_string())
+                .into_iter()
+                .flatten()
+                .map(move |&bus| check(Some(id), bus))
+        }))
+}
+
 pub(crate) fn protected_route(
     snapshot: &StudioSnapshot,
     outputs: &OutputSinkConfig,
@@ -508,7 +566,7 @@ pub(crate) fn protected_route(
     attached: &[openmix_video::SinkRoute],
 ) -> Option<ProtectedRoute> {
     use ProtectedRoute as P;
-    use openmix_core::{AudioBusId, ProtectedOutputs as F};
+    use openmix_core::ProtectedOutputs as F;
     let depends = |route| snapshot.input_feeds_route(id, route);
     let audio = |bus| snapshot.input_feeds_audio_bus(id, bus);
     // Live sinks retain the routes from when they opened even if the operator
@@ -543,14 +601,20 @@ pub(crate) fn protected_route(
     {
         return Some(P::Streaming);
     }
+    let iso = &snapshot.outputs.iso_recorder;
     if flags.contains(F::ISO)
-        && ((outputs.iso_recorder.include_master_audio_track && audio(AudioBusId::Master))
-            || snapshot
-                .outputs
-                .iso_recorder
-                .selected_inputs
+        && iso.selected_inputs.iter().any(|&input| {
+            depends(OutputRoutingSource::Input(input))
+                || openmix_core::iso_audio_buses_for_input(
+                    input,
+                    &iso.audio_buses,
+                    &iso.per_input_audio_buses,
+                    outputs.iso_recorder.include_master_audio_track,
+                )
                 .iter()
-                .any(|&input| depends(OutputRoutingSource::Input(input))))
+                .copied()
+                .any(audio)
+        })
     {
         return Some(P::Iso);
     }

@@ -197,6 +197,10 @@ impl Renderer {
             self.routes.clear();
             self.bridge.readback.lock().queues.clear();
         }
+        if self.context.config().multiview != snapshot.outputs.multiview {
+            self.context
+                .set_multiview_config(snapshot.outputs.multiview.clone());
+        }
         std::mem::swap(&mut self.received, &mut self.bridge.inputs.lock());
         for (id, frame) in self.received.drain() {
             if snapshot.input_by_id(id).is_none() || frame.is_none() {

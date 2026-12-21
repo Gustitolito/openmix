@@ -133,7 +133,7 @@ async fn version_and_health_preserve_auth_and_advertise_the_contract() {
                 "switcher", "overlays", "extended_overlays", "audio_mixer", "recording", "iso_recording", "streaming",
                 "openmix_call", "fullscreen_outputs", "web_controller", "animated_titles",
                 "live_data_sources", "instant_replay", "virtual_camera", "web_browser", "ptz",
-                "media_plugins", "app_audio", "media_trim", "media_cues", "rundown",
+                "media_plugins", "app_audio", "media_trim", "media_cues", "rundown", "multiview_24", "iso_audio_buses",
             ],
         })
     );
@@ -489,5 +489,89 @@ async fn extended_overlays_share_named_functions_xml_and_tcp_activators() {
     }
     assert_eq!(numbers, (1..=8).collect::<Vec<_>>());
     drop(stream);
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn multiview_and_iso_audio_routes_round_trip_and_guard_active_iso() {
+    let fixture = Fixture::start().await;
+    let post = async |resource: &str, body: Value| {
+        http(
+            fixture.server.http_addr,
+            "POST",
+            &format!("{PREFIX}/{resource}"),
+            &format!(
+                "{AUTH}Content-Type: application/json
+"
+            ),
+            &body.to_string(),
+        )
+        .await
+    };
+    assert_eq!(
+        fixture.get("outputs/multiview").await.json()["layout"],
+        "TopPreviewProgram8"
+    );
+    let mv = json!({"layout":"TopPreviewProgram24", "show_rundown":false,
+        "cell_overrides":{"1":"Blank","26":{"Input":fixture.program}}});
+    assert_eq!(post("outputs/multiview", mv.clone()).await.status(), 200);
+    let read = fixture.get("outputs/multiview").await.json();
+    assert_eq!(read["cell_overrides"], mv["cell_overrides"]);
+    assert_eq!(read["show_rundown"], false);
+    assert_eq!(
+        post(
+            "outputs/multiview",
+            json!({"cell_overrides":{"27":"Blank"}})
+        )
+        .await
+        .status(),
+        422
+    );
+    assert_eq!(
+        post(
+            "command",
+            json!({"kind":"function","function":"SetMultiviewLayout",
+        "params":{"Value":"Grid6x4"}})
+        )
+        .await
+        .status(),
+        200
+    );
+    let read = fixture.get("outputs/multiview").await.json();
+    assert_eq!(read["layout"], "Grid6x4");
+    assert_eq!(read["cell_overrides"], mv["cell_overrides"]);
+
+    let iso = "outputs/iso/audio-buses";
+    let selection = json!({"audio_buses":["BusG","Master"], "per_input_audio_buses":{
+        fixture.program.to_string():["BusB","BusA"]}});
+    assert_eq!(post(iso, selection.clone()).await.status(), 200);
+    let snapshot = fixture.get("state").await.json();
+    assert_eq!(
+        snapshot["outputs"]["iso_recorder"]["audio_buses"],
+        selection["audio_buses"]
+    );
+    assert_eq!(
+        snapshot["outputs"]["iso_recorder"]["per_input_audio_buses"],
+        selection["per_input_audio_buses"]
+    );
+    for invalid in [
+        json!({"audio_buses":["BusB","BusB"]}),
+        json!({"per_input_audio_buses":{"not-a-uuid":[]}}),
+    ] {
+        assert_eq!(post(iso, invalid).await.status(), 422);
+    }
+    assert_eq!(
+        post(
+            "command",
+            json!({"kind":"core","command":{"SetIsoRecorder":{"active":true}}})
+        )
+        .await
+        .status(),
+        200
+    );
+    assert_eq!(post(iso, selection).await.status(), 200);
+    let response = post(iso, json!({})).await;
+    assert_eq!(response.status(), 409);
+    assert_eq!(response.json()["error"]["code"], "CoreConflict");
     fixture.stop().await;
 }

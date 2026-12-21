@@ -823,6 +823,12 @@ pub(crate) struct BusReader {
     input: Option<(InputId, Arc<crate::iso_audio::InputAudioRelay>)>,
 }
 
+#[derive(Debug)]
+struct IsoAudioTracks {
+    input: Option<BusReader>,
+    buses: Vec<AudioBusId>,
+}
+
 impl BusReader {
     fn new(bus: AudioBusId, audio: Option<&Arc<dyn AudioBridgeFactory>>) -> Self {
         Self {
@@ -980,7 +986,8 @@ struct Coordinator {
     stream_audio: HashMap<EncoderGroupKey, BusReader>,
     recording: [Option<ActiveRecording>; 2],
     iso: IsoRecorderManager,
-    iso_audio: BTreeMap<InputId, Vec<BusReader>>,
+    iso_audio: BTreeMap<InputId, IsoAudioTracks>,
+    iso_buses: BTreeMap<AudioBusId, BusReader>,
     audio_relay: Arc<crate::iso_audio::InputAudioRelay>,
     iso_config: Option<crate::IsoRecorderConfig>,
     external: Option<ActiveExternal>,
@@ -989,6 +996,7 @@ struct Coordinator {
     stop_failed: bool,
     external_requested: bool,
     iso_requested: bool,
+    iso_start_revision: u64,
     device_job: Option<DeviceDiscovery>,
     telemetry: VideoTelemetrySnapshot,
     next_report: Instant,
@@ -1072,6 +1080,7 @@ impl Coordinator {
             iso: IsoRecorderManager::with_shutdown_signal(stop.clone()),
             stop,
             iso_audio: BTreeMap::new(),
+            iso_buses: BTreeMap::new(),
             audio_relay,
             iso_config: None,
             external: None,
@@ -1080,6 +1089,7 @@ impl Coordinator {
             stop_failed: false,
             external_requested: false,
             iso_requested: false,
+            iso_start_revision: 0,
             device_job: None,
             telemetry: VideoTelemetrySnapshot::default(),
             next_report: Instant::now(),
@@ -1543,15 +1553,7 @@ impl Coordinator {
             routes.push((self.external_kind(), sink.route, vec![sink.audio.bus]));
         }
         for (&id, audio) in &self.iso_audio {
-            routes.push((
-                P::Iso,
-                OutputRoutingSource::Input(id),
-                audio
-                    .iter()
-                    .filter(|reader| reader.input.is_none())
-                    .map(|reader| reader.bus)
-                    .collect(),
-            ));
+            routes.push((P::Iso, OutputRoutingSource::Input(id), audio.buses.clone()));
         }
         routes
     }
@@ -1618,20 +1620,26 @@ impl Coordinator {
             ));
         }
         let iso = &outputs.iso_recorder;
+        let restarting = iso.active && self.iso_start_revision != iso.start_revision;
         changing |= self.iso_requested != iso.active
-            || (iso.active && self.iso_audio.len() != iso.selected_inputs.len());
+            || restarting
+            || (iso.active
+                && (self.iso_audio.len() != iso.selected_inputs.len()
+                    || self
+                        .iso_audio
+                        .keys()
+                        .any(|id| !iso.selected_inputs.contains(id))));
         if iso.active {
-            let config = self
-                .iso_config
-                .as_ref()
-                .unwrap_or(&self.config.iso_recorder);
+            let next_config;
+            let config = if let Some(config) = self.iso_config.as_ref().filter(|_| !restarting) {
+                config
+            } else {
+                next_config = self.config.iso_recorder.with_studio_routing(iso);
+                &next_config
+            };
             for &id in &iso.selected_inputs {
-                if !self.iso_audio.contains_key(&id) {
-                    let audio = config
-                        .include_master_audio_track
-                        .then_some(AudioBusId::Master)
-                        .into_iter()
-                        .collect();
+                if restarting || !self.iso_audio.contains_key(&id) {
+                    let audio = config.buses_for_input(id).to_vec();
                     opening.push((P::Iso, OutputRoutingSource::Input(id), audio));
                 }
             }
@@ -1762,6 +1770,10 @@ impl Coordinator {
     fn sync_iso(&mut self, snapshot: &StudioSnapshot) {
         let state = &snapshot.outputs.iso_recorder;
         if state.active {
+            if self.iso_requested && self.iso_start_revision != state.start_revision {
+                self.stop_iso(GRACEFUL_DRAIN_TIMEOUT);
+            }
+            self.iso_start_revision = state.start_revision;
             self.iso.retain_inputs(&state.selected_inputs);
             self.iso_audio.retain(|id, _| {
                 let keep = state.selected_inputs.contains(id);
@@ -1773,7 +1785,7 @@ impl Coordinator {
             });
             let config = self
                 .iso_config
-                .get_or_insert_with(|| self.config.iso_recorder.clone());
+                .get_or_insert_with(|| self.config.iso_recorder.with_studio_routing(state));
             let mut opened = Vec::new();
             for id in &state.selected_inputs {
                 if self.iso.path(*id).is_some() {
@@ -1796,24 +1808,35 @@ impl Coordinator {
                     )
                     .is_ok()
                 {
-                    let mut audio = Vec::new();
-                    if config.include_input_audio {
+                    let input = config.include_input_audio.then(|| {
                         let mut reader = BusReader::new(AudioBusId::Master, None);
                         self.audio_relay
                             .register_consumer(crate::iso_audio::AudioTapConsumer::Iso, *id);
                         reader.input = Some((*id, self.audio_relay.clone()));
-                        audio.push(reader);
+                        reader
+                    });
+                    let buses = config.buses_for_input(*id).to_vec();
+                    let phase = self
+                        .iso_buses
+                        .values()
+                        .next()
+                        .map_or(0, |reader| reader.phase);
+                    for &bus in &buses {
+                        self.iso_buses.entry(bus).or_insert_with(|| {
+                            let mut reader = BusReader::new(bus, self.context.audio.as_ref());
+                            reader.phase = phase;
+                            reader
+                        });
                     }
-                    if config.include_master_audio_track {
-                        audio.push(BusReader::new(
-                            AudioBusId::Master,
-                            self.context.audio.as_ref(),
-                        ));
-                    }
-                    self.iso_audio.insert(*id, audio);
+                    self.iso_audio.insert(*id, IsoAudioTracks { input, buses });
                     opened.push(*id);
                 }
             }
+            self.iso_buses.retain(|bus, _| {
+                self.iso_audio
+                    .values()
+                    .any(|audio| audio.buses.contains(bus))
+            });
             if !opened.is_empty() {
                 let _ = self
                     .context
@@ -2024,22 +2047,59 @@ impl Coordinator {
                     }
                 }
             }
-            for (id, frame) in &iso_frames {
-                let enqueued = matches!(self.iso.push_frame_checked(*id, frame.clone()), Ok(true));
-                if let Some(audio) = self.iso_audio.get_mut(id) {
-                    for (track, reader) in audio.iter_mut().enumerate() {
-                        let (samples, start) =
-                            reader.read(rate, reader.reserve_frames(rate, remaining));
-                        if enqueued {
-                            let _ = self.iso.push_audio(*id, track, samples, start);
-                        }
-                    }
-                }
-            }
             if let Some(external) = &mut self.external
                 && let Some(frame) = frame(external.route)
             {
                 external.push(frame, rate, remaining);
+            }
+            Self::push_iso_tick(
+                &mut self.iso,
+                &mut self.iso_audio,
+                &mut self.iso_buses,
+                &iso_frames,
+                rate,
+                remaining,
+            );
+        }
+    }
+
+    fn push_iso_tick(
+        iso: &mut IsoRecorderManager,
+        input_tracks: &mut BTreeMap<InputId, IsoAudioTracks>,
+        buses: &mut BTreeMap<AudioBusId, BusReader>,
+        frames: &[(InputId, Arc<crate::VideoFrame>)],
+        rate: FrameRate,
+        remaining: u64,
+    ) {
+        if frames.is_empty() {
+            return;
+        }
+        let phase = buses.values().next().map(|reader| reader.phase);
+        for reader in buses.values_mut() {
+            reader.read(rate, reader.reserve_frames(rate, remaining));
+        }
+        for (id, frame) in frames {
+            let enqueued = matches!(iso.push_frame_checked(*id, frame.clone()), Ok(true));
+            let Some(audio) = input_tracks.get_mut(id) else {
+                continue;
+            };
+            if let Some(input) = &mut audio.input {
+                if !audio.buses.is_empty() {
+                    // Keep the pre-fader and mixed tracks sample-aligned at fractional frame rates.
+                    input.phase = phase.unwrap_or(input.phase);
+                }
+                let (samples, start) = input.read(rate, input.reserve_frames(rate, remaining));
+                if enqueued {
+                    let _ = iso.push_audio(*id, 0, samples, start);
+                }
+            }
+            if enqueued {
+                let first_bus = usize::from(audio.input.is_some());
+                for (track, bus) in audio.buses.iter().enumerate() {
+                    let reader = &buses[bus];
+                    let start = reader.offset - (reader.scratch.len() / 2) as u64;
+                    let _ = iso.push_audio(*id, first_bus + track, &reader.scratch, start);
+                }
             }
         }
     }
@@ -2103,7 +2163,9 @@ impl Coordinator {
                 .unregister_consumer(crate::iso_audio::AudioTapConsumer::Iso, id);
         }
         self.iso_audio.clear();
+        self.iso_buses.clear();
         self.iso_config = None;
+        self.iso_start_revision = 0;
         let _ = self
             .context
             .events
@@ -2649,7 +2711,10 @@ mod tests {
         let (video, audio) = drain();
         assert_eq!(video, 40);
         assert!(audio.into_iter().eq((0..40).map(|step| (step * 800, 800))));
-        assert_eq!(coordinator.iso_audio[&id][0].offset, 41 * 800);
+        assert_eq!(
+            coordinator.iso_audio[&id].input.as_ref().unwrap().offset,
+            41 * 800
+        );
 
         coordinator.tick(clock.advance_tick(), &snapshot);
         assert_eq!(drain(), (1, vec![(40 * 800, 800)]));

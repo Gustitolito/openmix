@@ -113,6 +113,7 @@ pub(crate) struct EncoderOptions {
     pub video: VideoEncodeSettings,
     pub fps: FrameRate,
     pub audio_tracks: usize,
+    pub audio_titles: Vec<&'static str>,
     pub audio_codec: AudioEncoderCodec,
     pub audio_bitrate: u32,
     pub events: Option<Sender<VideoEvent>>,
@@ -522,6 +523,12 @@ impl EncodeJob {
             cmd.args(["-map", &format!("{index}:a:0")]);
         }
         apply_encoding(&mut cmd, &self.options, selected, geometry)?;
+        for (track, title) in self.options.audio_titles.iter().enumerate() {
+            let stream = format!("-metadata:s:a:{track}");
+            cmd.args([&stream, &format!("title={title}")]);
+            // MOV and fMP4 expose track names through the media handler.
+            cmd.args([&stream, &format!("handler_name={title}")]);
+        }
         match &self.target {
             EncodeTarget::File { path, container } => {
                 if selected.1 == "hevc_videotoolbox" && *container != RecordingContainer::Mkv {
@@ -778,6 +785,7 @@ fn encoding_filters_only_when_conversion_is_needed() {
             },
             fps: FrameRate::new(60, 1),
             audio_tracks: 0,
+            audio_titles: Vec::new(),
             audio_codec: AudioEncoderCodec::AacLc,
             audio_bitrate: 128,
             events: None,
@@ -827,6 +835,7 @@ fn recording_and_streaming_build_lgpl_encoder_commands() {
                     },
                     fps: FrameRate::new(30, 1),
                     audio_tracks: 0,
+                    audio_titles: Vec::new(),
                     audio_codec: AudioEncoderCodec::AacLc,
                     audio_bitrate: 128,
                     events: None,
@@ -1030,7 +1039,7 @@ impl RecordingSink {
         space: Arc<dyn DiskSpace>,
         events: Option<Sender<VideoEvent>>,
         dual: bool,
-        tracks: Option<usize>,
+        audio_titles: Option<Vec<&'static str>>,
     ) -> Result<Self, VideoError> {
         std::fs::create_dir_all(&config.directory)
             .map_err(|_| recording_error(&config.directory, "directory is not writable"))?;
@@ -1040,7 +1049,10 @@ impl RecordingSink {
         let pool_options = EncoderOptions {
             video: config.video.clone(),
             fps: production.frame_rate,
-            audio_tracks: tracks.unwrap_or(1 + config.additional_audio_buses.len()),
+            audio_tracks: audio_titles
+                .as_ref()
+                .map_or(1 + config.additional_audio_buses.len(), Vec::len),
+            audio_titles: audio_titles.unwrap_or_default(),
             audio_codec: config.audio_codec,
             audio_bitrate: config.audio_bitrate_kbps,
             events,
@@ -1440,8 +1452,19 @@ impl IsoRecorderManager {
             primary_audio_bus: AudioBusId::Master,
             ..RecordingConfig::default()
         };
-        let count = usize::from(config.include_master_audio_track)
-            + usize::from(config.include_input_audio);
+        openmix_core::validate_iso_audio_buses(&config.audio_buses, &config.per_input_audio_buses)
+            .map_err(|error| encoder_error(&error.to_string()))?;
+        let titles = config
+            .include_input_audio
+            .then_some("Input Audio")
+            .into_iter()
+            .chain(
+                config
+                    .buses_for_input(id)
+                    .iter()
+                    .map(|bus| bus.default_name()),
+            )
+            .collect();
         let mut writer = RecordingSink::open_with(
             config_record,
             production,
@@ -1449,7 +1472,7 @@ impl IsoRecorderManager {
             disk,
             events,
             false,
-            Some(count),
+            Some(titles),
         )?;
         if let Some(shutdown) = &self.shutdown {
             writer.set_shutdown_signal(shutdown.clone());

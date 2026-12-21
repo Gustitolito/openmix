@@ -134,6 +134,7 @@ impl Clip {
             video,
             fps: self.fps,
             audio_tracks: 1,
+            audio_titles: Vec::new(),
             audio_codec: AudioEncoderCodec::AacLc,
             audio_bitrate: 192,
             events: None,

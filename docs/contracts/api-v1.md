@@ -26,7 +26,7 @@ All paths in the HTTP tables are relative to `/api/v1`.
 | `POST /ws-ticket` | Issue a single-use WebSocket ticket. Returns `ticket` and `expires_in_secs` (30). |
 | `GET /ws` | Upgrade to WebSocket. See framing below. |
 
-The `capabilities` array advertises contract support for `switcher`, `overlays`, `extended_overlays`, `audio_mixer`, `recording`, `iso_recording`, `streaming`, `openmix_call`, `fullscreen_outputs`, `web_controller`, `animated_titles`, `live_data_sources`, `instant_replay`, `virtual_camera`, `web_browser`, `ptz`, `media_plugins` and `app_audio`. Runtime availability of platform backends is reported by their corresponding endpoints.
+The `capabilities` array advertises contract support for `switcher`, `overlays`, `extended_overlays`, `audio_mixer`, `recording`, `iso_recording`, `streaming`, `openmix_call`, `fullscreen_outputs`, `web_controller`, `animated_titles`, `live_data_sources`, `instant_replay`, `virtual_camera`, `web_browser`, `ptz`, `media_plugins`, `app_audio`, `multiview_24` and `iso_audio_buses`. Runtime availability of platform backends is reported by their corresponding endpoints.
 
 Diagnostics returns string fields `app_version` and `api_version`. Its integer fields are `uptime_ms` (monotonic elapsed milliseconds since server startup), `revision`, `clock_us` (studio clock), `input_count`, `ws_clients`, `tcp_clients` and `streaming_active_channels` (connecting, live or reconnecting). `active_program_input` is the Main Program input UUID or null. `recording_active`, `iso_active`, `virtual_camera_active`, `replay_recording` and `replay_playing` are booleans. Replay playback is active when either channel is playing.
 
@@ -93,10 +93,17 @@ Replay route bank and camera selectors are one-based. Channels use `a` or `b`. S
 | `POST /ptz/{input}/move`, `POST /ptz/{input}/stop`, `POST /ptz/{input}/focus`, `POST /ptz/{input}/home` | Move with `pan`, `tilt` and `zoom`. Focus takes `mode` of `auto`, `manual`, `near`, `far` or `stop`, and optional `speed`. Stop and home take no body. Returns `ok`. |
 | `POST /ptz/{input}/presets/{slot}/save`, `POST /ptz/{input}/presets/{slot}/recall`, `DELETE /ptz/{input}/presets/{slot}` | Save (optional `name`), recall or remove a preset in slot 1 through 16. Actions return `ok`. Removal also returns `revision`. |
 | `POST /browser/{input}/reload`, `POST /browser/{input}/navigate`, `POST /browser/{input}/css`, `POST /browser/{input}/interact` | Reload, change `url`, set `css` or inject a typed mouse/key event. Returns `ok`. Navigation and CSS updates also return `revision`. |
+| `GET /outputs/multiview` | Returns the current `MultiviewConfig`, including its layout and HUD flags. |
+| `POST /outputs/multiview` | Replaces `MultiviewConfig`. Omitted fields use their defaults. Returns `ok` and `revision`. |
+| `POST /outputs/iso/audio-buses` | Replaces `audio_buses` and `per_input_audio_buses`. Omitted collections default to empty. Returns `ok` and `revision`. Changing the selection during active ISO recording returns 409 with `CoreConflict`. |
 | `GET /outputs/virtual-camera`, `POST /outputs/virtual-camera` | Read status or apply `VirtualCameraConfig` and return updated status. |
 | `GET /outputs/virtual-camera/stream.mjpeg` | Multipart JPEG stream while the virtual camera is active. |
 | `GET /plugins`, `POST /plugins/rescan` | List installed plugins or rescan and return the plugin list. |
 | `GET /audio/applications` | Array of discoverable application audio targets. |
+
+MultiView layouts include `Grid6x4` (24 cells) and `TopPreviewProgram24` (Preview and Program above 24 input cells). Key `cell_overrides` by 1-based strings `"1"` through `"26"`. Sources use the preset schema tags, for example `"Preview"`, `{"Input":"<uuid>"}` or `{"MixProgram":"Mix2"}`. `Auto` uses the layout's routing. Overrides outside the current layout apply when a layout with those cells is selected. The named function `SetMultiviewLayout` accepts the layout name as `Value` and preserves the HUD settings and overrides. `ReplayChannel` and `ReplayQuad` select a channel using `"a"` or `"b"`. They display the channel output supplied by its Replay input. Synchronized quad decoding is part of Issue #31.
+
+ISO bus lists accept up to eight distinct values from `Master` and `BusA` through `BusG` in recording order. Per-input overrides use existing input UUIDs in lowercase hyphenated form. An empty override selects zero mixer buses. Without an override, the global list applies. An empty global list uses the legacy Master reference setting. The optional pre-fader input audio stream precedes any mixer buses. Read the settings in `/state` under `outputs.iso_recorder`.
 
 [PTZ routes](../../crates/openmix-api/src/http/ptz.rs) · [Browser routes](../../crates/openmix-api/src/http/browser.rs) · [Browser events](../../crates/openmix-core/src/browser.rs) · [Output routes](../../crates/openmix-api/src/http/ecosystem.rs) · [Virtual camera types](../../crates/openmix-api/src/ecosystem.rs)
 

@@ -160,6 +160,7 @@ const fn core_classification(error: &openmix_core::CoreError) -> (StatusCode, &'
         CoreError::TransitionInProgress { .. } => (StatusCode::CONFLICT, "TransitionInProgress"),
         CoreError::ProtectedOutput
         | CoreError::ProtectedInput
+        | CoreError::IsoAudioBusesActive
         | CoreError::OverlayChannelBusy { .. }
         | CoreError::NoActiveTransition { .. }
         | CoreError::NoPreviousOverlayInput { .. } => (StatusCode::CONFLICT, "CoreConflict"),

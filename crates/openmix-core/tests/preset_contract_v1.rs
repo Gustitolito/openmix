@@ -77,6 +77,8 @@ fn shipped_eras_round_trip_through_a_live_engine() {
             let text = serialize_preset(&expected, format).unwrap();
             assert!(!text.contains("extended_overlays"));
             assert!(!text.contains("extended_stingers"));
+            assert!(!text.contains("multiview"));
+            assert!(!text.contains("audio_buses"));
         }
     }
 }
@@ -259,4 +261,33 @@ fn v130_extended_overlays_and_stingers_round_trip_in_both_formats() {
     invalid.transitions.extended_stingers[0].slot = StingerSlot::Stinger5;
     invalid.transitions.extended_stingers[0].input_id = Some(openmix_core::InputId::new());
     assert!(invalid.validate().is_err());
+}
+
+#[test]
+fn multiview_and_iso_bus_overrides_round_trip_without_a_schema_migration() {
+    use openmix_core::{
+        AudioBusId as Bus, MultiviewCellSource as Source, MultiviewLayout, ReplayChannel,
+    };
+
+    let mut preset = StudioPreset::from_json(MINIMAL_JSON).unwrap();
+    let id = preset.inputs[0].id;
+    let output = &mut preset.outputs_config;
+    output.multiview.layout = MultiviewLayout::TopPreviewProgram24;
+    output.multiview.show_labels = false;
+    output.multiview.cell_overrides = [
+        ("1".into(), Source::Preview),
+        ("12".into(), Source::ReplayQuad(ReplayChannel::B)),
+        ("26".into(), Source::Input(id)),
+    ]
+    .into();
+    output.audio_buses = vec![Bus::BusG, Bus::Master];
+    output.per_input_audio_buses = [(id.to_string(), vec![Bus::BusB, Bus::BusA])].into();
+    let json = serialize_preset(&preset, PresetFormat::Json).unwrap();
+    let toml = serialize_preset(&preset, PresetFormat::Toml).unwrap();
+    for loaded in [
+        StudioPreset::load_json_migrated(&json).unwrap(),
+        StudioPreset::load_toml_migrated(&toml).unwrap(),
+    ] {
+        assert_eq!(load_and_round_trip(loaded), preset);
+    }
 }

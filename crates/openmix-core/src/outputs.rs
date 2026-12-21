@@ -1,7 +1,11 @@
 //! Recording, streaming, external output, ISO recorder, fullscreen, playlist
 //! session, and dynamic slot registers.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+
+use crate::audio::AudioBusId;
 
 use crate::error::CoreError;
 use crate::ids::{DynamicSlot, InputId, MixId};
@@ -168,6 +172,13 @@ pub struct IsoRecorderState {
     pub elapsed_ms: u64,
     /// Persisted.
     pub selected_inputs: Vec<InputId>,
+    /// Identifies the current recording session even if an observer misses a stop.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub start_revision: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_buses: Vec<AudioBusId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_input_audio_buses: BTreeMap<String, Vec<AudioBusId>>,
 }
 
 /// Source routed to a fullscreen output.
@@ -218,6 +229,8 @@ pub struct OutputsState {
     pub streaming: StreamingState,
     pub external: ExternalOutputState,
     pub iso_recorder: IsoRecorderState,
+    #[serde(default, skip_serializing_if = "crate::MultiviewConfig::is_default")]
+    pub multiview: crate::MultiviewConfig,
     pub fullscreen: FullscreenState,
     pub playlist: PlaylistSessionState,
 }
@@ -289,4 +302,66 @@ pub mod dynamic_inputs_serde {
         }
         Ok(inputs)
     }
+}
+
+/// Resolves ordered ISO bus tracks. An explicit empty input override selects no buses.
+#[must_use]
+pub fn iso_audio_buses_for_input<'a>(
+    input: InputId,
+    global: &'a [AudioBusId],
+    per_input: &'a BTreeMap<String, Vec<AudioBusId>>,
+    legacy_master: bool,
+) -> &'a [AudioBusId] {
+    let mut key = uuid::Uuid::encode_buffer();
+    if let Some(buses) = per_input.get(input.0.as_hyphenated().encode_lower(&mut key) as &str) {
+        buses
+    } else if global.is_empty() && legacy_master {
+        &[AudioBusId::Master]
+    } else {
+        global
+    }
+}
+
+/// Validates bus lists and returns the input IDs referenced by canonical UUID keys.
+pub fn validate_iso_audio_buses(
+    global: &[AudioBusId],
+    per_input: &BTreeMap<String, Vec<AudioBusId>>,
+) -> Result<Vec<InputId>, CoreError> {
+    let validate = |buses: &[AudioBusId], field| {
+        let mut seen = [false; AudioBusId::ALL.len()];
+        if buses
+            .iter()
+            .any(|bus| std::mem::replace(&mut seen[bus.index()], true))
+        {
+            return Err(CoreError::InvalidParameter {
+                field,
+                detail: "expected up to eight distinct audio buses".into(),
+            });
+        }
+        Ok(())
+    };
+    validate(global, "audio_buses")?;
+    per_input
+        .iter()
+        .map(|(key, buses)| {
+            let id = key
+                .parse::<uuid::Uuid>()
+                .ok()
+                .filter(|id| id.to_string() == *key)
+                .ok_or_else(|| CoreError::InvalidParameter {
+                    field: "per_input_audio_buses",
+                    detail: "expected canonical input UUID keys".into(),
+                })?;
+            validate(buses, "per_input_audio_buses")?;
+            Ok(InputId(id))
+        })
+        .collect()
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde passes the field by reference"
+)]
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }

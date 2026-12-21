@@ -38,6 +38,8 @@ pub enum CheckCode {
     DeviceBusy,
     DevicePermissionDenied,
     DeviceUnknown,
+    AudioBusAvailable,
+    AudioBusUnavailable,
     DestinationWritable,
     DestinationInaccessible,
     DiskLow,
@@ -55,9 +57,11 @@ impl CheckCode {
     pub const fn severity(self) -> Severity {
         use CheckCode as C;
         match self {
-            C::MediaReadable | C::DevicePresent | C::DestinationWritable | C::ToolAvailable => {
-                Severity::Pass
-            }
+            C::MediaReadable
+            | C::DevicePresent
+            | C::DestinationWritable
+            | C::ToolAvailable
+            | C::AudioBusAvailable => Severity::Pass,
             C::DiskLow | C::MediaTrimStale | C::RundownTargetMissing => Severity::Warning,
             C::MediaUnchecked | C::DeviceUnknown | C::DiskUnknown | C::EncoderHeadroomUnknown => {
                 Severity::Unknown
@@ -91,6 +95,8 @@ pub enum CheckTarget {
 pub struct CheckDetails {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub channel: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_bus: Option<crate::AudioBusId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub available_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
