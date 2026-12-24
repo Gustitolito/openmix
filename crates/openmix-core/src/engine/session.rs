@@ -36,10 +36,8 @@ impl StudioEngine {
 
     pub(super) fn stale_recovery_report(&self, cmd: &CoreCommand) -> bool {
         match cmd {
-            // A failure report is kept after a failed open has switched the output off.
-            CoreCommand::ReportExternalOutputStatus { last_error, .. } => {
-                !self.state.outputs.external.active && last_error.is_none()
-            }
+            CoreCommand::ReportExternalOutputStatus { .. }
+            | CoreCommand::ReportExternalOutputFailed { .. } => !self.state.outputs.external.active,
             CoreCommand::ReportReplayRuntime { .. } => {
                 !self.state.replay.recording
                     && self.state.replay.events.is_empty()

@@ -987,6 +987,7 @@ struct Coordinator {
     iso_config: Option<crate::IsoRecorderConfig>,
     external: Option<ActiveExternal>,
     external_backend: Option<Arc<dyn ExternalOutputBackend>>,
+    pending_external_failure: Option<String>,
     record_requested: bool,
     stop_failed: bool,
     external_requested: bool,
@@ -1081,6 +1082,7 @@ impl Coordinator {
             iso_config: None,
             external: None,
             external_backend: builder.external_backend,
+            pending_external_failure: None,
             record_requested: false,
             stop_failed: false,
             external_requested: false,
@@ -1313,6 +1315,7 @@ impl Coordinator {
         {
             self.external.take();
             self.external_requested = false;
+            self.pending_external_failure = None;
             self.active_snapshot = None;
         }
     }
@@ -1883,7 +1886,26 @@ impl Coordinator {
         }
     }
 
+    fn flush_external_failure(&mut self) {
+        let Some(error) = self.pending_external_failure.as_ref() else {
+            return;
+        };
+        let Some(core) = &self.core else {
+            self.pending_external_failure = None;
+            return;
+        };
+        if core
+            .try_send_core(CoreCommand::ReportExternalOutputFailed {
+                error: error.clone(),
+            })
+            .is_ok()
+        {
+            self.pending_external_failure = None;
+        }
+    }
+
     fn sync_external(&mut self, snapshot: &StudioSnapshot) {
+        self.flush_external_failure();
         let state = &snapshot.outputs.external;
         let active = state.active;
         if let Some(external) = &mut self.external {
@@ -1949,17 +1971,13 @@ impl Coordinator {
                     }),
             };
             if sink.is_none() {
-                // A failed open must not leave the output "active" with nothing behind it:
-                // switch it off, then publish why (stopping clears any earlier error).
+                // Atomically switch the failed output off and publish why; retry on queue pressure.
                 let error = failure.unwrap_or_else(|| "external output backend unavailable".into());
-                self.report(CoreCommand::SetExternalOutput { active: false });
-                self.report(CoreCommand::ReportExternalOutputStatus {
-                    backend: String::new(),
-                    frames_sent: 0,
-                    last_error: Some(error),
-                });
+                self.pending_external_failure = Some(error);
+                self.flush_external_failure();
             }
             if let Some(sink) = sink {
+                self.pending_external_failure = None;
                 self.external = Some(ActiveExternal {
                     frames_sent: 0,
                     last_error: None,
@@ -1968,8 +1986,11 @@ impl Coordinator {
                     sink,
                 });
             }
-        } else if !active && let Some(mut external) = self.external.take() {
-            self.stop_failed |= external.sink.finalize_and_stop().is_err();
+        } else if !active {
+            self.pending_external_failure = None;
+            if let Some(mut external) = self.external.take() {
+                self.stop_failed |= external.sink.finalize_and_stop().is_err();
+            }
         }
         self.external_requested = active;
     }
@@ -2150,6 +2171,7 @@ impl Coordinator {
     }
 
     fn publish(&mut self, shared: &EngineShared) {
+        self.flush_external_failure();
         if let Some(output) = &self.external {
             self.report(CoreCommand::ReportExternalOutputStatus {
                 backend: output.sink.name().to_owned(),

@@ -956,28 +956,43 @@ fn mdns_inline_name_bytes_before_a_pointer_stay_inside_their_rdata() {
 
 #[test]
 fn trickled_bytes_cannot_outlive_the_frame_deadline() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
     let (listener, receiver) = raw_peer(200, 400);
     let mut peer = accept_within(&listener);
+    // Keep sending a 1 KiB video chunk one byte every 40 ms (>40 s total) while
+    // asserting the receiver disconnects within 2.5 s while traffic is still flowing.
     let mut chunk = Vec::new();
     wire::encode_video(
         &mut chunk,
-        &wire::VideoHeader::tight(Codec::Bgra, 2, 2),
-        &[5; 16],
+        &wire::VideoHeader::tight(Codec::Bgra, 16, 16),
+        &vec![5u8; 16 * 16 * 4],
     )
     .unwrap();
-    // One byte every 40 ms keeps every read busy but never completes a chunk in time.
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = stop.clone();
+    let started = Instant::now();
     let trickle = std::thread::spawn(move || {
-        for byte in chunk.iter().take(chunk.len() - 1) {
-            if peer.write_all(&[*byte]).is_err() {
+        for &byte in &chunk {
+            if stop_flag.load(Ordering::Relaxed) || peer.write_all(&[byte]).is_err() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(40));
         }
         peer
     });
-    wait_until("trickle disconnect", || {
-        receiver.health() == SourceHealth::Disconnected || receiver.stats().connects == 2
-    });
+    let deadline = Instant::now() + Duration::from_millis(2_500);
+    while receiver.health() != SourceHealth::Disconnected && receiver.stats().connects < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "receiver did not disconnect within 2.5 s under continuous trickle (elapsed {:?})",
+            started.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    stop.store(true, Ordering::Relaxed);
     let _peer = trickle.join().unwrap();
     assert_eq!(receiver.stats().video_frames, 0);
 }

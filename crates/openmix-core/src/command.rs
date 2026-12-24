@@ -40,6 +40,10 @@ pub enum CoreCommand {
         frames_sent: u64,
         last_error: Option<String>,
     },
+    /// Atomically deactivates an external output that failed to open and records `error`.
+    ReportExternalOutputFailed {
+        error: String,
+    },
     UpdateWebBrowserConfig {
         id: InputId,
         config: crate::WebBrowserConfig,

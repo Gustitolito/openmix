@@ -52,7 +52,7 @@ impl Request {
                 } => P::STREAMS[usize::from(*channel - 1)],
                 C::SetStreaming { channel: None, .. } => P::STREAM_1 | P::STREAM_2 | P::STREAM_3,
                 C::SetRecording { .. } => P::RECORDING,
-                C::SetExternalOutput { .. } => P::EXTERNAL,
+                C::SetExternalOutput { .. } | C::ReportExternalOutputFailed { .. } => P::EXTERNAL,
                 C::SetIsoRecorder { .. } => P::ISO,
                 C::SetReplayRecording { .. } => P::REPLAY,
                 C::SetFullscreen {
