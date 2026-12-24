@@ -70,7 +70,7 @@ pub enum UrlError {
     Option(String),
 }
 
-/// `omt://<host>:<port>/<stream-name>[?alpha=1&quality=high|medium|low&reconnect_ms=500]`
+/// `omt://<host>:<port>/<stream-name>[?alpha=1&quality=high|medium|low&reconnect_ms=500&timeout_ms=5000]`
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OmtUrl {
     pub host: String,
@@ -80,6 +80,8 @@ pub struct OmtUrl {
     pub quality: Quality,
     /// First reconnect delay; the receiver doubles it up to its ceiling.
     pub reconnect_ms: Option<u32>,
+    /// Receive inactivity deadline: no complete chunk for this long drops the connection.
+    pub timeout_ms: Option<u32>,
 }
 
 impl OmtUrl {
@@ -92,6 +94,7 @@ impl OmtUrl {
             alpha: true,
             quality: Quality::High,
             reconnect_ms: None,
+            timeout_ms: None,
         }
     }
 
@@ -180,6 +183,15 @@ impl OmtUrl {
                             .ok_or_else(bad)?,
                     );
                 }
+                "timeout_ms" => {
+                    url.timeout_ms = Some(
+                        value
+                            .parse()
+                            .ok()
+                            .filter(|ms| (100..=120_000).contains(ms))
+                            .ok_or_else(bad)?,
+                    );
+                }
                 // Unknown options stay forward compatible.
                 _ => {}
             }
@@ -217,6 +229,9 @@ impl fmt::Display for OmtUrl {
         }
         if let Some(ms) = self.reconnect_ms {
             option(f, &format!("reconnect_ms={ms}"))?;
+        }
+        if let Some(ms) = self.timeout_ms {
+            option(f, &format!("timeout_ms={ms}"))?;
         }
         Ok(())
     }
@@ -870,15 +885,24 @@ fn read_u16(packet: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*packet.get(at)?, *packet.get(at + 1)?]))
 }
 
-fn read_name(packet: &[u8], mut at: usize) -> Option<(Vec<String>, usize)> {
+/// Decodes a name starting at `at`. Bytes read before the first compression pointer must stay
+/// below `limit` (the end of the enclosing RDATA); pointers may only jump backwards.
+fn read_name(packet: &[u8], mut at: usize, limit: usize) -> Option<(Vec<String>, usize)> {
     let mut labels = Vec::new();
     let mut total = 0;
     let mut end = None;
     for _ in 0..128 {
+        let inline = end.is_none();
+        if inline && at >= limit {
+            return None;
+        }
         let len = *packet.get(at)?;
         match len {
             0 => return Some((labels, end.unwrap_or(at + 1))),
             0xC0..=0xFF => {
+                if inline && at + 2 > limit {
+                    return None;
+                }
                 let target = usize::from(read_u16(packet, at)? & 0x3FFF);
                 // Pointers only move backwards, which rules out loops.
                 if target >= at {
@@ -888,6 +912,9 @@ fn read_name(packet: &[u8], mut at: usize) -> Option<(Vec<String>, usize)> {
                 at = target;
             }
             1..=63 => {
+                if inline && at + 1 + usize::from(len) > limit {
+                    return None;
+                }
                 let bytes = packet.get(at + 1..at + 1 + usize::from(len))?;
                 total += bytes.len() + 1;
                 if total > MAX_NAME_BYTES {
@@ -915,7 +942,7 @@ pub(crate) fn parse(packet: &[u8]) -> Option<Message> {
     let mut at = 12;
     let mut questions = Vec::new();
     for _ in 0..counts[0] {
-        let (name, next) = read_name(packet, at)?;
+        let (name, next) = read_name(packet, at, packet.len())?;
         let qtype = read_u16(packet, next)?;
         let class = read_u16(packet, next + 2)?;
         questions.push(Question {
@@ -927,7 +954,7 @@ pub(crate) fn parse(packet: &[u8]) -> Option<Message> {
     }
     let mut records = Vec::new();
     for _ in 0..counts[1] + counts[2] + counts[3] {
-        let (name, next) = read_name(packet, at)?;
+        let (name, next) = read_name(packet, at, packet.len())?;
         let kind = read_u16(packet, next)?;
         let ttl =
             u32::from(read_u16(packet, next + 4)?) << 16 | u32::from(read_u16(packet, next + 6)?);
@@ -936,10 +963,10 @@ pub(crate) fn parse(packet: &[u8]) -> Option<Message> {
         let rdata = packet.get(start..start + len)?;
         let data = match kind {
             TYPE_A if len == 4 => RData::A(Ipv4Addr::new(rdata[0], rdata[1], rdata[2], rdata[3])),
-            TYPE_PTR => RData::Ptr(read_name(packet, start)?.0),
+            TYPE_PTR => RData::Ptr(read_name(packet, start, start + len)?.0),
             TYPE_SRV if len >= 7 => RData::Srv {
                 port: read_u16(packet, start + 4)?,
-                target: read_name(packet, start + 6)?.0,
+                target: read_name(packet, start + 6, start + len)?.0,
             },
             TYPE_TXT => {
                 let mut entries = Vec::new();

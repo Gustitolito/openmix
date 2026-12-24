@@ -226,24 +226,43 @@ fn engine_forwards_both_tally_flags_and_rescans() {
     video.shutdown();
 }
 
-#[cfg(any(target_os = "linux", windows))]
-#[test]
-fn native_sdk_example_and_incompatible_binary() {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let example = manifest.join("../../docs/plugin-sdk/example.c");
-    let dir = manifest.join(format!("test-plugins-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir(&dir).unwrap();
-    let target = format!(
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn host_triple() -> String {
+    format!(
         "{}-{}",
         std::env::consts::ARCH,
         if cfg!(target_env = "msvc") {
             "pc-windows-msvc"
         } else if cfg!(windows) {
             "pc-windows-gnu"
+        } else if cfg!(target_os = "macos") {
+            "apple-darwin"
         } else {
             "unknown-linux-gnu"
         }
-    );
+    )
+}
+
+/// File name a platform loader accepts for the plugin `name`.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn library_file(name: &str) -> String {
+    if cfg!(windows) {
+        format!("openmix_plugin_{name}.dll")
+    } else if cfg!(target_os = "macos") {
+        format!("libopenmix_plugin_{name}.dylib")
+    } else {
+        format!("libopenmix_plugin_{name}.so")
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[test]
+fn native_sdk_example_and_incompatible_binary() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let example = manifest.join("../../docs/plugin-sdk/example.c");
+    let dir = manifest.join(format!("test-plugins-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let target = host_triple();
     let compiler = cc::Build::new()
         .host(&target)
         .target(&target)
@@ -259,14 +278,18 @@ fn native_sdk_example_and_incompatible_binary() {
                 .arg(format!("/DEXAMPLE_ABI={version}"))
                 .arg(format!("/Fe:openmix_plugin_demo{version}.dll"));
         } else {
-            cmd.args(["-std=c99", "-shared", "-fPIC"])
-                .arg(format!("-DEXAMPLE_ABI={version}"))
-                .arg("-o")
-                .arg(if cfg!(windows) {
-                    format!("openmix_plugin_demo{version}.dll")
+            cmd.args([
+                "-std=c99",
+                if cfg!(target_os = "macos") {
+                    "-dynamiclib"
                 } else {
-                    format!("libopenmix_plugin_demo{version}.so")
-                });
+                    "-shared"
+                },
+                "-fPIC",
+            ])
+            .arg(format!("-DEXAMPLE_ABI={version}"))
+            .arg("-o")
+            .arg(library_file(&format!("demo{version}")));
         }
         let result = cmd.arg(&example).output().unwrap();
         assert!(
@@ -316,19 +339,9 @@ fn native_sdk_example_and_incompatible_binary() {
     std::fs::remove_dir(dir).unwrap();
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn host_compiler(dir: &Path) -> cc::Tool {
-    let target = format!(
-        "{}-{}",
-        std::env::consts::ARCH,
-        if cfg!(target_env = "msvc") {
-            "pc-windows-msvc"
-        } else if cfg!(windows) {
-            "pc-windows-gnu"
-        } else {
-            "unknown-linux-gnu"
-        }
-    );
+    let target = host_triple();
     cc::Build::new()
         .host(&target)
         .target(&target)
@@ -339,7 +352,7 @@ fn host_compiler(dir: &Path) -> cc::Tool {
 }
 
 /// Compiles a reference plugin from `plugins/` with warnings as errors.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn build_reference(compiler: &cc::Tool, dir: &Path, source: &str, name: &str, defines: &[&str]) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let (sdk, common) = (root.join("docs/plugin-sdk"), root.join("plugins/common"));
@@ -356,8 +369,19 @@ fn build_reference(compiler: &cc::Tool, dir: &Path, source: &str, name: &str, de
         cmd.arg(format!("/Fe:openmix_plugin_{name}.dll"))
             .arg(&source);
     } else {
+        // macOS: cc -std=c99 -Wall -Wextra -fPIC -dynamiclib.
         cmd.args([
-            "-std=c99", "-shared", "-fPIC", "-Wall", "-Wextra", "-Werror", "-pthread",
+            "-std=c99",
+            if cfg!(target_os = "macos") {
+                "-dynamiclib"
+            } else {
+                "-shared"
+            },
+            "-fPIC",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-pthread",
         ])
         .arg("-I")
         .arg(&sdk)
@@ -366,12 +390,10 @@ fn build_reference(compiler: &cc::Tool, dir: &Path, source: &str, name: &str, de
         for define in defines {
             cmd.arg(format!("-D{define}"));
         }
-        let file = if cfg!(windows) {
-            format!("openmix_plugin_{name}.dll")
-        } else {
-            format!("libopenmix_plugin_{name}.so")
-        };
-        cmd.arg("-o").arg(file).arg(&source).arg("-ldl");
+        cmd.arg("-o")
+            .arg(library_file(name))
+            .arg(&source)
+            .arg("-ldl");
     }
     let result = cmd.output().unwrap();
     assert!(
@@ -383,7 +405,7 @@ fn build_reference(compiler: &cc::Tool, dir: &Path, source: &str, name: &str, de
     );
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn remove_dir(dir: &Path) {
     for file in dir.read_dir().unwrap() {
         let _ = std::fs::remove_file(file.unwrap().path());
@@ -391,7 +413,7 @@ fn remove_dir(dir: &Path) {
     let _ = std::fs::remove_dir(dir);
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[test]
 fn reference_plugins_conform_to_abi_v1_and_degrade_without_runtimes() {
     use crate::{
@@ -481,7 +503,7 @@ fn reference_plugins_conform_to_abi_v1_and_degrade_without_runtimes() {
     remove_dir(&dir);
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[test]
 #[allow(clippy::too_many_lines)]
 fn reference_plugin_stubs_map_alpha_audio_tally_and_playout() {
@@ -575,6 +597,23 @@ fn reference_plugin_stubs_map_alpha_audio_tally_and_playout() {
             ..ExternalOutputConfig::default()
         })
         .unwrap();
+    // libomt cannot bind an explicit address, so bind URLs are left to the built-in transport.
+    for target in [
+        "omt://127.0.0.1:0/Test",
+        "  OMT://127.0.0.1:6400/Test",
+        "\tomt://0.0.0.0:6400/Test",
+    ] {
+        assert!(
+            omt.open_sink(&ExternalOutputConfig {
+                backend: ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Omt),
+                device_or_target_name: target.into(),
+                pixel_format: PixelFormat::Bgra8,
+                ..ExternalOutputConfig::default()
+            })
+            .is_err(),
+            "{target:?}"
+        );
+    }
     sink.push_video_frame(frame(PixelFormat::Bgra8, 2, 2, 16))
         .unwrap();
     sink.push_video_frame(frame(PixelFormat::Rgba8, 2, 2, 16))
@@ -608,6 +647,117 @@ fn reference_plugin_stubs_map_alpha_audio_tally_and_playout() {
             .is_err()
     );
     playout.finalize_and_stop().unwrap();
+    drop(registry);
+    remove_dir(&dir);
+}
+
+/// One stub runtime and the source names that replay its pattern with a hostile field.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+struct HostileCase<'a> {
+    plugin: &'a dyn ExternalMediaPlugin,
+    prefix: &'a str,
+    control: &'a str,
+    bad_video: &'a [&'a str],
+    bad_audio: &'a [&'a str],
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[test]
+#[allow(clippy::too_many_lines)]
+fn reference_plugins_reject_malformed_runtime_descriptors() {
+    const TONE: [f32; 8] = [0.5, -0.5, 0.25, -0.25, 0.0, -0.0, -0.25, 0.25];
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = manifest.join(format!("test-reference-hostile-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let compiler = host_compiler(&dir);
+    build_reference(
+        &compiler,
+        &dir,
+        "omt-libomt/openmix_plugin_omt.c",
+        "omtstub",
+        &["OPENMIX_OMT_TEST_STUB=1"],
+    );
+    build_reference(
+        &compiler,
+        &dir,
+        "ndi-bridge/openmix_plugin_ndi.c",
+        "ndistub",
+        &["OPENMIX_NDI_TEST_STUB=1"],
+    );
+    let registry = PluginRegistry::new(vec![dir.clone()], vec![]);
+    assert_eq!(registry.status().loaded.len(), 2, "{:?}", registry.status());
+    let find = |id: &str| {
+        registry
+            .plugins()
+            .iter()
+            .find(|p| p.metadata().is_some_and(|m| m.id == id))
+            .unwrap()
+            .clone()
+    };
+    // Returns the decoded frame count and the audio delivered over a few polls.
+    let run = |plugin: &dyn ExternalMediaPlugin, url: &str| {
+        let id = InputId::new();
+        let samples = Arc::new(Mutex::new(vec![]));
+        let mut source = plugin
+            .open_source(
+                id,
+                url,
+                0,
+                Arc::default(),
+                Some(Box::new(Ingest(id, samples.clone()))),
+            )
+            .unwrap();
+        let mut clock = MasterClock::new(FrameRate::default(), ClockMode::ManualStep);
+        let frames = (0..6)
+            .filter(|_| source.poll_frame(clock.advance_tick()).is_some())
+            .count();
+        source.shutdown();
+        let samples = samples.lock().clone();
+        (frames, samples)
+    };
+    let omt = find("openmix.omt.libomt");
+    let ndi = find("openmix.ndi.bridge");
+    let cases = [
+        HostileCase {
+            plugin: omt.as_ref(),
+            prefix: "libomt:OPENMIX-STUB",
+            control: "libomt:OPENMIX-STUB%20%28Test%20Pattern%29",
+            bad_video: &["-NEG-STRIDE", "-NEG-LENGTH", "-HUGE-SIZE", "-SHORT-LENGTH"],
+            bad_audio: &["-NEG-AUDIO-STRIDE", "-HUGE-AUDIO"],
+        },
+        HostileCase {
+            plugin: ndi.as_ref(),
+            prefix: "ndi://OPENMIX-NDI-STUB",
+            control: "ndi://OPENMIX-NDI-STUB",
+            bad_video: &["-NEG-STRIDE", "-HUGE-SIZE"],
+            bad_audio: &["-NEG-AUDIO-STRIDE", "-HUGE-AUDIO"],
+        },
+    ];
+    for case in cases {
+        let prefix = case.prefix;
+        // Control: the well-formed pattern produces both video and audio.
+        let (frames, samples) = run(case.plugin, case.control);
+        assert!(
+            frames > 0 && samples.len() >= 8,
+            "{prefix}: {frames} {samples:?}"
+        );
+        assert_eq!(samples[..8], TONE, "{prefix}");
+        // Hostile video descriptors yield no frame and no crash.
+        for suffix in case.bad_video {
+            let (frames, _) = run(case.plugin, &format!("{prefix}{suffix}"));
+            assert_eq!(frames, 0, "{prefix}{suffix}");
+        }
+        // Hostile audio descriptors are dropped while the video keeps flowing.
+        for suffix in case.bad_audio {
+            let (frames, samples) = run(case.plugin, &format!("{prefix}{suffix}"));
+            assert!(frames > 0, "{prefix}{suffix}");
+            assert!(samples.is_empty(), "{prefix}{suffix}: {samples:?}");
+        }
+        // Unaligned sample buffers are read through memcpy, not a float pointer cast.
+        let (_, samples) = run(case.plugin, &format!("{prefix}-UNALIGNED-AUDIO"));
+        assert_eq!(samples[..8], TONE, "{prefix}-UNALIGNED-AUDIO");
+    }
+    drop((omt, ndi));
     drop(registry);
     remove_dir(&dir);
 }

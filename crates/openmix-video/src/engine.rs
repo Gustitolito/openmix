@@ -1934,16 +1934,16 @@ impl Coordinator {
                     .and_then(|backend| match backend.open_output(config) {
                         Ok(sink) => Some(sink),
                         Err(err) => {
-                            self.report(CoreCommand::ReportExternalOutputStatus {
-                                backend: "OpenMix Virtual Camera".into(),
-                                frames_sent: 0,
-                                last_error: Some(err.to_string()),
-                            });
+                            failure = Some(err.to_string());
                             None
                         }
                     }),
             };
-            if let Some(error) = failure.filter(|_| sink.is_none()) {
+            if sink.is_none() {
+                // A failed open must not leave the output "active" with nothing behind it:
+                // switch it off, then publish why (stopping clears any earlier error).
+                let error = failure.unwrap_or_else(|| "external output backend unavailable".into());
+                self.report(CoreCommand::SetExternalOutput { active: false });
                 self.report(CoreCommand::ReportExternalOutputStatus {
                     backend: String::new(),
                     frames_sent: 0,

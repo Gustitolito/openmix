@@ -3,8 +3,9 @@
 //! OMT streams are plain TCP: a sender listens (default ports `6400..=6600`) and receivers
 //! connect with `omt://host:port/name`. Chunks use the framing in [`wire`]. Senders are
 //! advertised as `_omt._tcp.local.` over mDNS ([`discovery`]). Packed RGBA/BGRA keep straight
-//! alpha end to end. A user-installed native `PROTOCOL_OMT` plugin takes precedence over this
-//! transport because the registry orders default plugins last.
+//! alpha end to end unless the sender sets `FLAG_PREMULTIPLIED`. A user-installed native
+//! `PROTOCOL_OMT` plugin takes precedence over this transport because the registry orders
+//! default plugins last.
 
 pub mod discovery;
 pub mod receiver;
@@ -113,6 +114,7 @@ impl Input for OmtInput {
             width: header.width,
             height: header.height,
             format: header.codec.pixel_format(),
+            premultiplied: header.flags & wire::FLAG_PREMULTIPLIED != 0,
         }))
     }
 
@@ -134,26 +136,40 @@ impl Input for OmtInput {
 }
 
 /// Parses an external output target: a stream name, or `omt://bind:port/name` to pin the port.
-fn sink_config(target: &str) -> Result<OmtSenderConfig, VideoError> {
+/// Surrounding whitespace is ignored so a padded `omt://127.0.0.1:0/x` still binds to loopback.
+fn parse_sink_target(target: &str) -> Result<OmtSenderConfig, String> {
+    let target = target.trim();
     if target
         .get(..6)
         .is_some_and(|s| s.eq_ignore_ascii_case("omt://"))
     {
-        let url = OmtUrl::parse_bind(target).map_err(|e| failure(e.to_string()))?;
+        let url = OmtUrl::parse_bind(target).map_err(|e| e.to_string())?;
         let mut config = OmtSenderConfig::new(url.name);
         config.bind = url
             .host
             .parse::<IpAddr>()
-            .map_err(|_| failure("OMT output binds to a local IP address"))?;
+            .map_err(|_| "OMT output binds to a local IP address".to_owned())?;
         config.port = Some(url.port);
         return Ok(config);
     }
-    let name = target.trim();
-    Ok(OmtSenderConfig::new(if name.is_empty() {
+    if target.chars().any(char::is_control) {
+        return Err("invalid OMT stream name".into());
+    }
+    Ok(OmtSenderConfig::new(if target.is_empty() {
         "OpenMix Program"
     } else {
-        name
+        target
     }))
+}
+
+/// Checks an OMT output target without binding anything, so callers can reject a malformed
+/// `omt://` bind URL before touching a running output.
+pub fn validate_sink_target(target: &str) -> Result<(), String> {
+    parse_sink_target(target).map(drop)
+}
+
+fn sink_config(target: &str) -> Result<OmtSenderConfig, VideoError> {
+    parse_sink_target(target).map_err(failure)
 }
 
 /// OMT playout of a routed output.

@@ -170,6 +170,8 @@ pub(super) struct Geometry {
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) format: PixelFormat,
+    /// Packed RGB pixels carry premultiplied alpha (OMT `FLAG_PREMULTIPLIED`).
+    pub(super) premultiplied: bool,
 }
 /// Borrows tight pixels from an output frame, copying pooled planes into reusable scratch.
 pub(super) fn tight_pixels<'a>(
@@ -181,6 +183,7 @@ pub(super) fn tight_pixels<'a>(
         width,
         height,
         format,
+        premultiplied: false,
     };
     match frame {
         CompositorOutputFrame::TightReadback { data, .. }
@@ -197,9 +200,10 @@ pub(super) fn tight_pixels<'a>(
         }
     }
 }
-/// Alpha carried by plugin pixels. Packed RGB formats keep their straight alpha channel.
-pub(super) const fn alpha_mode(format: PixelFormat) -> AlphaMode {
+/// Alpha carried by plugin pixels. Packed RGB formats are straight unless flagged premultiplied.
+pub(super) const fn alpha_mode(format: PixelFormat, premultiplied: bool) -> AlphaMode {
     match format {
+        PixelFormat::Rgba8 | PixelFormat::Bgra8 if premultiplied => AlphaMode::Premultiplied,
         PixelFormat::Rgba8 | PixelFormat::Bgra8 => AlphaMode::Straight,
         PixelFormat::Nv12
         | PixelFormat::Yuv420p
@@ -273,7 +277,7 @@ impl Source {
             } else {
                 Colorimetry::HD_BT709_LIMITED
             },
-            alpha: alpha_mode(image.format),
+            alpha: alpha_mode(image.format, image.premultiplied),
         };
         if crate::pool::tight_size(image.width, image.height, image.format)
             != Some(self.staging.len())
@@ -378,6 +382,7 @@ impl Input for Reader {
             width,
             height,
             format,
+            premultiplied: false,
         }))
     }
     fn audio(&mut self, ingest: &mut dyn AudioIngestStream) -> Result<(), VideoError> {

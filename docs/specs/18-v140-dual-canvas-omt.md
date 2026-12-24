@@ -200,7 +200,7 @@ Implement a clean-room, 100% safe Rust (`#![forbid(unsafe_code)]`) built-in `Ext
      - Active OMT senders advertise `<name>._omt._tcp.local.` with `SRV` (host + TCP port), `A` (local IPv4), and `TXT` (`version=1`, `protocol=omt`, `alpha=1`, `sender=<name>`).
      - `discover_sources()` returns currently discovered `_omt._tcp` LAN peers as `DiscoveredNetworkSource { protocol: StreamProtocol::Omt, name, url: "omt://<ip>:<port>/<encoded-name>" }`, plus any active local senders for loopback testing.
      - Graceful degradation in restricted/sandboxed CI environments (if multicast socket bind fails, log a non-fatal debug warning and keep direct `omt://host:port/name` and loopback discovery 100% functional!).
-   - URL grammar: `omt://<host>:<port>/<stream-name>` (with optional `?alpha=1&quality=high|medium|low&reconnect_ms=500`). Reject malformed URLs, control chars, or invalid ports cleanly.
+   - URL grammar: `omt://<host>:<port>/<stream-name>` (with optional `?alpha=1&quality=high|medium|low&reconnect_ms=500&timeout_ms=5000`). Reject malformed URLs, control chars, or invalid ports cleanly.
 
 2. **TCP Media & Metadata Wire Protocol (`crates/openmix-video/src/omt/wire.rs`, `sender.rs`, `receiver.rs`):**
    - **Transport:** TCP unicast server per active OMT sender (binds requested port or dynamic port in `6400..=6600`, or `:0` when requested for tests, with `TCP_NODELAY` enabled and bounded per-client send queue so a slow receiver NEVER stalls the sender or compositor!).

@@ -14,10 +14,6 @@
 #include "openmix_dynlib.h"
 #include "openmix_plugin_v1.h"
 
-#if !defined(_WIN32)
-#include <pthread.h>
-#endif
-
 static struct {
     omx_lib lib;
     int detected;
@@ -25,7 +21,13 @@ static struct {
     char display[256];
 } g_runtime;
 
-static void finish_probe(void) {
+/* g_lock guards g_runtime, g_loaded and g_refs; the runtime is resident while at least one
+ * init() context is alive. */
+static omx_mutex g_lock = OMX_MUTEX_INIT;
+static unsigned g_refs;
+static int g_loaded;
+
+static void probe(void) {
     static const char *const names[] = {
 #if defined(_WIN32)
 #if defined(_WIN64)
@@ -49,23 +51,40 @@ static void finish_probe(void) {
 #if defined(OPENMIX_DECKLINK_NULL_DEVICE)
     omx_copy(g_runtime.status, sizeof g_runtime.status, "null test device");
 #endif
-    snprintf(g_runtime.display, sizeof g_runtime.display, "DeckLink SDI (%s)", g_runtime.status);
 }
 
-#if defined(_WIN32)
-static INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
-static BOOL CALLBACK probe_once(PINIT_ONCE once, PVOID parameter, PVOID *context) {
-    (void)once;
-    (void)parameter;
-    (void)context;
-    finish_probe();
-    return TRUE;
+/* Callers hold g_lock. */
+static void runtime_load(void) {
+    if (g_loaded) return;
+    probe();
+    g_loaded = 1;
+    /* The display name is published once: hosts keep the pointer for the plugin's lifetime. */
+    if (g_runtime.display[0] == '\0') {
+        snprintf(g_runtime.display, sizeof g_runtime.display, "DeckLink SDI (%s)",
+                 g_runtime.status);
+    }
 }
-static void ensure_runtime(void) { InitOnceExecuteOnce(&g_once, probe_once, NULL, NULL); }
-#else
-static pthread_once_t g_once = PTHREAD_ONCE_INIT;
-static void ensure_runtime(void) { pthread_once(&g_once, finish_probe); }
-#endif
+
+/* Callers hold g_lock. Releases the detected Desktop Video runtime. */
+static void runtime_unload(void) {
+    omx_lib_close(g_runtime.lib);
+    g_runtime.lib = NULL;
+    g_runtime.detected = 0;
+    g_loaded = 0;
+}
+
+static void runtime_acquire(void) {
+    omx_mutex_lock(&g_lock);
+    runtime_load();
+    ++g_refs;
+    omx_mutex_unlock(&g_lock);
+}
+
+static void runtime_release(void) {
+    omx_mutex_lock(&g_lock);
+    if (g_refs > 0 && --g_refs == 0) runtime_unload();
+    omx_mutex_unlock(&g_lock);
+}
 
 /* ---- Device hooks. Replace with an SDK-backed implementation in an integrator build. ---- */
 typedef struct Device {
@@ -131,13 +150,13 @@ typedef struct Sink {
 /* Converts UYVY (8-bit) or P010LE (10-bit 4:2:0, MSB aligned) into v210 in `s->v210`. */
 static int to_v210(Sink *s, const OpenMixVideoFrameC *in, size_t *row_bytes) {
     uint32_t w = in->width, h = in->height, x, row;
-    size_t words_per_row, need;
+    size_t words_per_row, need, luma, expected;
     uint16_t *y, *cb, *cr;
     uint32_t *words;
     if (w == 0 || h == 0 || w % 2 != 0 || w > 8192 || h > 8192) return 0;
     *row_bytes = v210_row_bytes(w);
     words_per_row = *row_bytes / 4;
-    need = *row_bytes * h;
+    if (!omx_checked_mul_size(*row_bytes, h, &need)) return 0;
     if (!omx_reserve(&s->v210, &s->v210_capacity, need) ||
         !omx_reserve(&s->line, &s->line_capacity, (size_t)w * 2 * sizeof(uint16_t))) {
         return 0;
@@ -148,7 +167,7 @@ static int to_v210(Sink *s, const OpenMixVideoFrameC *in, size_t *row_bytes) {
     cb = y + w;
     cr = y + w + w / 2;
     if (in->pixel_format == PIXEL_UYVY) {
-        if (in->len != (size_t)w * h * 2) return 0;
+        if (!omx_checked_mul_size((size_t)w * 2, h, &expected) || in->len != expected) return 0;
         for (row = 0; row < h; ++row) {
             const uint8_t *src = in->data + (size_t)row * w * 2;
             for (x = 0; x < w; x += 2) {
@@ -162,9 +181,12 @@ static int to_v210(Sink *s, const OpenMixVideoFrameC *in, size_t *row_bytes) {
         return 1;
     }
     if (in->pixel_format == PIXEL_P010LE) {
-        size_t luma = (size_t)w * h * 2;
-        const uint8_t *chroma = in->data + luma;
-        if (h % 2 != 0 || in->len != luma + luma / 2) return 0;
+        const uint8_t *chroma;
+        if (h % 2 != 0 || !omx_checked_mul_size((size_t)w * 2, h, &luma) ||
+            !omx_checked_add_size(luma, luma / 2, &expected) || in->len != expected) {
+            return 0;
+        }
+        chroma = in->data + luma;
         for (row = 0; row < h; ++row) {
             const uint8_t *ys = in->data + (size_t)row * w * 2;
             const uint8_t *uv = chroma + (size_t)(row / 2) * w * 2;
@@ -183,7 +205,13 @@ static int to_v210(Sink *s, const OpenMixVideoFrameC *in, size_t *row_bytes) {
 
 static OpenMixPluginInfo info(void) {
     OpenMixPluginInfo result;
-    ensure_runtime();
+    omx_mutex_lock(&g_lock);
+    if (!g_loaded) {
+        /* Probe just long enough to describe the runtime; a bare query keeps nothing loaded. */
+        runtime_load();
+        if (g_refs == 0) runtime_unload();
+    }
+    omx_mutex_unlock(&g_lock);
     result.id = "openmix.sdi.decklink";
     result.display_name = g_runtime.display;
     result.version = "1.4.0";
@@ -195,12 +223,19 @@ static OpenMixPluginInfo info(void) {
 }
 
 static void *start(void *host) {
+    void *ctx;
     (void)host;
-    ensure_runtime();
-    return calloc(1, 1);
+    ctx = calloc(1, 1);
+    if (ctx == NULL) return NULL;
+    runtime_acquire();
+    return ctx;
 }
 
-static void stop(void *ctx) { free(ctx); }
+static void stop(void *ctx) {
+    if (ctx == NULL) return;
+    free(ctx);
+    runtime_release();
+}
 
 /* Device enumeration requires the vendor interface; without it there is nothing to list. */
 static int32_t discover(void *ctx, DiscoveryCallback callback, void *user) {

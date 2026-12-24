@@ -30,7 +30,14 @@ impl Request {
     pub(super) fn output_flags(&self) -> P {
         match self {
             Self::VirtualCamera(config, _) if config.active.is_some() => P::VIRTUAL_CAMERA,
-            Self::ExternalOutput(request, _) if request.active.is_some() => {
+            // Backend, target and pixel format changes tear a live output down, so they are
+            // guarded like a start or stop.
+            Self::ExternalOutput(request, _)
+                if request.active.is_some()
+                    || request.backend.is_some()
+                    || request.target_name.is_some()
+                    || request.pixel_format.is_some() =>
+            {
                 if request.backend == Some(openmix_api::ExternalOutputBackend::VirtualCamera) {
                     P::VIRTUAL_CAMERA
                 } else {

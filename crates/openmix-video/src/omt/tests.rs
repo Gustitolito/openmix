@@ -7,7 +7,7 @@ use crate::{
 use openmix_core::FrameRate;
 use parking_lot::Mutex;
 use std::{
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     net::{IpAddr, Ipv4Addr, TcpListener, TcpStream},
     time::{Duration, Instant},
 };
@@ -452,15 +452,17 @@ fn hostile_peers_cannot_crash_sender_or_receiver() {
 
 #[test]
 fn urls_parse_strictly_and_round_trip() {
-    let url =
-        OmtUrl::parse("omt://192.168.1.20:6400/Camera%201?alpha=0&quality=low&reconnect_ms=500")
-            .unwrap();
+    let url = OmtUrl::parse(
+        "omt://192.168.1.20:6400/Camera%201?alpha=0&quality=low&reconnect_ms=500&timeout_ms=2500",
+    )
+    .unwrap();
     assert_eq!(url.host, "192.168.1.20");
     assert_eq!(url.port, 6400);
     assert_eq!(url.name, "Camera 1");
     assert!(!url.alpha);
     assert_eq!(url.quality, Quality::Low);
     assert_eq!(url.reconnect_ms, Some(500));
+    assert_eq!(url.timeout_ms, Some(2500));
     assert_eq!(OmtUrl::parse(&url.to_string()).unwrap(), url);
     let v6 = OmtUrl::parse("OMT://[::1]:6401/Program").unwrap();
     assert_eq!((v6.host.as_str(), v6.port), ("::1", 6401));
@@ -485,6 +487,7 @@ fn urls_parse_strictly_and_round_trip() {
         "omt://host:6400/a?alpha=2",
         "omt://host:6400/a?quality=ultra",
         "omt://host:6400/a?reconnect_ms=1",
+        "omt://host:6400/a?timeout_ms=1",
         "omt://[fe80::1:6400/a",
     ] {
         assert!(OmtUrl::parse(bad).is_err(), "{bad}");
@@ -658,4 +661,269 @@ fn registry_orders_the_builtin_after_other_omt_plugins() {
     assert!(plugins[0].metadata().is_none());
     assert_eq!(plugins[1].metadata().unwrap().id, PLUGIN_ID);
     assert_eq!(registry.status().loaded.len(), 1);
+}
+
+fn connect_to(addr: std::net::SocketAddr) -> TcpStream {
+    let stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream
+}
+
+/// True once the peer closed the connection (end of stream or reset).
+fn closed_by_peer(stream: &mut TcpStream) -> bool {
+    let mut byte = [0u8; 1];
+    match stream.read(&mut byte) {
+        Ok(read) => read == 0,
+        Err(error) => matches!(
+            error.kind(),
+            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe
+        ),
+    }
+}
+
+fn accept_within(listener: &TcpListener) -> TcpStream {
+    let end = Instant::now() + WAIT;
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                return stream;
+            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                assert!(Instant::now() < end, "receiver never connected");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(error) => panic!("accept failed: {error}"),
+        }
+    }
+}
+
+fn raw_peer(reconnect_ms: u32, timeout_ms: u32) -> (TcpListener, OmtReceiver) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut url = OmtUrl::new("127.0.0.1", listener.local_addr().unwrap().port(), "Raw");
+    url.reconnect_ms = Some(reconnect_ms);
+    url.timeout_ms = Some(timeout_ms);
+    (listener, OmtReceiver::connect(url).unwrap())
+}
+
+#[test]
+fn sender_bounds_receivers_and_reaps_dead_ones() {
+    let mut config = OmtSenderConfig::new("Capped");
+    config.bind = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    config.port = Some(0);
+    config.max_clients = 3;
+    let sender = OmtSender::bind(&config, None).unwrap();
+    let addr = sender.local_addr();
+    let mut held: Vec<_> = (0..3).map(|_| connect_to(addr)).collect();
+    wait_until("three receivers", || sender.stats().clients == 3);
+    // Excess receivers are closed without ever being attached.
+    let mut excess: Vec<_> = (0..2).map(|_| connect_to(addr)).collect();
+    wait_until("rejections", || sender.stats().rejected_clients == 2);
+    assert!(excess.iter_mut().all(closed_by_peer));
+    assert_eq!(sender.stats().clients, 3);
+    assert_eq!(sender.tracked_clients(), 3);
+    // Dead receivers free their slots so a full table never wedges the listener.
+    held.clear();
+    wait_until("dead receivers", || sender.stats().clients == 0);
+    let again: Vec<_> = (0..3).map(|_| connect_to(addr)).collect();
+    wait_until("replacements", || sender.stats().clients == 3);
+    assert_eq!(sender.stats().rejected_clients, 2);
+    assert_eq!(sender.tracked_clients(), 3, "dead clients reaped");
+    drop(again);
+}
+
+#[test]
+fn slow_receiver_drops_frames_without_blocking_the_producer() {
+    let mut sender = local_sender("Slow", 0);
+    let mut stalled = connect_to(sender.local_addr());
+    wait_until("slow receiver", || sender.stats().clients == 1);
+    let frame = vec![9u8; 1280 * 720 * 4];
+    for pts in 0..40 {
+        sender
+            .send_pixels(Codec::Bgra, 1280, 720, pts, &frame)
+            .unwrap();
+    }
+    let stats = sender.stats();
+    assert_eq!(stats.video_frames, 40);
+    assert!(stats.dropped > 0, "{stats:?}");
+    // Stopping must not wait for a receiver that never reads.
+    let started = Instant::now();
+    drop(sender);
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let mut sink = [0u8; 4096];
+    while stalled.read(&mut sink).is_ok_and(|read| read > 0) {}
+}
+
+#[test]
+fn receiver_drops_an_idle_peer_and_reconnects() {
+    let (listener, receiver) = raw_peer(200, 300);
+    let mut first = accept_within(&listener);
+    wait_until("idle disconnect", || {
+        receiver.health() == SourceHealth::Disconnected
+    });
+    assert!(closed_by_peer(&mut first));
+    let _second = accept_within(&listener);
+    wait_until("reconnect", || receiver.stats().connects == 2);
+    assert_eq!(receiver.stats().video_frames, 0);
+}
+
+#[test]
+fn receiver_drops_a_peer_stalled_inside_a_chunk() {
+    let mut chunk = Vec::new();
+    wire::encode_video(
+        &mut chunk,
+        &wire::VideoHeader::tight(Codec::Bgra, 2, 2),
+        &[5; 16],
+    )
+    .unwrap();
+    // Stalled mid chunk header, then stalled halfway through the pixel payload.
+    for cut in [wire::HEADER_LEN - 3, chunk.len() - 8] {
+        let (listener, receiver) = raw_peer(200, 300);
+        let mut first = accept_within(&listener);
+        first.write_all(&chunk[..cut]).unwrap();
+        wait_until("stall disconnect", || {
+            receiver.health() == SourceHealth::Disconnected
+        });
+        assert!(closed_by_peer(&mut first), "cut {cut}");
+        let mut second = accept_within(&listener);
+        // The reconnected session starts clean: a whole chunk decodes.
+        second.write_all(&chunk).unwrap();
+        wait_until("complete frame", || receiver.stats().video_frames == 1);
+        assert_eq!(receiver.stats().connects, 2);
+        let mut staging = Vec::new();
+        assert!(receiver.take_video(&mut staging).is_some());
+        assert_eq!(staging, [5; 16]);
+    }
+}
+
+#[test]
+fn backoff_grows_while_a_peer_accepts_and_hangs_up() {
+    let (listener, receiver) = raw_peer(50, 300);
+    let mut accepted = Vec::new();
+    for _ in 0..5 {
+        drop(accept_within(&listener));
+        accepted.push(Instant::now());
+    }
+    let gaps: Vec<_> = accepted.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    // 50, 100, 200, 400 ms: a connect alone must not reset the delay.
+    assert!(gaps[3] >= Duration::from_millis(300), "{gaps:?}");
+    assert!(gaps[3] > gaps[1], "{gaps:?}");
+    assert_eq!(receiver.stats().video_frames, 0);
+}
+
+#[test]
+fn backoff_resets_after_a_valid_chunk() {
+    let (listener, receiver) = raw_peer(50, 5_000);
+    // Grow the delay first.
+    for _ in 0..4 {
+        drop(accept_within(&listener));
+    }
+    let mut chunk = Vec::new();
+    wire::encode_metadata(&mut chunk, "<OMTGroup>Studio A</OMTGroup>").unwrap();
+    let mut good = accept_within(&listener);
+    good.write_all(&chunk).unwrap();
+    wait_until("valid chunk", || receiver.metadata().group.is_some());
+    // A valid chunk was seen, so after hanging up the next attempt is quick again.
+    drop(good);
+    let hung_up = Instant::now();
+    let _next = accept_within(&listener);
+    assert!(hung_up.elapsed() < Duration::from_millis(400));
+}
+
+#[test]
+fn premultiplied_flag_selects_premultiplied_alpha() {
+    let mut sender = local_sender("Premultiplied", 0);
+    let mut source = open(&url_of(&sender), None);
+    let mut clock = clock();
+    let header = wire::VideoHeader {
+        flags: wire::FLAG_ALPHA | wire::FLAG_PREMULTIPLIED,
+        ..wire::VideoHeader::tight(Codec::Rgba, 2, 2)
+    };
+    sender.send_video(&header, &[8; 16]).unwrap();
+    assert_eq!(
+        next_frame(source.as_mut(), &mut clock).alpha,
+        AlphaMode::Premultiplied
+    );
+    sender.send_pixels(Codec::Rgba, 2, 2, 1, &[8; 16]).unwrap();
+    wait_until("straight frame", || {
+        source
+            .poll_frame(clock.advance_tick())
+            .is_some_and(|frame| frame.alpha == AlphaMode::Straight)
+    });
+    source.shutdown();
+}
+
+#[test]
+fn sink_targets_are_trimmed_and_validated_before_binding() {
+    for good in [
+        "",
+        "Program",
+        "  Program  ",
+        "omt://127.0.0.1:0/Test",
+        "  omt://127.0.0.1:0/Test  ",
+    ] {
+        assert_eq!(validate_sink_target(good), Ok(()), "{good:?}");
+    }
+    for bad in [
+        "omt://bad",
+        "omt://127.0.0.1:0",
+        "  omt://example.com:6400/Name",
+        "omt://127.0.0.1:0/a/b",
+        "bad\nname",
+    ] {
+        assert!(validate_sink_target(bad).is_err(), "{bad:?}");
+    }
+    // A padded bind URL must still bind exactly where it says, never to 0.0.0.0.
+    let config = parse_sink_target("  omt://127.0.0.1:0/Test").unwrap();
+    assert_eq!(config.bind, IpAddr::V4(Ipv4Addr::LOCALHOST));
+    assert_eq!(config.port, Some(0));
+    assert_eq!(config.name, "Test");
+    let plugin = OmtMediaPlugin::with_discovery(Discovery::with_multicast(false));
+    let sink = plugin
+        .open_sink(&ExternalOutputConfig {
+            backend: ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Omt),
+            device_or_target_name: "  omt://127.0.0.1:0/Test".into(),
+            pixel_format: PixelFormat::Bgra8,
+            ..ExternalOutputConfig::default()
+        })
+        .unwrap();
+    assert!(
+        sink.name().starts_with("omt://127.0.0.1:"),
+        "{}",
+        sink.name()
+    );
+}
+
+fn record_packet(rdata: &[u8], rdlen: u16, kind: u16) -> Vec<u8> {
+    let mut packet = vec![0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+    packet.extend_from_slice(&[3, b'f', b'o', b'o', 0]);
+    packet.extend_from_slice(&kind.to_be_bytes());
+    packet.extend_from_slice(&[0, 1, 0, 0, 0, 120]);
+    packet.extend_from_slice(&rdlen.to_be_bytes());
+    packet.extend_from_slice(rdata);
+    packet
+}
+
+#[test]
+fn mdns_names_cannot_escape_their_rdata() {
+    let name = [5, b'a', b'b', b'c', b'd', b'e', 0];
+    let ptr = 12;
+    assert!(discovery::parse(&record_packet(&name, 7, ptr)).is_some());
+    // The declared length ends inside the label, so the name overruns its record.
+    assert!(discovery::parse(&record_packet(&name, 2, ptr)).is_none());
+    assert!(discovery::parse(&record_packet(&name, 6, ptr)).is_none());
+    // Backward compression pointers may leave the RDATA.
+    assert!(discovery::parse(&record_packet(&[0xC0, 12], 2, ptr)).is_some());
+    // A pointer that straddles the end of the RDATA is still out of bounds.
+    assert!(discovery::parse(&record_packet(&[0xC0, 12], 1, ptr)).is_none());
+    let mut srv = vec![0, 0, 0, 0, 0x19, 0x00];
+    srv.extend_from_slice(&name);
+    assert!(discovery::parse(&record_packet(&srv, 13, 33)).is_some());
+    assert!(discovery::parse(&record_packet(&srv, 10, 33)).is_none());
 }

@@ -12,7 +12,7 @@ use crate::VideoError;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError, bounded};
 use parking_lot::Mutex;
 use std::{
-    io::{ErrorKind, Write},
+    io::{self, ErrorKind, Read, Write},
     net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc,
@@ -24,6 +24,11 @@ use std::{
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const ACCEPT_POLL: Duration = Duration::from_millis(10);
+/// How often the tally reader wakes to notice a closed client; `shutdown` alone does not
+/// reliably interrupt a blocked read on every platform.
+const READ_POLL: Duration = Duration::from_millis(100);
+/// Default cap on simultaneously connected receivers.
+pub const MAX_CLIENTS: usize = 32;
 const PROGRAM: u8 = 1;
 const PREVIEW: u8 = 2;
 
@@ -44,6 +49,8 @@ pub struct OmtSenderConfig {
     pub port: Option<u16>,
     /// Chunks buffered per receiver before frames are dropped for it.
     pub queue_depth: usize,
+    /// Receivers served at once. Further connections are closed before any thread is spawned.
+    pub max_clients: usize,
 }
 
 impl OmtSenderConfig {
@@ -54,6 +61,7 @@ impl OmtSenderConfig {
             bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             port: None,
             queue_depth: 4,
+            max_clients: MAX_CLIENTS,
         }
     }
 }
@@ -62,6 +70,8 @@ impl OmtSenderConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OmtSenderStats {
     pub clients: usize,
+    /// Connections closed because `max_clients` receivers were already attached.
+    pub rejected_clients: u64,
     pub video_frames: u64,
     pub audio_frames: u64,
     pub silent_audio_frames: u64,
@@ -77,6 +87,7 @@ struct Counters {
     silent: AtomicU64,
     audio_bytes: AtomicU64,
     dropped: AtomicU64,
+    rejected: AtomicU64,
 }
 
 type Chunk = Arc<Vec<u8>>;
@@ -212,10 +223,11 @@ impl OmtSender {
         let addr = listener.local_addr().map_err(|e| failure(e.to_string()))?;
         let shared = Arc::new(Shared::default());
         let depth = config.queue_depth.max(1);
+        let max_clients = config.max_clients.max(1);
         let worker = shared.clone();
         let accept = thread::Builder::new()
             .name("openmix-omt-accept".into())
-            .spawn(move || accept_loop(&listener, &worker, depth))
+            .spawn(move || accept_loop(&listener, &worker, depth, max_clients))
             .map_err(|e| failure(e.to_string()))?;
         let registration = discovery.map_or_else(
             || discovery::register_local(&config.name, addr.port()),
@@ -255,6 +267,12 @@ impl OmtSender {
         (bits & PROGRAM != 0, bits & PREVIEW != 0)
     }
 
+    /// Receivers still held by the sender, live or not yet reaped.
+    #[cfg(test)]
+    pub(crate) fn tracked_clients(&self) -> usize {
+        self.shared.clients.lock().len()
+    }
+
     #[must_use]
     pub fn stats(&self) -> OmtSenderStats {
         let c = &self.shared.counters;
@@ -266,6 +284,7 @@ impl OmtSender {
                 .iter()
                 .filter(|c| c.alive.load(Ordering::Relaxed))
                 .count(),
+            rejected_clients: c.rejected.load(Ordering::Relaxed),
             video_frames: c.video.load(Ordering::Relaxed),
             audio_frames: c.audio.load(Ordering::Relaxed),
             silent_audio_frames: c.silent.load(Ordering::Relaxed),
@@ -348,14 +367,23 @@ impl Drop for OmtSender {
     }
 }
 
-fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>, depth: usize) {
+/// Reaps dead receivers, then attaches `stream` unless `max` receivers are already live.
+fn admit(shared: &Arc<Shared>, stream: TcpStream, depth: usize, max: usize) {
+    shared.reap();
+    if shared.clients.lock().len() >= max {
+        shared.counters.rejected.fetch_add(1, Ordering::Relaxed);
+        let _ = stream.shutdown(Shutdown::Both);
+        return;
+    }
+    if let Some(client) = start_client(stream, shared, depth) {
+        shared.clients.lock().push(client);
+    }
+}
+
+fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>, depth: usize, max_clients: usize) {
     while !shared.stop.load(Ordering::Relaxed) {
         match listener.accept() {
-            Ok((stream, _)) => {
-                if let Some(client) = start_client(stream, shared, depth) {
-                    shared.clients.lock().push(client);
-                }
-            }
+            Ok((stream, _)) => admit(shared, stream, depth, max_clients),
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
                 shared.reap();
                 thread::sleep(ACCEPT_POLL);
@@ -370,6 +398,8 @@ fn start_client(stream: TcpStream, shared: &Arc<Shared>, depth: usize) -> Option
     stream.set_nonblocking(false).ok()?;
     stream.set_nodelay(true).ok()?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT)).ok()?;
+    stream.set_read_timeout(Some(READ_POLL)).ok()?;
+    let (writer_stream, reader_stream) = (stream.try_clone().ok()?, stream.try_clone().ok()?);
     let (queue, chunks) = bounded::<Chunk>(depth);
     if let Some(last) = shared.last_video.lock().clone() {
         let _ = queue.try_send(last);
@@ -377,18 +407,25 @@ fn start_client(stream: TcpStream, shared: &Arc<Shared>, depth: usize) -> Option
     let alive = Arc::new(AtomicBool::new(true));
     let tally = Arc::new(AtomicU8::new(0));
     let writer = {
-        let (stream, alive, shared) = (stream.try_clone().ok()?, alive.clone(), shared.clone());
+        let (alive, shared) = (alive.clone(), shared.clone());
         thread::Builder::new()
             .name("openmix-omt-send".into())
-            .spawn(move || write_loop(stream, &chunks, &alive, &shared))
+            .spawn(move || write_loop(writer_stream, &chunks, &alive, &shared))
             .ok()?
     };
     let reader = {
-        let (stream, alive, tally) = (stream.try_clone().ok()?, alive.clone(), tally.clone());
+        let (alive, tally) = (alive.clone(), tally.clone());
         thread::Builder::new()
             .name("openmix-omt-tally".into())
-            .spawn(move || read_loop(stream, &alive, &tally))
-            .ok()?
+            .spawn(move || read_loop(reader_stream, &alive, &tally))
+    };
+    let Ok(reader) = reader else {
+        // Unwind the writer so a failed spawn leaks neither a thread nor a socket.
+        alive.store(false, Ordering::Relaxed);
+        let _ = stream.shutdown(Shutdown::Both);
+        drop(queue);
+        let _ = writer.join();
+        return None;
     };
     Some(Client {
         queue,
@@ -420,9 +457,40 @@ fn write_loop(
     let _ = stream.shutdown(Shutdown::Both);
 }
 
+/// Retries timed-out reads in place, so a partly received chunk is never lost, until the
+/// client is closed.
+struct PollingReader<'a> {
+    stream: &'a mut TcpStream,
+    alive: &'a AtomicBool,
+}
+
+impl Read for PollingReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.stream.read(buf) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted
+                    ) =>
+                {
+                    if !self.alive.load(Ordering::Relaxed) {
+                        return Err(ErrorKind::ConnectionAborted.into());
+                    }
+                }
+                other => return other,
+            }
+        }
+    }
+}
+
 /// Receivers may only send metadata. Anything else closes the connection.
-fn read_loop(mut stream: TcpStream, alive: &AtomicBool, tally: &AtomicU8) {
+fn read_loop(mut socket: TcpStream, alive: &AtomicBool, tally: &AtomicU8) {
     let mut buffers = wire::Buffers::default();
+    let mut stream = PollingReader {
+        stream: &mut socket,
+        alive,
+    };
     while alive.load(Ordering::Relaxed) {
         let Ok((len, kind)) = wire::read_header(&mut stream) else {
             break;
@@ -447,5 +515,5 @@ fn read_loop(mut stream: TcpStream, alive: &AtomicBool, tally: &AtomicU8) {
         }
     }
     alive.store(false, Ordering::Relaxed);
-    let _ = stream.shutdown(Shutdown::Both);
+    let _ = socket.shutdown(Shutdown::Both);
 }

@@ -19,7 +19,7 @@ The display name reports `libomt loaded`, `runtime not installed` or missing exp
 | Video | BGRA becomes `PIXEL_BGRA8` with straight alpha (premultiplied frames are converted, frames without the alpha flag become opaque). UYVY becomes `PIXEL_UYVY`. Padded strides are repacked |
 | Audio | 48 kHz planar float (`FPA1`) becomes interleaved stereo. Mono is duplicated |
 | Tally | `omt_receive_settally` with independent Program and Preview |
-| `open_sink` | `omt_send_create` with the output target name. BGRA8, RGBA8 (swizzled), UYVY and NV12 video and stereo audio go through `omt_send` |
+| `open_sink` | `omt_send_create` with the output target name. BGRA8, RGBA8 (swizzled), UYVY and NV12 video and stereo audio go through `omt_send`. `omt://ip:port/name` targets are declined (`libomt` cannot bind an address), so OpenMix falls back to its built-in transport, which binds exactly that address |
 
 The binding declares only the subset of the libomt C API it calls. Check the declarations at the top of `openmix_plugin_omt.c` against the libomt release you install.
 

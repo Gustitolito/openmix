@@ -761,6 +761,31 @@ impl Actor {
         if let Some(bus) = request.audio_bus {
             external.audio_bus = bus;
         }
+        // Validate the complete merged profile before anything is dispatched or stored, so a
+        // rejected request leaves the running output and the saved config untouched.
+        if external.backend
+            == openmix_video::ExternalOutputBackendKind::NetworkPlugin(
+                openmix_core::StreamProtocol::Omt,
+            )
+        {
+            openmix_video::omt::validate_sink_target(&external.device_or_target_name)
+                .map_err(|reason| ApiError::BadRequest(format!("invalid OMT target: {reason}")))?;
+        }
+        // Backend, target and pixel format are bound when the sink opens: changing them under a
+        // live output would tear it down. Require an explicit stop instead.
+        if self.engine.state().outputs.external.active
+            && request.active != Some(false)
+            && (external.backend != previous.backend
+                || external.device_or_target_name != previous.device_or_target_name
+                || external.pixel_format != previous.pixel_format)
+        {
+            return Err(ApiError::Dispatch(ApiDispatchError::Core(
+                openmix_core::CoreError::Conflict(
+                    "stop the external output before changing its backend, target or pixel format"
+                        .into(),
+                ),
+            )));
+        }
         if external != previous {
             self.dispatch_video(VideoCommand::UpdateExternalOutputConfig { config: external })
                 .map_err(|_| ApiDispatchError::Closed)?;

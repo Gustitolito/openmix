@@ -246,6 +246,20 @@ fn details(ui: &mut Ui, check: &Check) {
             ui.weak(tr(M::PreflightSoftwareFallback));
         }
     }
+    if let Some(protocol) = check.details.protocol {
+        use openmix_core::StreamProtocol as P;
+        ui.weak(match protocol {
+            P::Srt => "SRT",
+            P::Rtmp => "RTMP",
+            P::Rtsp => "RTSP",
+            P::HttpHls => "HLS",
+            P::Ndi => "NDI",
+            P::WebRtc => "WebRTC",
+            P::Sdi => "SDI",
+            P::Custom => "Custom",
+            P::Omt => "OMT",
+        });
+    }
     if let Some(origin) = check.details.tool_origin {
         use openmix_core::preflight::ToolOrigin as O;
         ui.weak(tr(match origin {

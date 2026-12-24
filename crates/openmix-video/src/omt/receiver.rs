@@ -9,20 +9,24 @@ use openmix_core::SourceHealth;
 use parking_lot::{Condvar, Mutex};
 use std::{
     collections::VecDeque,
-    io::Write,
+    io::{self, ErrorKind, Read, Write},
     net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU8, Ordering},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub const MIN_BACKOFF: Duration = Duration::from_millis(200);
 pub const MAX_BACKOFF: Duration = Duration::from_millis(5000);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const TALLY_WRITE_TIMEOUT: Duration = Duration::from_millis(200);
+/// How often a blocked read wakes up to check for shutdown and the frame deadline.
+const READ_POLL: Duration = Duration::from_millis(500);
+/// No complete chunk for this long drops the connection (`timeout_ms` overrides it).
+pub const DEFAULT_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 /// Two seconds of 48 kHz stereo.
 const MAX_QUEUED_SAMPLES: usize = 48_000 * 2 * 2;
 
@@ -194,6 +198,37 @@ impl Drop for OmtReceiver {
     }
 }
 
+/// Reads with a bounded poll interval. A timed-out read is retried in place, so a partially
+/// received header or payload is never lost, until shutdown starts or no chunk has completed
+/// within `timeout` (an idle peer, a stalled header or a half-sent payload).
+struct DeadlineReader<'a> {
+    stream: TcpStream,
+    stop: &'a AtomicBool,
+    last_frame_at: Instant,
+    timeout: Duration,
+}
+
+impl Read for DeadlineReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.stream.read(buf) {
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) =>
+                {
+                    if self.stop.load(Ordering::Relaxed) {
+                        return Err(ErrorKind::ConnectionAborted.into());
+                    }
+                    if self.last_frame_at.elapsed() >= self.timeout {
+                        return Err(ErrorKind::TimedOut.into());
+                    }
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                other => return other,
+            }
+        }
+    }
+}
+
 fn resolve(url: &OmtUrl) -> Option<SocketAddr> {
     (url.host.as_str(), url.port).to_socket_addrs().ok()?.next()
 }
@@ -203,14 +238,20 @@ fn run(shared: &Shared, url: &OmtUrl) {
         .reconnect_ms
         .map_or(MIN_BACKOFF, |ms| Duration::from_millis(u64::from(ms)))
         .min(MAX_BACKOFF);
+    let timeout = url.timeout_ms.map_or(DEFAULT_FRAME_TIMEOUT, |ms| {
+        Duration::from_millis(u64::from(ms))
+    });
     let mut backoff = min;
     let mut buffers = wire::Buffers::default();
     while !shared.stop.load(Ordering::Relaxed) {
         let stream =
             resolve(url).and_then(|addr| TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).ok());
         if let Some(stream) = stream {
-            backoff = min;
-            session(shared, stream, &mut buffers);
+            let received = session(shared, stream, timeout, &mut buffers);
+            // A bare TCP accept proves nothing: only a valid chunk restarts the backoff.
+            if received {
+                backoff = min;
+            }
             if shared.stop.load(Ordering::Relaxed) {
                 break;
             }
@@ -224,11 +265,18 @@ fn run(shared: &Shared, url: &OmtUrl) {
     }
 }
 
-fn session(shared: &Shared, mut stream: TcpStream, buffers: &mut wire::Buffers) {
+/// Runs one connection. Returns whether at least one valid chunk arrived.
+fn session(
+    shared: &Shared,
+    stream: TcpStream,
+    timeout: Duration,
+    buffers: &mut wire::Buffers,
+) -> bool {
     let _ = stream.set_nodelay(true);
     let _ = stream.set_write_timeout(Some(TALLY_WRITE_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(READ_POLL.min(timeout)));
     let Ok(writer) = stream.try_clone() else {
-        return;
+        return false;
     };
     *shared.stream.lock() = Some(writer);
     // Shutdown may have raced with connect; it cannot see this socket before the store.
@@ -243,8 +291,20 @@ fn session(shared: &Shared, mut stream: TcpStream, buffers: &mut wire::Buffers) 
     if shared.tally.load(Ordering::Relaxed) != 0 {
         shared.send_tally();
     }
+    let mut received = false;
+    let mut reader = DeadlineReader {
+        stream,
+        stop: &shared.stop,
+        last_frame_at: Instant::now(),
+        timeout,
+    };
     while !shared.stop.load(Ordering::Relaxed) {
-        match wire::read_frame(&mut stream, buffers) {
+        let frame = wire::read_frame(&mut reader, buffers);
+        if frame.is_ok() {
+            received = true;
+            reader.last_frame_at = Instant::now();
+        }
+        match frame {
             Ok(Frame::Video(header)) => {
                 let mut state = shared.state.lock();
                 let pixels = std::mem::take(&mut buffers.video);
@@ -266,10 +326,13 @@ fn session(shared: &Shared, mut stream: TcpStream, buffers: &mut wire::Buffers) 
                     state.stats.audio_unsupported += 1;
                     continue;
                 }
+                // Keep only the newest samples so the queue never exceeds its cap.
+                let incoming =
+                    &buffers.audio[buffers.audio.len().saturating_sub(MAX_QUEUED_SAMPLES)..];
                 let queued = state.audio.len();
-                let overflow = (queued + buffers.audio.len()).saturating_sub(MAX_QUEUED_SAMPLES);
+                let overflow = (queued + incoming.len()).saturating_sub(MAX_QUEUED_SAMPLES);
                 state.audio.drain(..overflow.min(queued));
-                state.audio.extend(buffers.audio.iter().copied());
+                state.audio.extend(incoming.iter().copied());
             }
             Ok(Frame::Metadata(xml)) => {
                 let parsed = wire::parse_metadata(&xml);
@@ -294,6 +357,7 @@ fn session(shared: &Shared, mut stream: TcpStream, buffers: &mut wire::Buffers) 
             }
         }
     }
-    let _ = stream.shutdown(Shutdown::Both);
+    let _ = reader.stream.shutdown(Shutdown::Both);
     *shared.stream.lock() = None;
+    received
 }

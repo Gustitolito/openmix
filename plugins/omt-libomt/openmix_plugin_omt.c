@@ -10,9 +10,7 @@
 #include "openmix_dynlib.h"
 #include "openmix_plugin_v1.h"
 
-#if !defined(_WIN32)
-#include <pthread.h>
-#endif
+#include <limits.h>
 
 /* ---- Minimal clean-room binding of the libomt C API subset used below. ----
  * Enumerations travel as C `int`. Verify these declarations against the libomt release you
@@ -77,14 +75,46 @@ static struct {
     char display[256];
 } g_runtime;
 
+/* g_lock guards g_runtime, g_loaded and g_refs. The runtime is resident while at least one
+ * init() context is alive and is unloaded by the last shutdown(). */
+static omx_mutex g_lock = OMX_MUTEX_INIT;
+static unsigned g_refs;
+static int g_loaded;
+
 #if defined(OPENMIX_OMT_TEST_STUB)
-/* ---- In-process stand-in for libomt: a padded 2x2 BGRA pattern and planar audio. ---- */
+/* ---- In-process stand-in for libomt: a padded 2x2 BGRA pattern and planar audio. ----
+ * Extra addresses replay the same pattern with one malformed field, so the conformance tests
+ * can prove that hostile frame descriptors are rejected instead of being read. */
+enum {
+    STUB_OK,
+    STUB_NEG_STRIDE,
+    STUB_NEG_LENGTH,
+    STUB_HUGE_SIZE,
+    STUB_SHORT_LENGTH,
+    STUB_NEG_AUDIO_STRIDE,
+    STUB_HUGE_AUDIO,
+    STUB_UNALIGNED_AUDIO,
+    STUB_MODES
+};
+
+static const char *const stub_modes[STUB_MODES] = {
+    STUB_ADDRESS,
+    "OPENMIX-STUB-NEG-STRIDE",
+    "OPENMIX-STUB-NEG-LENGTH",
+    "OPENMIX-STUB-HUGE-SIZE",
+    "OPENMIX-STUB-SHORT-LENGTH",
+    "OPENMIX-STUB-NEG-AUDIO-STRIDE",
+    "OPENMIX-STUB-HUGE-AUDIO",
+    "OPENMIX-STUB-UNALIGNED-AUDIO"};
+
 typedef struct StubReceiver {
     unsigned tick;
+    int mode;
     omt_tally tally;
     omt_media_frame frame;
     uint8_t pixels[2 * 12];
     float planes[2 * 4];
+    uint8_t unaligned[1 + 2 * 4 * sizeof(float)];
 } StubReceiver;
 
 static char *stub_addresses[] = {(char *)STUB_ADDRESS};
@@ -95,11 +125,18 @@ static char **stub_discovery(int *count) {
 }
 
 static void *stub_receive_create(const char *address, int types, int preferred, int flags) {
+    int mode;
+    StubReceiver *s;
     (void)types;
     (void)preferred;
     (void)flags;
-    if (strcmp(address, STUB_ADDRESS) != 0) return NULL;
-    return calloc(1, sizeof(StubReceiver));
+    for (mode = 0; mode < STUB_MODES; ++mode) {
+        if (strcmp(address, stub_modes[mode]) == 0) break;
+    }
+    if (mode == STUB_MODES) return NULL;
+    s = (StubReceiver *)calloc(1, sizeof *s);
+    if (s != NULL) s->mode = mode;
+    return s;
 }
 
 static void stub_receive_destroy(void *receiver) { free(receiver); }
@@ -123,6 +160,15 @@ static omt_media_frame *stub_receive(void *receiver, int types, int timeout_ms) 
         s->frame.stride = 4 * (int)sizeof(float);
         s->frame.data = s->planes;
         s->frame.data_length = (int)sizeof s->planes;
+        if (s->mode == STUB_NEG_AUDIO_STRIDE) s->frame.stride = -16;
+        if (s->mode == STUB_HUGE_AUDIO) {
+            s->frame.samples_per_channel = INT_MAX;
+            s->frame.stride = INT_MAX;
+        }
+        if (s->mode == STUB_UNALIGNED_AUDIO) {
+            memcpy(s->unaligned + 1, s->planes, sizeof s->planes);
+            s->frame.data = s->unaligned + 1;
+        }
         return &s->frame;
     }
     for (i = 0; i < 4; ++i) {
@@ -140,6 +186,14 @@ static omt_media_frame *stub_receive(void *receiver, int types, int timeout_ms) 
     s->frame.flags = OMT_FLAG_ALPHA;
     s->frame.data = s->pixels;
     s->frame.data_length = (int)sizeof s->pixels;
+    if (s->mode == STUB_NEG_STRIDE) s->frame.stride = -12;
+    if (s->mode == STUB_NEG_LENGTH) s->frame.data_length = -1;
+    if (s->mode == STUB_SHORT_LENGTH) s->frame.data_length = 19; /* needs 12 + 8 */
+    if (s->mode == STUB_HUGE_SIZE) {
+        s->frame.width = 100000;
+        s->frame.stride = INT_MAX;
+        s->frame.data_length = INT_MAX;
+    }
     return &s->frame;
 }
 
@@ -195,36 +249,56 @@ static void probe(void) {
         memset(a, 0, sizeof *a);
         return;
     }
-    /* The runtime stays loaded until the process exits. */
+    /* Kept resident until the last shutdown() calls runtime_unload(). */
     g_runtime.lib = lib;
     g_runtime.ready = 1;
     omx_copy(g_runtime.status, sizeof g_runtime.status, "libomt loaded");
 }
 #endif
 
-static void finish_probe(void) {
+/* Callers hold g_lock. */
+static void runtime_load(void) {
+    if (g_loaded) return;
     probe();
-    snprintf(g_runtime.display, sizeof g_runtime.display, "OMT via libomt (%s)", g_runtime.status);
+    g_loaded = 1;
+    /* The display name is published once: hosts keep the pointer for the plugin's lifetime. */
+    if (g_runtime.display[0] == '\0') {
+        snprintf(g_runtime.display, sizeof g_runtime.display, "OMT via libomt (%s)",
+                 g_runtime.status);
+    }
 }
 
-#if defined(_WIN32)
-static INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
-static BOOL CALLBACK probe_once(PINIT_ONCE once, PVOID parameter, PVOID *context) {
-    (void)once;
-    (void)parameter;
-    (void)context;
-    finish_probe();
-    return TRUE;
+/* Callers hold g_lock. Closes the vendor runtime and forgets every resolved entry point. */
+static void runtime_unload(void) {
+    omx_lib_close(g_runtime.lib);
+    g_runtime.lib = NULL;
+    memset(&g_runtime.api, 0, sizeof g_runtime.api);
+    g_runtime.ready = 0;
+    g_loaded = 0;
 }
-static void ensure_runtime(void) { InitOnceExecuteOnce(&g_once, probe_once, NULL, NULL); }
-#else
-static pthread_once_t g_once = PTHREAD_ONCE_INIT;
-static void ensure_runtime(void) { pthread_once(&g_once, finish_probe); }
-#endif
+
+static void runtime_acquire(void) {
+    omx_mutex_lock(&g_lock);
+    runtime_load();
+    ++g_refs;
+    omx_mutex_unlock(&g_lock);
+}
+
+static void runtime_release(void) {
+    omx_mutex_lock(&g_lock);
+    if (g_refs > 0 && --g_refs == 0) runtime_unload();
+    omx_mutex_unlock(&g_lock);
+}
 
 static OpenMixPluginInfo info(void) {
     OpenMixPluginInfo result;
-    ensure_runtime();
+    omx_mutex_lock(&g_lock);
+    if (!g_loaded) {
+        /* Probe just long enough to describe the runtime; a bare query keeps nothing loaded. */
+        runtime_load();
+        if (g_refs == 0) runtime_unload();
+    }
+    omx_mutex_unlock(&g_lock);
     result.id = "openmix.omt.libomt";
     result.display_name = g_runtime.display;
     result.version = "1.4.0";
@@ -236,12 +310,19 @@ static OpenMixPluginInfo info(void) {
 }
 
 static void *start(void *host) {
+    void *ctx;
     (void)host;
-    ensure_runtime();
-    return calloc(1, 1);
+    ctx = calloc(1, 1);
+    if (ctx == NULL) return NULL;
+    runtime_acquire();
+    return ctx;
 }
 
-static void stop(void *ctx) { free(ctx); }
+static void stop(void *ctx) {
+    if (ctx == NULL) return;
+    free(ctx);
+    runtime_release();
+}
 
 static int32_t discover(void *ctx, DiscoveryCallback callback, void *user) {
     char url[1024];
@@ -318,47 +399,56 @@ static void *open_source(void *ctx, const char *url, uint32_t latency_ms) {
     return s;
 }
 
-/* Interleaves the first two planar channels (mono is duplicated) into the pending queue. */
+/* Interleaves the first two planar channels (mono is duplicated) into the pending queue.
+ * Every size comes from signed runtime fields, so each one is range checked before use and the
+ * samples are read with memcpy because the runtime gives no alignment guarantee. */
 static void queue_audio(Source *s, const omt_media_frame *f) {
-    size_t frames, plane, i;
-    const float *data = (const float *)f->data;
+    size_t frames, plane, second, floats, bytes, i;
     if (f->codec != OMT_CODEC_FPA1 || f->sample_rate != 48000 || f->channels <= 0 ||
-        f->samples_per_channel <= 0 || data == NULL) {
+        f->samples_per_channel <= 0 || f->stride <= 0 || f->data_length <= 0 ||
+        f->data == NULL) {
         return;
     }
     frames = (size_t)f->samples_per_channel;
-    plane = f->stride > 0 ? (size_t)f->stride / sizeof(float) : frames;
-    if (plane < frames || (size_t)f->data_length < plane * sizeof(float) * (size_t)f->channels) {
+    if (frames > MAX_AUDIO_SAMPLES / 2) return;
+    plane = (size_t)f->stride / sizeof(float);
+    if (plane < frames) return;
+    second = f->channels > 1 ? plane : 0;
+    if (!omx_checked_add_size(second, frames, &floats) ||
+        !omx_checked_mul_size(floats, sizeof(float), &bytes) || (size_t)f->data_length < bytes) {
         return;
     }
     if (s->pending_len + frames * 2 > MAX_AUDIO_SAMPLES) s->pending_len = 0;
-    if (frames * 2 > MAX_AUDIO_SAMPLES) return;
     for (i = 0; i < frames; ++i) {
-        s->pending[s->pending_len++] = data[i];
-        s->pending[s->pending_len++] = data[(f->channels > 1 ? plane : 0) + i];
+        s->pending[s->pending_len++] = omx_load_f32(f->data, i);
+        s->pending[s->pending_len++] = omx_load_f32(f->data, second + i);
     }
 }
 
 static int32_t copy_video(Source *s, const omt_media_frame *f, OpenMixVideoFrameC *out) {
-    size_t row, rows, size, i;
+    size_t row, tight, span, i, bytes_per_pixel;
     uint32_t format;
-    if (f->width <= 0 || f->height <= 0 || f->data == NULL) return 0;
+    if (f->data == NULL || f->data_length <= 0 || f->width <= 0) return 0;
     if (f->codec == OMT_CODEC_BGRA) {
         format = PIXEL_BGRA8;
-        row = (size_t)f->width * 4;
+        bytes_per_pixel = 4;
     } else if (f->codec == OMT_CODEC_UYVY && f->width % 2 == 0) {
         format = PIXEL_UYVY;
-        row = (size_t)f->width * 2;
+        bytes_per_pixel = 2;
     } else {
         return 0;
     }
-    rows = (size_t)f->height;
-    if ((size_t)f->stride < row || (size_t)f->data_length < (size_t)f->stride * rows) return 0;
-    size = row * rows;
-    if (!omx_reserve(&s->video, &s->video_capacity, size)) return -1;
-    omx_pack_rows(s->video, (const uint8_t *)f->data, row, (size_t)f->stride, rows);
+    /* Reject non-positive, oversized or overflowing geometry, and any frame whose buffer does
+     * not cover every row that is read. */
+    if (!omx_check_image(f->width, f->height, f->stride, bytes_per_pixel,
+                         OMX_MAX_RECV_FRAME_BYTES, &row, &tight, &span) ||
+        (size_t)f->data_length < span) {
+        return 0;
+    }
+    if (!omx_reserve(&s->video, &s->video_capacity, tight)) return -1;
+    omx_pack_rows(s->video, (const uint8_t *)f->data, row, (size_t)f->stride, (size_t)f->height);
     if (format == PIXEL_BGRA8) {
-        for (i = 0; i < size; i += 4) {
+        for (i = 0; i < tight; i += 4) {
             uint8_t *px = s->video + i;
             if (!(f->flags & OMT_FLAG_ALPHA)) {
                 px[3] = 255;
@@ -373,11 +463,11 @@ static int32_t copy_video(Source *s, const omt_media_frame *f, OpenMixVideoFrame
         }
     }
     out->data = s->video;
-    out->len = size;
+    out->len = tight;
     out->width = (uint32_t)f->width;
     out->height = (uint32_t)f->height;
     out->pixel_format = format;
-    out->pts_ns = f->timestamp > 0 ? (uint64_t)f->timestamp * 100u : 0;
+    out->pts_ns = omx_ticks_to_ns(f->timestamp);
     return 1;
 }
 
@@ -438,12 +528,29 @@ static void close_sink(void *ctx) {
     free(s);
 }
 
+/* True for "omt://..." with optional leading blanks, in any letter case. */
+static int is_omt_url(const char *target) {
+    static const char scheme[] = "omt://";
+    size_t i;
+    while (*target == ' ' || *target == '\t') ++target;
+    for (i = 0; i < sizeof scheme - 1; ++i) {
+        char c = target[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != scheme[i]) return 0;
+    }
+    return 1;
+}
+
 static void *open_sink(void *ctx, const OpenMixSinkConfigC *config) {
     Sink *s;
     (void)ctx;
     if (!g_runtime.ready || config == NULL || config->target == NULL || !config->target[0]) {
         return NULL;
     }
+    /* send_create() takes only a stream name, so it cannot honor the bind address and port of
+     * an "omt://ip:port/name" target. Declining lets the host fall back to the built-in OMT
+     * transport, which binds exactly where the target says (for example loopback only). */
+    if (is_omt_url(config->target)) return NULL;
     s = (Sink *)calloc(1, sizeof *s);
     if (s == NULL) return NULL;
     /* libomt copies the name during creation. */
@@ -458,10 +565,10 @@ static void *open_sink(void *ctx, const OpenMixSinkConfigC *config) {
 static int32_t push_video(void *ctx, const OpenMixVideoFrameC *in) {
     Sink *s = (Sink *)ctx;
     omt_media_frame f;
-    size_t row, rows, i;
+    size_t row, rows, expected, i;
     memset(&f, 0, sizeof f);
-    if (in->data == NULL || in->width == 0 || in->height == 0 || in->width > 16384 ||
-        in->height > 16384) {
+    if (in->data == NULL || in->width == 0 || in->height == 0 || in->width > OMX_MAX_DIMENSION ||
+        in->height > OMX_MAX_DIMENSION || in->len > OMX_MAX_SEND_FRAME_BYTES) {
         return -1;
     }
     rows = in->height;
@@ -473,10 +580,12 @@ static int32_t push_video(void *ctx, const OpenMixVideoFrameC *in) {
         row = (size_t)in->width * 4;
         break;
     case PIXEL_UYVY:
+        if (in->width % 2 != 0) return -1;
         f.codec = OMT_CODEC_UYVY;
         row = (size_t)in->width * 2;
         break;
     case PIXEL_NV12:
+        if (in->width % 2 != 0 || in->height % 2 != 0) return -1;
         f.codec = OMT_CODEC_NV12;
         row = in->width;
         rows = (size_t)in->height + in->height / 2;
@@ -484,10 +593,13 @@ static int32_t push_video(void *ctx, const OpenMixVideoFrameC *in) {
     default:
         return -1;
     }
-    if (in->len != row * rows || !omx_reserve(&s->video, &s->video_capacity, in->len)) return -1;
+    if (!omx_checked_mul_size(row, rows, &expected) || in->len != expected ||
+        !omx_reserve(&s->video, &s->video_capacity, in->len)) {
+        return -1;
+    }
     memcpy(s->video, in->data, in->len);
     if (in->pixel_format == PIXEL_RGBA8) {
-        for (i = 0; i < in->len; i += 4) {
+        for (i = 0; i + 4 <= in->len; i += 4) {
             uint8_t r = s->video[i];
             s->video[i] = s->video[i + 2];
             s->video[i + 2] = r;
@@ -512,8 +624,10 @@ static int32_t push_audio(void *ctx, const OpenMixAudioFrameC *in) {
     omt_media_frame f;
     size_t frames, i;
     float *planes;
-    if (in->samples == NULL || in->channels != 2 || in->sample_count % 2 != 0 ||
-        in->sample_count > MAX_AUDIO_SAMPLES) {
+    uint64_t seconds, rest;
+    if (in->samples == NULL || in->channels != 2 || in->sample_count == 0 ||
+        in->sample_count % 2 != 0 || in->sample_count > MAX_AUDIO_SAMPLES ||
+        in->sample_rate == 0 || in->sample_rate > OMX_MAX_SAMPLE_RATE) {
         return -1;
     }
     frames = in->sample_count / 2;
@@ -526,7 +640,12 @@ static int32_t push_audio(void *ctx, const OpenMixAudioFrameC *in) {
     memset(&f, 0, sizeof f);
     f.type = OMT_FRAME_AUDIO;
     f.codec = OMT_CODEC_FPA1;
-    f.timestamp = (int64_t)(in->start_sample_offset * 10000000u / (in->sample_rate ? in->sample_rate : 48000u));
+    /* 100 ns ticks, split so a long-running offset cannot overflow 64 bits. */
+    seconds = in->start_sample_offset / in->sample_rate;
+    rest = in->start_sample_offset % in->sample_rate;
+    f.timestamp = seconds > (uint64_t)INT64_MAX / 10000000u - 1u
+                      ? INT64_MAX
+                      : (int64_t)(seconds * 10000000u + rest * 10000000u / in->sample_rate);
     f.sample_rate = (int)in->sample_rate;
     f.channels = 2;
     f.samples_per_channel = (int)frames;

@@ -331,6 +331,7 @@ impl Input for NativeInput {
             width: f.width,
             height: f.height,
             format,
+            premultiplied: false,
         }))
     }
     fn audio(&mut self, ingest: &mut dyn AudioIngestStream) -> Result<(), VideoError> {

@@ -205,12 +205,65 @@ async fn omt_output(addr: SocketAddr) {
         json!({"backend": "hologram"}),
         json!({"target_name": "  "}),
         json!({"unknown": true}),
+        // A malformed bind URL is rejected up front, before any state changes.
+        json!({"target_name": "omt://bad"}),
+        json!({"target_name": "omt://127.0.0.1:0"}),
     ] {
         json_request(addr, "POST", EXTERNAL, Some(bad), 400).await;
     }
+    omt_live_reconfiguration(addr, &url, &receiver).await;
     let stopped = json_request(addr, "POST", EXTERNAL, Some(json!({"active": false})), 200).await;
     assert_eq!(stopped["active"], false);
     drop(receiver);
+}
+
+/// A rejected or conflicting request must leave the running OMT output and its frames intact.
+async fn omt_live_reconfiguration(
+    addr: SocketAddr,
+    url: &str,
+    receiver: &openmix_video::omt::OmtReceiver,
+) {
+    use openmix_video::omt::OmtReceiver;
+    const EXTERNAL: &str = "/api/v1/outputs/external";
+    let mut staging = Vec::new();
+    let flowing = async |receiver: &OmtReceiver, staging: &mut Vec<u8>| {
+        timeout(WAIT, async {
+            loop {
+                if receiver.take_video(staging).is_some() {
+                    break;
+                }
+                sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("OMT frames stopped");
+    };
+    // Disruptive changes under a live output are conflicts that leave it untouched.
+    for change in [
+        json!({"backend": "ndi"}),
+        json!({"target_name": "omt://127.0.0.1:0/Other"}),
+        json!({"pixel_format": "NV12"}),
+        json!({"backend": "sdi", "active": true}),
+    ] {
+        let error = json_request(addr, "POST", EXTERNAL, Some(change), 409).await;
+        assert_eq!(error["code"], "CoreConflict", "{error}");
+    }
+    let status = json_request(addr, "GET", EXTERNAL, None, 200).await;
+    assert_eq!(status["active"], true, "{status}");
+    assert_eq!(status["backend"], "omt");
+    assert_eq!(status["active_backend"], url);
+    assert!(status["last_error"].is_null(), "{status}");
+    flowing(receiver, &mut staging).await;
+    // Repeating the current profile and non-disruptive routing changes stay allowed.
+    json_request(
+        addr,
+        "POST",
+        EXTERNAL,
+        Some(json!({"backend": "omt", "video_source": "Program", "audio_bus": "Master"})),
+        200,
+    )
+    .await;
+    flowing(receiver, &mut staging).await;
 }
 
 async fn ptz(studio: &StudioRuntime, addr: SocketAddr) {
