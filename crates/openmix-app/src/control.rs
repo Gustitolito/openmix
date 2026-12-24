@@ -633,15 +633,7 @@ impl Actor {
             }
             Request::UpdateDualRecording(recording) => {
                 let (primary, dual) = *recording;
-                let mut config = (*self.gateway.outputs.load_full()).clone();
-                // Keep authoritative core external routing when merging dual-recording updates.
-                config.external.video_source = self.engine.state().outputs.external.source;
-                config.recording = primary;
-                config.dual_recording = dual;
-                if let Err(error) = self.dispatch_video(VideoCommand::UpdateOutputConfig { config })
-                {
-                    self.ui.notice(UiNotice::FileIoError(error.to_string()));
-                }
+                self.update_dual_recording(primary, dual);
             }
             Request::VirtualCamera(config, reply, confirm_id) => {
                 if !reply.as_ref().is_some_and(oneshot::Sender::is_closed) {
@@ -681,6 +673,30 @@ impl Actor {
             }
             Request::Save(path, name, preset) => self.save_session(path, name, preset),
             Request::DiscardRecovery => self.discard_recovery(),
+        }
+    }
+
+    fn sync_authoritative_external(&self, external: &mut openmix_video::ExternalOutputConfig) {
+        let state = &self.engine.state().outputs.external;
+        external.video_source = state.source;
+        if external.backend == openmix_video::ExternalOutputBackendKind::VirtualCamera {
+            external
+                .device_or_target_name
+                .clone_from(&state.virtual_camera_name);
+        }
+    }
+
+    fn update_dual_recording(
+        &self,
+        primary: openmix_video::RecordingConfig,
+        dual: Option<openmix_video::RecordingConfig>,
+    ) {
+        let mut config = (*self.gateway.outputs.load_full()).clone();
+        self.sync_authoritative_external(&mut config.external);
+        config.recording = primary;
+        config.dual_recording = dual;
+        if let Err(error) = self.dispatch_video(VideoCommand::UpdateOutputConfig { config }) {
+            self.ui.notice(UiNotice::FileIoError(error.to_string()));
         }
     }
 
@@ -953,6 +969,10 @@ impl Actor {
                     external.device_or_target_name = trimmed.to_owned();
                 }
                 sync_external = Some(external.clone());
+            } else {
+                // External settings matched the cached gateway snapshot; still preserve the
+                // authoritative core route/name so a stale gateway copy never reverts live state.
+                self.sync_authoritative_external(external);
             }
         }
         if let Err(error) = self.dispatch_video(command) {

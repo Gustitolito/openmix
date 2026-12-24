@@ -396,6 +396,35 @@ async fn omt_preserves_authoritative_core_route(studio: &StudioRuntime) {
         backend.output_config().unwrap().external.video_source,
         OutputRoutingSource::Preview
     );
+
+    // A full UpdateOutputConfig whose external section matches the stale gateway copy after a
+    // core-only route change must likewise preserve the authoritative core route.
+    let mut stale_full_cfg = backend.output_config().unwrap();
+    backend
+        .dispatch_core(CoreCommand::SetExternalOutputSource {
+            source: OutputRoutingSource::Program,
+        })
+        .expect("queue third core route change");
+    until(|| {
+        studio.store().load_snapshot().outputs.external.source == OutputRoutingSource::Program
+    })
+    .await;
+    stale_full_cfg.recording.filename_template = "preserve-core-route".into();
+    backend
+        .dispatch_video(openmix_video::VideoCommand::UpdateOutputConfig {
+            config: stale_full_cfg,
+        })
+        .expect("queue full config with untouched stale external");
+    until(|| backend.output_config().unwrap().recording.filename_template == "preserve-core-route")
+        .await;
+    assert_eq!(
+        studio.store().load_snapshot().outputs.external.source,
+        OutputRoutingSource::Program
+    );
+    assert_eq!(
+        backend.output_config().unwrap().external.video_source,
+        OutputRoutingSource::Program
+    );
 }
 
 async fn ptz(studio: &StudioRuntime, addr: SocketAddr) {
