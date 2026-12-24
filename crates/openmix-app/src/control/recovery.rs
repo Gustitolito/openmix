@@ -132,7 +132,10 @@ impl Actor {
                 .gateway
                 .preflight
                 .finish_relink(deadline, Err(openmix_core::preflight::RelinkError::Stale)),
-            Request::VirtualCamera(_, None, _)
+            Request::VirtualCamera(_, None, Some(id)) => {
+                self.ui.record_vcam_start_outcome(id, None);
+            }
+            Request::VirtualCamera(_, None, None)
             | Request::ExternalOutput(_, None)
             | Request::RefreshPreflight
             | Request::Core(_, None)

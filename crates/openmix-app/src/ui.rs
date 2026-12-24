@@ -56,7 +56,7 @@ pub struct AppUiBackend {
     external_output_conflict: AtomicBool,
     invalid_omt_target: Mutex<Option<String>>,
     next_vcam_start: AtomicU64,
-    confirmed_vcam_start: AtomicU64,
+    vcam_start_outcomes: Mutex<Vec<(u64, Option<openmix_video::ExternalOutputConfig>)>>,
     context: Mutex<Option<egui::Context>>,
     dialogs: Mutex<Vec<Dialog>>,
     initial_call_server: Option<CallServerConfig>,
@@ -91,7 +91,7 @@ impl AppUiBackend {
             external_output_conflict: AtomicBool::new(false),
             invalid_omt_target: Mutex::default(),
             next_vcam_start: AtomicU64::new(0),
-            confirmed_vcam_start: AtomicU64::new(0),
+            vcam_start_outcomes: Mutex::default(),
             shortcut_ids: Mutex::default(),
             context: Mutex::default(),
             dialogs: Mutex::default(),
@@ -113,8 +113,12 @@ impl AppUiBackend {
         self.repaint();
     }
 
-    pub(crate) fn confirm_vcam_start(&self, id: u64) {
-        self.confirmed_vcam_start.fetch_max(id, Ordering::AcqRel);
+    pub(crate) fn record_vcam_start_outcome(
+        &self,
+        id: u64,
+        confirmed: Option<openmix_video::ExternalOutputConfig>,
+    ) {
+        self.vcam_start_outcomes.lock().push((id, confirmed));
         self.repaint();
     }
 
@@ -293,9 +297,8 @@ impl UiBackend for AppUiBackend {
         Ok(id)
     }
 
-    fn take_confirmed_vcam_start(&self) -> Option<u64> {
-        let id = self.confirmed_vcam_start.swap(0, Ordering::AcqRel);
-        (id != 0).then_some(id)
+    fn poll_vcam_start_outcomes(&self) -> Vec<(u64, Option<openmix_video::ExternalOutputConfig>)> {
+        std::mem::take(&mut *self.vcam_start_outcomes.lock())
     }
 
     fn update_dual_recording(

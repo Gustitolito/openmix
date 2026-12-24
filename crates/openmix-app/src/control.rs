@@ -644,10 +644,16 @@ impl Actor {
             Request::VirtualCamera(config, reply, confirm_id) => {
                 if !reply.as_ref().is_some_and(oneshot::Sender::is_closed) {
                     let result = self.configure_virtual_camera(config);
-                    if result.is_ok()
-                        && let Some(id) = confirm_id
-                    {
-                        self.ui.confirm_vcam_start(id);
+                    if let Some(id) = confirm_id {
+                        let confirmed = result.is_ok().then(|| {
+                            let mut ext = self.gateway.outputs.load().external.clone();
+                            ext.video_source = self.engine.state().outputs.external.source;
+                            ext.device_or_target_name.clone_from(
+                                &self.engine.state().outputs.external.virtual_camera_name,
+                            );
+                            ext
+                        });
+                        self.ui.record_vcam_start_outcome(id, confirmed);
                     }
                     self.finish_output_api_request(reply, result);
                 }

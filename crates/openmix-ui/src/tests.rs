@@ -2953,3 +2953,96 @@ fn unrelated_recording_save_preserves_live_external_route_and_custom_virtual_cam
             if config.directory.as_os_str() == "updated-rec"
     ));
 }
+
+#[test]
+fn vcam_start_confirmation_correlates_by_id_across_conflicts_and_subsequent_api_edits() {
+    use openmix_i18n::{Locale, Message};
+    use openmix_video::ExternalOutputBackendKind;
+
+    let mut h = Harness::new(1);
+    h.app.state.open_modal = Some(ActiveModal::OutputSettings(
+        OutputSettingsTab::ExternalFullscreen,
+    ));
+    h.idle();
+
+    // Edit virtual camera settings and start it.
+    {
+        let draft = &mut h.app.output.as_mut().unwrap().external;
+        draft.backend = ExternalOutputBackendKind::VirtualCamera;
+        draft.device_or_target_name = "Studio Cam".into();
+        draft.video_source = OutputRoutingSource::Preview;
+    }
+    let started = h.app.output.as_ref().unwrap().external.clone();
+    h.idle();
+    h.click_text(Locale::En.text(Message::DlgStartVirtualCamera));
+    h.idle();
+    let (req_id, _) = h
+        .app
+        .pending_vcam_start
+        .clone()
+        .expect("pending start tracked");
+
+    // 1. An unrelated external conflict must not clear the pending start request.
+    h.backend.external_conflict.store(true, Ordering::Release);
+    h.idle();
+    assert_eq!(
+        h.app.pending_vcam_start.as_ref().map(|(id, _)| *id),
+        Some(req_id)
+    );
+
+    // 2. Actor confirms req_id with actor-captured config even after a later API edit mutated
+    //    live state to VerticalProgram. The baseline uses the actor-captured config, and
+    //    switching to Recording and applying does not send any stale external routing update.
+    h.backend
+        .output_config
+        .lock()
+        .unwrap()
+        .external
+        .video_source = OutputRoutingSource::VerticalProgram;
+    h.backend.snapshot.lock().unwrap().outputs.external.active = true;
+    h.backend.snapshot.lock().unwrap().outputs.external.source =
+        OutputRoutingSource::VerticalProgram;
+    h.backend
+        .vcam_start_outcomes
+        .lock()
+        .unwrap()
+        .push((req_id, Some(started.clone())));
+    h.idle();
+    assert!(h.app.pending_vcam_start.is_none());
+    assert_eq!(h.app.output_base.as_ref().unwrap().external, started);
+    assert_eq!(h.app.output.as_ref().unwrap().external, started);
+    h.app.output.as_mut().unwrap().recording.directory = PathBuf::from("after-vcam");
+    h.click_text(Locale::En.text(Message::DlgApplyOutputSettings));
+    h.idle();
+    assert!(h.backend.live_external_routing.lock().unwrap().is_empty());
+
+    // 3. A correlated failure (None) clears pending_vcam_start without advancing output_base.
+    h.backend.snapshot.lock().unwrap().outputs.external.active = false;
+    h.app.state.open_modal = Some(ActiveModal::OutputSettings(
+        OutputSettingsTab::ExternalFullscreen,
+    ));
+    h.idle();
+    let initial_base = h.app.output_base.as_ref().unwrap().external.clone();
+    h.app
+        .output
+        .as_mut()
+        .unwrap()
+        .external
+        .device_or_target_name = "Rejected Cam".into();
+    h.idle();
+    h.click_text(Locale::En.text(Message::DlgStartVirtualCamera));
+    h.idle();
+    let (fail_id, _) = h
+        .app
+        .pending_vcam_start
+        .clone()
+        .expect("second pending start tracked");
+    h.backend
+        .vcam_start_outcomes
+        .lock()
+        .unwrap()
+        .push((fail_id, None));
+    h.idle();
+    assert!(h.app.pending_vcam_start.is_none());
+    assert_eq!(h.app.output_base.as_ref().unwrap().external, initial_base);
+}

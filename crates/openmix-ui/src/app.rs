@@ -733,11 +733,10 @@ impl StudioApp {
     }
 
     fn poll_external_output_warnings(&mut self) {
-        if let Some(confirmed_id) = self.backend.take_confirmed_vcam_start() {
-            self.sync_confirmed_external_draft(confirmed_id);
+        for (id, outcome) in self.backend.poll_vcam_start_outcomes() {
+            self.apply_vcam_start_outcome(id, outcome);
         }
         if self.backend.take_external_output_conflict() {
-            self.pending_vcam_start = None;
             self.push_toast(
                 crate::backend::ToastNotice::ExternalOutputConflict,
                 ToastSeverity::Warning,
@@ -751,26 +750,22 @@ impl StudioApp {
         }
     }
 
-    fn sync_confirmed_external_draft(&mut self, confirmed_id: u64) {
+    fn apply_vcam_start_outcome(
+        &mut self,
+        request_id: u64,
+        confirmed: Option<openmix_video::ExternalOutputConfig>,
+    ) {
         if self
             .pending_vcam_start
             .as_ref()
-            .is_none_or(|(id, _)| *id != confirmed_id)
+            .is_none_or(|(id, _)| *id != request_id)
         {
             return;
         }
         let (_, started) = self.pending_vcam_start.take().expect("checked above");
-        let Some(current) = self.backend.output_config() else {
+        let Some(confirmed) = confirmed else {
             return;
         };
-        let fresh = self.backend.snapshot();
-        let mut confirmed = current.external;
-        confirmed.video_source = fresh.outputs.external.source;
-        if confirmed.backend == openmix_video::ExternalOutputBackendKind::VirtualCamera {
-            confirmed
-                .device_or_target_name
-                .clone_from(&fresh.outputs.external.virtual_camera_name);
-        }
         if let Some(base) = &mut self.output_base {
             base.external.clone_from(&confirmed);
         }

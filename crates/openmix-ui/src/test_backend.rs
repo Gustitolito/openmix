@@ -42,6 +42,9 @@ pub struct MockUiBackend {
             Option<openmix_core::AudioBusId>,
         )>,
     >,
+    pub external_conflict: AtomicBool,
+    pub vcam_start_outcomes: Mutex<Vec<(u64, Option<openmix_video::ExternalOutputConfig>)>>,
+    pub next_vcam_start: std::sync::atomic::AtomicU64,
 }
 
 impl MockUiBackend {
@@ -87,6 +90,9 @@ impl MockUiBackend {
             sessions: Mutex::default(),
             output_config: Mutex::default(),
             live_external_routing: Mutex::default(),
+            external_conflict: AtomicBool::new(false),
+            vcam_start_outcomes: Mutex::default(),
+            next_vcam_start: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }
@@ -215,5 +221,17 @@ impl UiBackend for MockUiBackend {
             .unwrap()
             .push((video_source, audio_bus));
         Ok(())
+    }
+    fn start_virtual_camera(
+        &self,
+        _config: openmix_video::ExternalOutputConfig,
+    ) -> Result<u64, UiDispatchError> {
+        Ok(self.next_vcam_start.fetch_add(1, Ordering::AcqRel) + 1)
+    }
+    fn poll_vcam_start_outcomes(&self) -> Vec<(u64, Option<openmix_video::ExternalOutputConfig>)> {
+        std::mem::take(&mut *self.vcam_start_outcomes.lock().unwrap())
+    }
+    fn take_external_output_conflict(&self) -> bool {
+        self.external_conflict.swap(false, Ordering::AcqRel)
     }
 }
