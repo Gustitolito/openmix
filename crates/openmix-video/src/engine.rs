@@ -1204,6 +1204,7 @@ impl Coordinator {
             self.active_snapshot = None;
             if self.external.is_none() {
                 self.external_requested = false;
+                self.pending_external_failure = None;
             }
             self.refresh_devices();
         }
@@ -1883,6 +1884,7 @@ impl Coordinator {
                 .clone_from(&state.virtual_camera_name);
             self.external.take();
             self.external_requested = false;
+            self.pending_external_failure = None;
         }
     }
 
@@ -1905,7 +1907,6 @@ impl Coordinator {
     }
 
     fn sync_external(&mut self, snapshot: &StudioSnapshot) {
-        self.flush_external_failure();
         let state = &snapshot.outputs.external;
         let active = state.active;
         if let Some(external) = &mut self.external {
@@ -1991,6 +1992,8 @@ impl Coordinator {
             if let Some(mut external) = self.external.take() {
                 self.stop_failed |= external.sink.finalize_and_stop().is_err();
             }
+        } else if self.external.is_none() {
+            self.flush_external_failure();
         }
         self.external_requested = active;
     }
@@ -2171,7 +2174,9 @@ impl Coordinator {
     }
 
     fn publish(&mut self, shared: &EngineShared) {
-        self.flush_external_failure();
+        if self.external.is_none() && self.external_requested {
+            self.flush_external_failure();
+        }
         if let Some(output) = &self.external {
             self.report(CoreCommand::ReportExternalOutputStatus {
                 backend: output.sink.name().to_owned(),
@@ -2250,6 +2255,7 @@ impl Coordinator {
         self.record_requested = false;
         self.iso_requested = false;
         self.external_requested = false;
+        self.pending_external_failure = None;
         self.stream_audio.clear();
         if let Some(mut external) = self.external.take() {
             self.stop_failed |= external.sink.finalize_and_stop().is_err();
