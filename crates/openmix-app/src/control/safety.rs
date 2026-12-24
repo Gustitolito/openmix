@@ -29,7 +29,8 @@ pub(super) struct OutputGuard {
 impl Request {
     pub(super) fn output_flags(&self) -> P {
         match self {
-            Self::VirtualCamera(config, _) if config.active.is_some() => P::VIRTUAL_CAMERA,
+            // Even a config-only request may replace a live external output's backend.
+            Self::VirtualCamera(..) => P::VIRTUAL_CAMERA | P::EXTERNAL,
             // Backend, target and pixel format changes tear a live output down, so they are
             // guarded like a start or stop.
             Self::ExternalOutput(request, _)

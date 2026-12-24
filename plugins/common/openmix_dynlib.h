@@ -182,7 +182,9 @@ OMX_API int omx_check_image(int width, int height, int stride, size_t bytes_per_
     if ((size_t)stride < *row_bytes) return 0;
     if (!omx_checked_mul_size(*row_bytes, (size_t)height, tight) || *tight > max_bytes) return 0;
     if (!omx_checked_mul_size((size_t)height - 1, (size_t)stride, &last)) return 0;
-    return omx_checked_add_size(last, *row_bytes, span);
+    if (!omx_checked_add_size(last, *row_bytes, span)) return 0;
+    /* A huge stride must not describe a source span far past any frame the host would accept. */
+    return *span <= max_bytes;
 }
 
 /* Reads float number `index` from a possibly unaligned byte buffer. */

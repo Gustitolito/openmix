@@ -10,6 +10,7 @@
 #include "openmix_dynlib.h"
 #include "openmix_plugin_v1.h"
 
+#include <ctype.h>
 #include <limits.h>
 
 /* ---- Minimal clean-room binding of the libomt C API subset used below. ----
@@ -94,6 +95,8 @@ enum {
     STUB_NEG_AUDIO_STRIDE,
     STUB_HUGE_AUDIO,
     STUB_UNALIGNED_AUDIO,
+    STUB_BIG_STRIDE,
+    STUB_ODD_AUDIO_STRIDE,
     STUB_MODES
 };
 
@@ -105,7 +108,9 @@ static const char *const stub_modes[STUB_MODES] = {
     "OPENMIX-STUB-SHORT-LENGTH",
     "OPENMIX-STUB-NEG-AUDIO-STRIDE",
     "OPENMIX-STUB-HUGE-AUDIO",
-    "OPENMIX-STUB-UNALIGNED-AUDIO"};
+    "OPENMIX-STUB-UNALIGNED-AUDIO",
+    "OPENMIX-STUB-BIG-STRIDE",
+    "OPENMIX-STUB-ODD-AUDIO-STRIDE"};
 
 typedef struct StubReceiver {
     unsigned tick;
@@ -161,6 +166,7 @@ static omt_media_frame *stub_receive(void *receiver, int types, int timeout_ms) 
         s->frame.data = s->planes;
         s->frame.data_length = (int)sizeof s->planes;
         if (s->mode == STUB_NEG_AUDIO_STRIDE) s->frame.stride = -16;
+        if (s->mode == STUB_ODD_AUDIO_STRIDE) s->frame.stride = 4 * (int)sizeof(float) + 2;
         if (s->mode == STUB_HUGE_AUDIO) {
             s->frame.samples_per_channel = INT_MAX;
             s->frame.stride = INT_MAX;
@@ -188,6 +194,10 @@ static omt_media_frame *stub_receive(void *receiver, int types, int timeout_ms) 
     s->frame.data_length = (int)sizeof s->pixels;
     if (s->mode == STUB_NEG_STRIDE) s->frame.stride = -12;
     if (s->mode == STUB_NEG_LENGTH) s->frame.data_length = -1;
+    if (s->mode == STUB_BIG_STRIDE) {
+        s->frame.stride = 0x10000000;
+        s->frame.data_length = INT_MAX;
+    }
     if (s->mode == STUB_SHORT_LENGTH) s->frame.data_length = 19; /* needs 12 + 8 */
     if (s->mode == STUB_HUGE_SIZE) {
         s->frame.width = 100000;
@@ -411,6 +421,7 @@ static void queue_audio(Source *s, const omt_media_frame *f) {
     }
     frames = (size_t)f->samples_per_channel;
     if (frames > MAX_AUDIO_SAMPLES / 2) return;
+    if (f->stride % (int)sizeof(float) != 0) return;
     plane = (size_t)f->stride / sizeof(float);
     if (plane < frames) return;
     second = f->channels > 1 ? plane : 0;
@@ -532,7 +543,11 @@ static void close_sink(void *ctx) {
 static int is_omt_url(const char *target) {
     static const char scheme[] = "omt://";
     size_t i;
-    while (*target == ' ' || *target == '\t') ++target;
+    for (;;) {
+        if (isspace((unsigned char)*target)) ++target;
+        else if ((unsigned char)target[0] == 0xC2 && (unsigned char)target[1] == 0xA0) target += 2;
+        else break;
+    }
     for (i = 0; i < sizeof scheme - 1; ++i) {
         char c = target[i];
         if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');

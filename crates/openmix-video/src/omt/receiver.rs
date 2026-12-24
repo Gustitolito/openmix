@@ -200,29 +200,39 @@ impl Drop for OmtReceiver {
 
 /// Reads with a bounded poll interval. A timed-out read is retried in place, so a partially
 /// received header or payload is never lost, until shutdown starts or no chunk has completed
-/// within `timeout` (an idle peer, a stalled header or a half-sent payload).
+/// within `timeout` (an idle peer, a stalled header, a half-sent payload or a peer trickling
+/// bytes). The deadline is checked before every read, and each read is clamped to what is left
+/// of it, so steady partial reads cannot extend it.
 struct DeadlineReader<'a> {
     stream: TcpStream,
     stop: &'a AtomicBool,
     last_frame_at: Instant,
     timeout: Duration,
+    /// The socket read timeout currently installed, to skip redundant syscalls.
+    polling: Duration,
 }
 
 impl Read for DeadlineReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
+            if self.stop.load(Ordering::Relaxed) {
+                return Err(ErrorKind::ConnectionAborted.into());
+            }
+            let remaining = self.timeout.saturating_sub(self.last_frame_at.elapsed());
+            if remaining.is_zero() {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            let poll = remaining.min(READ_POLL);
+            if poll != self.polling {
+                let _ = self.stream.set_read_timeout(Some(poll));
+                self.polling = poll;
+            }
             match self.stream.read(buf) {
                 Err(error)
-                    if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) =>
-                {
-                    if self.stop.load(Ordering::Relaxed) {
-                        return Err(ErrorKind::ConnectionAborted.into());
-                    }
-                    if self.last_frame_at.elapsed() >= self.timeout {
-                        return Err(ErrorKind::TimedOut.into());
-                    }
-                }
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted
+                    ) => {}
                 other => return other,
             }
         }
@@ -297,10 +307,13 @@ fn session(
         stop: &shared.stop,
         last_frame_at: Instant::now(),
         timeout,
+        polling: READ_POLL.min(timeout),
     };
     while !shared.stop.load(Ordering::Relaxed) {
         let frame = wire::read_frame(&mut reader, buffers);
-        if frame.is_ok() {
+        // Only a fully parsed and validated chunk counts as progress. Metadata is validated
+        // below, so malformed XML neither restarts the backoff nor extends the deadline.
+        if frame.is_ok() && !matches!(frame, Ok(Frame::Metadata(_))) {
             received = true;
             reader.last_frame_at = Instant::now();
         }
@@ -339,6 +352,8 @@ fn session(
                 let mut state = shared.state.lock();
                 match parsed {
                     Ok(metadata) => {
+                        received = true;
+                        reader.last_frame_at = Instant::now();
                         if metadata.group.is_some() {
                             state.metadata.group = metadata.group;
                         }

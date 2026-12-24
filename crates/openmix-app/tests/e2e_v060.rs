@@ -248,6 +248,18 @@ async fn omt_live_reconfiguration(
         let error = json_request(addr, "POST", EXTERNAL, Some(change), 409).await;
         assert_eq!(error["code"], "CoreConflict", "{error}");
     }
+    // The camera endpoint cannot hijack a live OMT output either.
+    for camera in [json!({"active": true}), json!({"name": "Hijack"})] {
+        let error = json_request(
+            addr,
+            "POST",
+            "/api/v1/outputs/virtual-camera",
+            Some(camera),
+            409,
+        )
+        .await;
+        assert_eq!(error["code"], "CoreConflict", "{error}");
+    }
     let status = json_request(addr, "GET", EXTERNAL, None, 200).await;
     assert_eq!(status["active"], true, "{status}");
     assert_eq!(status["backend"], "omt");

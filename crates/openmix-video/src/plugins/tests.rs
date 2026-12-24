@@ -722,15 +722,21 @@ fn reference_plugins_reject_malformed_runtime_descriptors() {
             plugin: omt.as_ref(),
             prefix: "libomt:OPENMIX-STUB",
             control: "libomt:OPENMIX-STUB%20%28Test%20Pattern%29",
-            bad_video: &["-NEG-STRIDE", "-NEG-LENGTH", "-HUGE-SIZE", "-SHORT-LENGTH"],
-            bad_audio: &["-NEG-AUDIO-STRIDE", "-HUGE-AUDIO"],
+            bad_video: &[
+                "-NEG-STRIDE",
+                "-NEG-LENGTH",
+                "-HUGE-SIZE",
+                "-SHORT-LENGTH",
+                "-BIG-STRIDE",
+            ],
+            bad_audio: &["-NEG-AUDIO-STRIDE", "-HUGE-AUDIO", "-ODD-AUDIO-STRIDE"],
         },
         HostileCase {
             plugin: ndi.as_ref(),
             prefix: "ndi://OPENMIX-NDI-STUB",
             control: "ndi://OPENMIX-NDI-STUB",
-            bad_video: &["-NEG-STRIDE", "-HUGE-SIZE"],
-            bad_audio: &["-NEG-AUDIO-STRIDE", "-HUGE-AUDIO"],
+            bad_video: &["-NEG-STRIDE", "-HUGE-SIZE", "-BIG-STRIDE"],
+            bad_audio: &["-NEG-AUDIO-STRIDE", "-HUGE-AUDIO", "-ODD-AUDIO-STRIDE"],
         },
     ];
     for case in cases {

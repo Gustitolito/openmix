@@ -707,6 +707,17 @@ impl Actor {
         {
             return Ok(());
         }
+        // The camera endpoint must never silently tear down a live OMT, SDI or NDI output.
+        if self.engine.state().outputs.external.active
+            && external.backend != camera
+            && config.active != Some(false)
+        {
+            return Err(ApiError::Dispatch(ApiDispatchError::Core(
+                openmix_core::CoreError::Conflict(
+                    "stop the external output before switching to the virtual camera".into(),
+                ),
+            )));
+        }
         external.backend = camera;
         if let Some(format) = config.pixel_format {
             external.pixel_format = format.into();
@@ -750,7 +761,7 @@ impl Actor {
         }
         let camera = external.backend == openmix_video::ExternalOutputBackendKind::VirtualCamera;
         if let Some(name) = &request.target_name {
-            external.device_or_target_name.clone_from(name);
+            name.trim().clone_into(&mut external.device_or_target_name);
         }
         if let Some(format) = request.pixel_format {
             external.pixel_format = format.into();

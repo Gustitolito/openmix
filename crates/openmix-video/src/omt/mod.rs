@@ -135,14 +135,30 @@ impl Input for OmtInput {
     }
 }
 
+/// Whether an output target is an `omt://bind:port/name` URL that pins the bind address.
+#[must_use]
+pub fn is_explicit_bind_target(target: &str) -> bool {
+    target
+        .trim()
+        .get(..6)
+        .is_some_and(|s| s.eq_ignore_ascii_case("omt://"))
+}
+
+/// Whether `plugin` may open an OMT output for `target`. A native plugin cannot honor the bind
+/// address and port of an `omt://` URL, so only the built-in transport serves those targets.
+#[must_use]
+pub fn can_open_sink(plugin: &dyn ExternalMediaPlugin, target: &str) -> bool {
+    !is_explicit_bind_target(target)
+        || plugin
+            .metadata()
+            .is_some_and(|meta| meta.builtin && meta.id == PLUGIN_ID)
+}
+
 /// Parses an external output target: a stream name, or `omt://bind:port/name` to pin the port.
 /// Surrounding whitespace is ignored so a padded `omt://127.0.0.1:0/x` still binds to loopback.
 fn parse_sink_target(target: &str) -> Result<OmtSenderConfig, String> {
     let target = target.trim();
-    if target
-        .get(..6)
-        .is_some_and(|s| s.eq_ignore_ascii_case("omt://"))
-    {
+    if is_explicit_bind_target(target) {
         let url = OmtUrl::parse_bind(target).map_err(|e| e.to_string())?;
         let mut config = OmtSenderConfig::new(url.name);
         config.bind = url

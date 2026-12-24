@@ -134,6 +134,8 @@ enum {
     STUB_NEG_AUDIO_STRIDE,
     STUB_HUGE_AUDIO,
     STUB_UNALIGNED_AUDIO,
+    STUB_BIG_STRIDE,
+    STUB_ODD_AUDIO_STRIDE,
     STUB_MODES
 };
 
@@ -143,7 +145,9 @@ static const char *const stub_modes[STUB_MODES] = {
     "OPENMIX-NDI-STUB-HUGE-SIZE",
     "OPENMIX-NDI-STUB-NEG-AUDIO-STRIDE",
     "OPENMIX-NDI-STUB-HUGE-AUDIO",
-    "OPENMIX-NDI-STUB-UNALIGNED-AUDIO"};
+    "OPENMIX-NDI-STUB-UNALIGNED-AUDIO",
+    "OPENMIX-NDI-STUB-BIG-STRIDE",
+    "OPENMIX-NDI-STUB-ODD-AUDIO-STRIDE"};
 
 typedef struct StubReceiver {
     unsigned tick;
@@ -207,6 +211,9 @@ static int stub_recv_capture(void *receiver, ndi_video_frame *video, ndi_audio_f
         audio->data = (uint8_t *)r->planes;
         audio->channel_stride = 4 * (int)sizeof(float);
         if (r->mode == STUB_NEG_AUDIO_STRIDE) audio->channel_stride = -16;
+        if (r->mode == STUB_ODD_AUDIO_STRIDE) {
+            audio->channel_stride = 4 * (int)sizeof(float) + 2;
+        }
         if (r->mode == STUB_HUGE_AUDIO) {
             audio->samples = INT_MAX;
             audio->channel_stride = INT_MAX;
@@ -230,6 +237,7 @@ static int stub_recv_capture(void *receiver, ndi_video_frame *video, ndi_audio_f
     video->data = r->pixels;
     video->line_stride = 12;
     if (r->mode == STUB_NEG_STRIDE) video->line_stride = -12;
+    if (r->mode == STUB_BIG_STRIDE) video->line_stride = 0x10000000;
     if (r->mode == STUB_HUGE_SIZE) {
         video->width = 100000;
         video->line_stride = INT_MAX;
@@ -497,6 +505,7 @@ static void queue_audio(Source *s, const ndi_audio_frame *a) {
     }
     frames = (size_t)a->samples;
     if (frames > MAX_AUDIO_SAMPLES / 2) return;
+    if (a->channel_stride % (int)sizeof(float) != 0) return;
     plane = (size_t)a->channel_stride / sizeof(float);
     if (plane < frames) return;
     second = a->channels > 1 ? plane : 0;

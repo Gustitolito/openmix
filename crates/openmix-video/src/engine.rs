@@ -1890,7 +1890,9 @@ impl Coordinator {
             external.route = self.config.external.video_source;
         }
         if active && !self.external_requested {
-            let config = &self.config.external;
+            let mut config = self.config.external.clone();
+            config.device_or_target_name = config.device_or_target_name.trim().to_owned();
+            let config = &config;
             let mut failure = None;
             let mut open = |plugin: &Arc<dyn ExternalMediaPlugin>| {
                 plugin
@@ -1905,6 +1907,13 @@ impl Coordinator {
                     .plugins
                     .iter()
                     .filter(|plugin| plugin.protocol() == protocol)
+                    .filter(|plugin| {
+                        protocol != StreamProtocol::Omt
+                            || crate::omt::can_open_sink(
+                                plugin.as_ref(),
+                                &config.device_or_target_name,
+                            )
+                    })
                     .find_map(&mut open)
                     .or_else(|| {
                         failure.get_or_insert_with(|| {

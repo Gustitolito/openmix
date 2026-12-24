@@ -927,3 +927,101 @@ fn mdns_names_cannot_escape_their_rdata() {
     assert!(discovery::parse(&record_packet(&srv, 13, 33)).is_some());
     assert!(discovery::parse(&record_packet(&srv, 10, 33)).is_none());
 }
+
+#[test]
+fn mdns_inline_name_bytes_before_a_pointer_stay_inside_their_rdata() {
+    // `[2 a b] -> pointer` fits in 5 bytes; shorter declared lengths cut the inline prefix,
+    // the label bytes or the pointer, and must not be rescued by following the pointer.
+    let compressed = [2, b'a', b'b', 0xC0, 12];
+    assert!(discovery::parse(&record_packet(&compressed, 5, 12)).is_some());
+    for len in [1, 2, 3, 4] {
+        assert!(
+            discovery::parse(&record_packet(&compressed, len, 12)).is_none(),
+            "PTR len {len}"
+        );
+    }
+    // The label length claims more bytes than the record holds, though the packet has them.
+    let overrun = [5, b'a', b'b', b'c', b'd', b'e', 0];
+    assert!(discovery::parse(&record_packet(&overrun, 3, 12)).is_none());
+    let mut srv = vec![0, 0, 0, 0, 0x19, 0x00];
+    srv.extend_from_slice(&compressed);
+    assert!(discovery::parse(&record_packet(&srv, 11, 33)).is_some());
+    for len in [7, 8, 9, 10] {
+        assert!(
+            discovery::parse(&record_packet(&srv, len, 33)).is_none(),
+            "SRV len {len}"
+        );
+    }
+}
+
+#[test]
+fn trickled_bytes_cannot_outlive_the_frame_deadline() {
+    let (listener, receiver) = raw_peer(200, 400);
+    let mut peer = accept_within(&listener);
+    let mut chunk = Vec::new();
+    wire::encode_video(
+        &mut chunk,
+        &wire::VideoHeader::tight(Codec::Bgra, 2, 2),
+        &[5; 16],
+    )
+    .unwrap();
+    // One byte every 40 ms keeps every read busy but never completes a chunk in time.
+    let trickle = std::thread::spawn(move || {
+        for byte in chunk.iter().take(chunk.len() - 1) {
+            if peer.write_all(&[*byte]).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        peer
+    });
+    wait_until("trickle disconnect", || {
+        receiver.health() == SourceHealth::Disconnected || receiver.stats().connects == 2
+    });
+    let _peer = trickle.join().unwrap();
+    assert_eq!(receiver.stats().video_frames, 0);
+}
+
+#[test]
+fn malformed_metadata_does_not_reset_the_backoff() {
+    let (listener, receiver) = raw_peer(100, 5_000);
+    for _ in 0..4 {
+        drop(accept_within(&listener));
+    }
+    let mut chunk = Vec::new();
+    wire::encode_metadata(&mut chunk, "<OMTGroup>unterminated").unwrap();
+    let mut bad = accept_within(&listener);
+    bad.write_all(&chunk).unwrap();
+    wait_until("rejected metadata", || {
+        receiver.stats().metadata_rejected == 1
+    });
+    drop(bad);
+    // The delay had grown to 800 ms and the junk chunk must not have restarted it.
+    let hung_up = Instant::now();
+    let _next = accept_within(&listener);
+    assert!(
+        hung_up.elapsed() >= Duration::from_millis(600),
+        "{:?}",
+        hung_up.elapsed()
+    );
+}
+
+#[test]
+fn leading_unicode_whitespace_cannot_route_a_pinned_target_to_a_native_plugin() {
+    let builtin = OmtMediaPlugin::with_discovery(Discovery::with_multicast(false));
+    for target in [
+        "omt://127.0.0.1:0/Test",
+        "\u{00A0}omt://127.0.0.1:0/Test",
+        " \tOMT://127.0.0.1:0/Test",
+    ] {
+        assert!(is_explicit_bind_target(target), "{target:?}");
+        assert!(!can_open_sink(&FakeNativeOmt, target), "{target:?}");
+        assert!(can_open_sink(&builtin, target), "{target:?}");
+        // The built-in transport still binds loopback only.
+        let config = parse_sink_target(target).unwrap();
+        assert_eq!(config.bind, IpAddr::V4(Ipv4Addr::LOCALHOST), "{target:?}");
+    }
+    // Plain stream names remain open to native plugins.
+    assert!(!is_explicit_bind_target("Program"));
+    assert!(can_open_sink(&FakeNativeOmt, "Program"));
+}
