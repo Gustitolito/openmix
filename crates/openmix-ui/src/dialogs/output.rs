@@ -126,8 +126,13 @@ impl StudioApp {
         if next == base {
             return Ok(ExternalApplyAction::None);
         }
-        if snapshot.outputs.external.active {
-            if let Some(current) = self.backend.output_config() {
+        let routing_only = next.backend == base.backend
+            && next.device_or_target_name == base.device_or_target_name
+            && next.pixel_format == base.pixel_format;
+        if routing_only || snapshot.outputs.external.active {
+            if snapshot.outputs.external.active
+                && let Some(current) = self.backend.output_config()
+            {
                 let live_target =
                     effective_external_target(&current.external, &snapshot.outputs.external);
                 if external_config_disruptive(&current.external, live_target, next) {
@@ -793,9 +798,11 @@ impl StudioApp {
                 egui::Button::new(tr(Message::DlgStartVirtualCamera)),
             )
             .clicked()
-            && let Err(error) = self.backend.start_virtual_camera(external.clone())
         {
-            self.notice(crate::backend::UiNotice::DispatchFailed(error));
+            match self.backend.start_virtual_camera(external.clone()) {
+                Ok(()) => self.pending_vcam_start = Some(external.clone()),
+                Err(error) => self.notice(crate::backend::UiNotice::DispatchFailed(error)),
+            }
         }
         #[cfg(windows)]
         self.virtual_camera_driver(ui);

@@ -311,13 +311,18 @@ async fn omt_desktop_live_guard(studio: &StudioRuntime) {
         .expect("queue start_virtual_camera");
     until(|| backend.take_external_output_conflict()).await;
 
-    let mut live_route = base_output.external.clone();
-    live_route.device_or_target_name =
-        format!("  {}  ", base_output.external.device_or_target_name);
-    live_route.video_source = OutputRoutingSource::Preview;
+    // A stale full external config arriving while active must conflict rather than overwrite live routing.
+    let mut stale_full = base_output.external.clone();
+    stale_full.video_source = OutputRoutingSource::Preview;
     backend
-        .dispatch_video(VideoCommand::UpdateExternalOutputConfig { config: live_route })
-        .expect("queue live route change");
+        .dispatch_video(VideoCommand::UpdateExternalOutputConfig { config: stale_full })
+        .expect("queue stale full config");
+    until(|| backend.take_external_output_conflict()).await;
+
+    // Field-granular live routing updates succeed atomically and never overwrite untouched fields.
+    backend
+        .update_external_output_live_routing(Some(OutputRoutingSource::Preview), None)
+        .expect("queue video-only live route");
     until(|| {
         studio.store().load_snapshot().outputs.external.source == OutputRoutingSource::Preview
     })

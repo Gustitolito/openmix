@@ -904,11 +904,19 @@ impl Actor {
             let active = external_state.active;
             if is_external_only || *external != previous.external {
                 let live_target = effective_external_target(&previous.external, external_state);
-                // Match the HTTP API live-output guard so Desktop edits never silently tear down
-                // an active OMT, NDI, SDI, or Virtual Camera output.
-                if active && external_config_disruptive(&previous.external, live_target, external) {
-                    self.ui.external_output_conflict();
-                    return;
+                // Live routing updates arrive through Request::ExternalOutput with field-level
+                // Options; a full external config snapshot received while active is stale and
+                // must never tear down or overwrite live routing.
+                if active {
+                    if is_external_only
+                        || external_config_disruptive(&previous.external, live_target, external)
+                    {
+                        self.ui.external_output_conflict();
+                        return;
+                    }
+                    // Preserve the exact active target string on whitespace-equivalent edits so
+                    // openmix-video never observes a spurious rename on NDI, SDI, or Virtual Camera.
+                    live_target.clone_into(&mut external.device_or_target_name);
                 }
                 if let openmix_core::OutputRoutingSource::Input(id) = external.video_source
                     && self.engine.state().input_by_id(id).is_none()
@@ -936,11 +944,6 @@ impl Actor {
                     if !active {
                         external.device_or_target_name = trimmed.to_owned();
                     }
-                }
-                if active {
-                    // Preserve the exact active target string on whitespace-equivalent edits so
-                    // openmix-video never observes a spurious rename on NDI, SDI, or Virtual Camera.
-                    live_target.clone_into(&mut external.device_or_target_name);
                 }
                 sync_external = Some(external.clone());
             }

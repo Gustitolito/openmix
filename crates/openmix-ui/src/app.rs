@@ -86,6 +86,7 @@ pub struct StudioApp {
     pub(crate) call_copied: Option<(InputId, f64)>,
     pub(crate) output: Option<OutputSinkConfig>,
     pub(crate) output_base: Option<OutputSinkConfig>,
+    pub(crate) pending_vcam_start: Option<openmix_video::ExternalOutputConfig>,
     pub(crate) dual_record_draft: Option<bool>,
     pub(crate) shortcuts: ShortcutDraft,
     pub(crate) preflight_panel: crate::dialogs::preflight::PreflightPanel,
@@ -140,6 +141,7 @@ impl StudioApp {
             call_copied: None,
             output: None,
             output_base: None,
+            pending_vcam_start: None,
             dual_record_draft: None,
             shortcuts: ShortcutDraft::default(),
             preflight_panel: crate::dialogs::preflight::PreflightPanel::default(),
@@ -310,6 +312,7 @@ impl StudioApp {
     fn clear_output_draft(&mut self) {
         self.output = None;
         self.output_base = None;
+        self.pending_vcam_start = None;
     }
 
     fn clear_closed_dialogs(&mut self) {
@@ -731,6 +734,7 @@ impl StudioApp {
 
     fn poll_external_output_warnings(&mut self) {
         if self.backend.take_external_output_conflict() {
+            self.pending_vcam_start = None;
             self.push_toast(
                 crate::backend::ToastNotice::ExternalOutputConflict,
                 ToastSeverity::Warning,
@@ -744,21 +748,30 @@ impl StudioApp {
         }
     }
 
-    fn sync_confirmed_external_draft(&mut self, snapshot: &StudioSnapshot) {
+    fn sync_confirmed_external_draft(&mut self) {
+        let Some(started) = self.pending_vcam_start.take() else {
+            return;
+        };
         let Some(current) = self.backend.output_config() else {
             return;
         };
-        let mut confirmed = current.external;
-        confirmed.video_source = snapshot.outputs.external.source;
-        if confirmed.backend == openmix_video::ExternalOutputBackendKind::VirtualCamera {
-            confirmed
-                .device_or_target_name
-                .clone_from(&snapshot.outputs.external.virtual_camera_name);
+        let fresh = self.backend.snapshot();
+        if !fresh.outputs.external.active
+            || current.external.backend != openmix_video::ExternalOutputBackendKind::VirtualCamera
+        {
+            return;
         }
+        let mut confirmed = current.external;
+        confirmed.video_source = fresh.outputs.external.source;
+        confirmed
+            .device_or_target_name
+            .clone_from(&fresh.outputs.external.virtual_camera_name);
         if let Some(base) = &mut self.output_base {
             base.external.clone_from(&confirmed);
         }
-        if let Some(draft) = &mut self.output {
+        if let Some(draft) = &mut self.output
+            && draft.external == started
+        {
             draft.external = confirmed;
         }
     }
@@ -784,7 +797,7 @@ impl StudioApp {
                 }
                 StudioEventKind::OutputStateChanged {
                     output: openmix_core::OutputEventKind::External { active: true },
-                } => self.sync_confirmed_external_draft(snapshot),
+                } => self.sync_confirmed_external_draft(),
                 StudioEventKind::InputRemoved { id, .. } => {
                     self.state
                         .local_clip_latched
