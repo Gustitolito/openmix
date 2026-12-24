@@ -634,6 +634,8 @@ impl Actor {
             Request::UpdateDualRecording(recording) => {
                 let (primary, dual) = *recording;
                 let mut config = (*self.gateway.outputs.load_full()).clone();
+                // Keep authoritative core external routing when merging dual-recording updates.
+                config.external.video_source = self.engine.state().outputs.external.source;
                 config.recording = primary;
                 config.dual_recording = dual;
                 if let Err(error) = self.dispatch_video(VideoCommand::UpdateOutputConfig { config })

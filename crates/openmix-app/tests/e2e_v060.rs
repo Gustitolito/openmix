@@ -343,11 +343,12 @@ async fn omt_desktop_live_guard(studio: &StudioRuntime) {
         studio.store().load_snapshot().outputs.external.source,
         OutputRoutingSource::Preview
     );
+    omt_preserves_authoritative_core_route(studio).await;
+}
 
-    // After Undo restores Program on openmix-core, an audio-only update must keep Program
-    // instead of re-applying the stale pre-Undo gateway video_source.
-    let prior_source = studio.store().load_snapshot().outputs.external.source;
-    assert_eq!(prior_source, OutputRoutingSource::Preview);
+async fn omt_preserves_authoritative_core_route(studio: &StudioRuntime) {
+    use openmix_core::{AudioBusId, OutputRoutingSource};
+    let backend = studio.backend();
     backend
         .dispatch_core(CoreCommand::SetExternalOutputSource {
             source: OutputRoutingSource::Program,
@@ -368,6 +369,32 @@ async fn omt_desktop_live_guard(studio: &StudioRuntime) {
     assert_eq!(
         backend.output_config().unwrap().external.video_source,
         OutputRoutingSource::Program
+    );
+
+    // Editing dual recording after a core-only route change must also preserve the live route.
+    backend
+        .dispatch_core(CoreCommand::SetExternalOutputSource {
+            source: OutputRoutingSource::Preview,
+        })
+        .expect("queue second core route change");
+    until(|| {
+        studio.store().load_snapshot().outputs.external.source == OutputRoutingSource::Preview
+    })
+    .await;
+    let primary_rec = backend.output_config().unwrap().recording;
+    let mut dual_rec = primary_rec.clone();
+    dual_rec.video_source = OutputRoutingSource::VerticalProgram;
+    backend
+        .update_dual_recording(primary_rec, Some(dual_rec.clone()))
+        .expect("queue dual recording update");
+    until(|| backend.output_config().unwrap().dual_recording.as_ref() == Some(&dual_rec)).await;
+    assert_eq!(
+        studio.store().load_snapshot().outputs.external.source,
+        OutputRoutingSource::Preview
+    );
+    assert_eq!(
+        backend.output_config().unwrap().external.video_source,
+        OutputRoutingSource::Preview
     );
 }
 
