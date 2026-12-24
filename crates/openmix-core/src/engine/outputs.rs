@@ -18,6 +18,14 @@ fn output_event(output: OutputEventKind) -> StudioEventKind {
 }
 
 impl StudioEngine {
+    const fn next_start_revision(&self, active: bool) -> u64 {
+        if active {
+            self.state.revision.saturating_add(1)
+        } else {
+            0
+        }
+    }
+
     pub(super) fn dispatch_outputs(
         &mut self,
         cmd: CoreCommand,
@@ -94,9 +102,11 @@ impl StudioEngine {
                 }
             }
             CoreCommand::SetExternalOutput { active } => {
+                let start_rev = self.next_start_revision(active);
                 let external = &mut self.state.outputs.external;
                 if external.active != active {
                     external.active = active;
+                    external.start_revision = start_rev;
                     external.elapsed_ms = 0;
                     external.frames_sent = 0;
                     external.active_backend.clear();
@@ -106,14 +116,11 @@ impl StudioEngine {
                 }
             }
             CoreCommand::SetIsoRecorder { active } => {
+                let start_rev = self.next_start_revision(active);
                 let iso = &mut self.state.outputs.iso_recorder;
                 if iso.active != active {
                     iso.active = active;
-                    iso.start_revision = if active {
-                        self.state.revision.saturating_add(1)
-                    } else {
-                        0
-                    };
+                    iso.start_revision = start_rev;
                     iso.elapsed_ms = 0;
                     self.timers.iso_us = 0;
                     tx.event(output_event(OutputEventKind::IsoRecorder { active }));

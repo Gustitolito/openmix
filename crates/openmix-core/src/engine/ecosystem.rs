@@ -96,8 +96,14 @@ impl StudioEngine {
                     tx.touch();
                 }
             }
-            C::ReportExternalOutputFailed { error } => {
+            C::ReportExternalOutputFailed {
+                error,
+                start_revision,
+            } => {
                 let out = &mut self.state.outputs.external;
+                if start_revision.is_some_and(|rev| !out.active || out.start_revision != rev) {
+                    return Ok(Dispatch::Handled);
+                }
                 let was_active = out.active;
                 if was_active
                     || out.elapsed_ms != 0
@@ -106,6 +112,7 @@ impl StudioEngine {
                     || out.last_error.as_deref() != Some(error.as_str())
                 {
                     out.active = false;
+                    out.start_revision = 0;
                     out.elapsed_ms = 0;
                     out.frames_sent = 0;
                     out.active_backend.clear();

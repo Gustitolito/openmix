@@ -987,10 +987,11 @@ struct Coordinator {
     iso_config: Option<crate::IsoRecorderConfig>,
     external: Option<ActiveExternal>,
     external_backend: Option<Arc<dyn ExternalOutputBackend>>,
-    pending_external_failure: Option<String>,
+    pending_external_failure: Option<(u64, String)>,
     record_requested: bool,
     stop_failed: bool,
     external_requested: bool,
+    external_start_revision: u64,
     iso_requested: bool,
     iso_start_revision: u64,
     device_job: Option<DeviceDiscovery>,
@@ -1086,6 +1087,7 @@ impl Coordinator {
             record_requested: false,
             stop_failed: false,
             external_requested: false,
+            external_start_revision: 0,
             iso_requested: false,
             iso_start_revision: 0,
             device_job: None,
@@ -1588,9 +1590,13 @@ impl Coordinator {
             + self.streams.group_count()
             + self.iso_audio.len()
             + usize::from(self.external.is_some());
+        let external_restarting = outputs.external.active
+            && self.external_requested
+            && self.external_start_revision != outputs.external.start_revision;
         let mut changing = published.load().len() != active_count
             || self.record_requested != outputs.recording.active
-            || self.external_requested != outputs.external.active;
+            || self.external_requested != outputs.external.active
+            || external_restarting;
         if outputs.recording.active && !self.record_requested {
             for config in std::iter::once(&self.config.recording).chain(
                 self.config
@@ -1618,6 +1624,7 @@ impl Coordinator {
         let external = &self.config.external;
         if outputs.external.active
             && (!self.external_requested
+                || external_restarting
                 || self
                     .external
                     .as_ref()
@@ -1889,7 +1896,7 @@ impl Coordinator {
     }
 
     fn flush_external_failure(&mut self) {
-        let Some(error) = self.pending_external_failure.as_ref() else {
+        let Some((start_revision, error)) = self.pending_external_failure.as_ref() else {
             return;
         };
         let Some(core) = &self.core else {
@@ -1899,6 +1906,7 @@ impl Coordinator {
         if core
             .try_send_core(CoreCommand::ReportExternalOutputFailed {
                 error: error.clone(),
+                start_revision: Some(*start_revision),
             })
             .is_ok()
         {
@@ -1909,10 +1917,21 @@ impl Coordinator {
     fn sync_external(&mut self, snapshot: &StudioSnapshot) {
         let state = &snapshot.outputs.external;
         let active = state.active;
+        let restarted = active
+            && self.external_requested
+            && self.external_start_revision != state.start_revision;
+        if restarted {
+            if let Some(mut external) = self.external.take() {
+                self.stop_failed |= external.sink.finalize_and_stop().is_err();
+            }
+            self.pending_external_failure = None;
+            self.external_requested = false;
+        }
         if let Some(external) = &mut self.external {
             external.route = self.config.external.video_source;
         }
         if active && !self.external_requested {
+            self.external_start_revision = state.start_revision;
             let mut config = self.config.external.clone();
             config.device_or_target_name = config.device_or_target_name.trim().to_owned();
             let config = &config;
@@ -1974,7 +1993,7 @@ impl Coordinator {
             if sink.is_none() {
                 // Atomically switch the failed output off and publish why; retry on queue pressure.
                 let error = failure.unwrap_or_else(|| "external output backend unavailable".into());
-                self.pending_external_failure = Some(error);
+                self.pending_external_failure = Some((state.start_revision, error));
                 self.flush_external_failure();
             }
             if let Some(sink) = sink {
@@ -1989,6 +2008,7 @@ impl Coordinator {
             }
         } else if !active {
             self.pending_external_failure = None;
+            self.external_start_revision = 0;
             if let Some(mut external) = self.external.take() {
                 self.stop_failed |= external.sink.finalize_and_stop().is_err();
             }
@@ -2255,6 +2275,7 @@ impl Coordinator {
         self.record_requested = false;
         self.iso_requested = false;
         self.external_requested = false;
+        self.external_start_revision = 0;
         self.pending_external_failure = None;
         self.stream_audio.clear();
         if let Some(mut external) = self.external.take() {
