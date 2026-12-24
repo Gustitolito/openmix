@@ -143,6 +143,9 @@ pub struct ExternalOutputState {
     pub last_error: Option<String>,
     /// Ephemeral.
     pub active: bool,
+    /// Local identity of the latest explicit start, stable across stop/restart observation races.
+    #[serde(skip)]
+    pub start_revision: u64,
     /// Ephemeral.
     pub elapsed_ms: u64,
 }
@@ -154,6 +157,7 @@ impl Default for ExternalOutputState {
     fn default() -> Self {
         Self {
             active: false,
+            start_revision: 0,
             elapsed_ms: 0,
             source: OutputRoutingSource::Program,
             virtual_camera_name: camera_name(),

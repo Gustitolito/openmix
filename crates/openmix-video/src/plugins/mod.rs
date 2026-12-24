@@ -11,7 +11,7 @@ use crate::{
     PixelFormat, Rational, SourceCapabilities, SourceControl, SourceTelemetry, VideoError,
     VideoFrame, VideoSink, VideoSource,
 };
-use openmix_core::{InputId, InputState, StreamProtocol};
+use openmix_core::{InputId, InputState, SourceHealth, StreamProtocol};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -30,6 +30,9 @@ pub struct PluginMetadata {
     pub license: String,
     pub capabilities: u32,
     pub protocol: StreamProtocol,
+    /// Shipped with OpenMix rather than loaded from a native library.
+    #[serde(default)]
+    pub builtin: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[error("{path}: {reason}",path=.path.display())]
@@ -43,10 +46,14 @@ pub struct PluginStatus {
     pub diagnostics: Vec<PluginLoadError>,
     pub sources: Vec<DiscoveredNetworkSource>,
 }
+/// Plugin lookup order: embedder plugins, native libraries, then default built-ins. The first
+/// plugin for a protocol that opens a stream wins, so a user-installed native OMT plugin
+/// overrides the built-in transport while both stay listed in [`PluginStatus`].
 #[derive(Debug, Default, Clone)]
 pub struct PluginRegistry {
     dirs: Vec<PathBuf>,
     builtins: Vec<Arc<dyn ExternalMediaPlugin>>,
+    defaults: Vec<Arc<dyn ExternalMediaPlugin>>,
     plugins: Vec<Arc<dyn ExternalMediaPlugin>>,
     status: PluginStatus,
 }
@@ -82,9 +89,19 @@ pub fn search_paths() -> Vec<PathBuf> {
 impl PluginRegistry {
     #[must_use]
     pub fn new(dirs: Vec<PathBuf>, builtins: Vec<Arc<dyn ExternalMediaPlugin>>) -> Self {
+        Self::with_defaults(dirs, builtins, Vec::new())
+    }
+    /// Like [`Self::new`], with fallback plugins ordered after native libraries.
+    #[must_use]
+    pub fn with_defaults(
+        dirs: Vec<PathBuf>,
+        builtins: Vec<Arc<dyn ExternalMediaPlugin>>,
+        defaults: Vec<Arc<dyn ExternalMediaPlugin>>,
+    ) -> Self {
         let mut this = Self {
             dirs,
             builtins,
+            defaults,
             ..Self::default()
         };
         this.rescan();
@@ -134,6 +151,7 @@ impl PluginRegistry {
                 }
             }
         }
+        self.plugins.extend(self.defaults.iter().cloned());
         for p in &self.plugins {
             status.loaded.extend(p.metadata());
             status.sources.extend(p.discover_sources());
@@ -147,32 +165,63 @@ pub(super) fn failure(reason: &str) -> VideoError {
         reason: reason.into(),
     }
 }
-#[derive(Debug)]
-pub(super) struct Image {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Geometry {
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) format: PixelFormat,
-    pub(super) data: Vec<u8>,
+    /// Packed RGB pixels carry premultiplied alpha (OMT `FLAG_PREMULTIPLIED`).
+    pub(super) premultiplied: bool,
 }
-impl Image {
-    pub(super) fn from_output(frame: &CompositorOutputFrame) -> Result<Self, VideoError> {
-        let (width, height, format) = frame.geometry();
-        let mut data = Vec::new();
-        frame
-            .write_tight(&mut data)
-            .map_err(|_| failure("invalid video frame"))?;
-        Ok(Self {
-            width,
-            height,
-            format,
-            data,
-        })
+/// Borrows tight pixels from an output frame, copying pooled planes into reusable scratch.
+pub(super) fn tight_pixels<'a>(
+    frame: &'a CompositorOutputFrame,
+    scratch: &'a mut Vec<u8>,
+) -> Result<(Geometry, &'a [u8]), VideoError> {
+    let (width, height, format) = frame.geometry();
+    let geometry = Geometry {
+        width,
+        height,
+        format,
+        premultiplied: false,
+    };
+    match frame {
+        CompositorOutputFrame::TightReadback { data, .. }
+            if crate::pool::tight_size(width, height, format) == Some(data.len()) =>
+        {
+            Ok((geometry, data))
+        }
+        _ => {
+            scratch.clear();
+            frame
+                .write_tight(&mut *scratch)
+                .map_err(|_| failure("invalid video frame"))?;
+            Ok((geometry, scratch.as_slice()))
+        }
+    }
+}
+/// Alpha carried by plugin pixels. Packed RGB formats are straight unless flagged premultiplied.
+pub(super) const fn alpha_mode(format: PixelFormat, premultiplied: bool) -> AlphaMode {
+    match format {
+        PixelFormat::Rgba8 | PixelFormat::Bgra8 if premultiplied => AlphaMode::Premultiplied,
+        PixelFormat::Rgba8 | PixelFormat::Bgra8 => AlphaMode::Straight,
+        PixelFormat::Nv12
+        | PixelFormat::Yuv420p
+        | PixelFormat::Uyvy
+        | PixelFormat::Yuy2
+        | PixelFormat::P010Le => AlphaMode::Opaque,
     }
 }
 pub(super) trait Input: Send + std::fmt::Debug {
-    fn video(&mut self) -> Result<Option<Image>, VideoError>;
+    /// Replaces `staging` with the next tightly packed frame. Implementations reuse its
+    /// capacity (or swap buffers) so steady-state polling does not allocate.
+    fn video(&mut self, staging: &mut Vec<u8>) -> Result<Option<Geometry>, VideoError>;
     fn audio(&mut self, ingest: &mut dyn AudioIngestStream) -> Result<(), VideoError>;
     fn tally(&mut self, program: bool, preview: bool);
+    /// Transport state for inputs that connect asynchronously.
+    fn health(&self) -> Option<SourceHealth> {
+        None
+    }
 }
 #[derive(Debug)]
 pub(super) struct Source {
@@ -180,6 +229,7 @@ pub(super) struct Source {
     pool: Arc<FrameBufferPool>,
     ingest: Option<Box<dyn AudioIngestStream>>,
     input: Option<Box<dyn Input>>,
+    staging: Vec<u8>,
     stats: SourceTelemetry,
 }
 impl Source {
@@ -194,6 +244,7 @@ impl Source {
             pool,
             ingest,
             input: Some(Box::new(input)),
+            staging: Vec::new(),
             stats: SourceTelemetry {
                 state: InputState::Running,
                 ..SourceTelemetry::default()
@@ -207,7 +258,7 @@ impl Source {
         if let Some(ingest) = &mut self.ingest {
             input.audio(ingest.as_mut())?;
         }
-        let Some(image) = input.video()? else {
+        let Some(image) = input.video(&mut self.staging)? else {
             return Ok(None);
         };
         let info = FrameInfo {
@@ -226,11 +277,17 @@ impl Source {
             } else {
                 Colorimetry::HD_BT709_LIMITED
             },
-            alpha: AlphaMode::Opaque,
+            alpha: alpha_mode(image.format, image.premultiplied),
         };
+        if crate::pool::tight_size(image.width, image.height, image.format)
+            != Some(self.staging.len())
+        {
+            return Err(failure("invalid frame"));
+        }
+        let staging = self.staging.as_slice();
         let frame = self.pool.render_frame(info, |planes| {
             planes
-                .read_tight(image.data.as_slice())
+                .read_tight(staging)
                 .map_err(|_| failure("invalid frame"))
         })?;
         self.stats.width = image.width;
@@ -258,11 +315,15 @@ impl VideoSource for Source {
     fn poll_frame(&mut self, tick: ClockTick) -> Option<Arc<VideoFrame>> {
         match self.poll(tick) {
             Ok(frame) => {
-                self.stats.health = openmix_core::SourceHealth::Ready;
+                self.stats.health = self
+                    .input
+                    .as_ref()
+                    .and_then(|input| input.health())
+                    .unwrap_or(SourceHealth::Ready);
                 frame
             }
             Err(e) => {
-                self.stats.health = openmix_core::SourceHealth::Error(e.to_string());
+                self.stats.health = SourceHealth::Error(e.to_string());
                 None
             }
         }
@@ -300,7 +361,7 @@ struct Reader {
     audio: u64,
 }
 impl Input for Reader {
-    fn video(&mut self) -> Result<Option<Image>, VideoError> {
+    fn video(&mut self, staging: &mut Vec<u8>) -> Result<Option<Geometry>, VideoError> {
         let frame = {
             let state = self.plugin.0.lock();
             if self.video == state.video_seq {
@@ -309,7 +370,20 @@ impl Input for Reader {
             self.video = state.video_seq;
             state.video.clone()
         };
-        frame.as_ref().map(Image::from_output).transpose()
+        let Some(frame) = frame else {
+            return Ok(None);
+        };
+        let (width, height, format) = frame.geometry();
+        staging.clear();
+        frame
+            .write_tight(&mut *staging)
+            .map_err(|_| failure("invalid video frame"))?;
+        Ok(Some(Geometry {
+            width,
+            height,
+            format,
+            premultiplied: false,
+        }))
     }
     fn audio(&mut self, ingest: &mut dyn AudioIngestStream) -> Result<(), VideoError> {
         let state = self.plugin.0.lock();
@@ -340,6 +414,7 @@ impl ExternalMediaPlugin for LoopbackMediaPlugin {
             license: "Apache-2.0".into(),
             capabilities: abi::CAP_NETWORK_SOURCE | abi::CAP_NETWORK_SINK | abi::CAP_TALLY,
             protocol: self.protocol(),
+            builtin: true,
         })
     }
     fn discover_sources(&self) -> Vec<DiscoveredNetworkSource> {

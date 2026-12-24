@@ -25,7 +25,10 @@ mod tests {
     mod xml_shortcuts;
 }
 mod ecosystem;
-pub use ecosystem::{VirtualCameraConfig, VirtualCameraPixelFormat, VirtualCameraStatus};
+pub use ecosystem::{
+    ExternalOutputBackend, ExternalOutputPixelFormat, ExternalOutputRequest, ExternalOutputStatus,
+    VirtualCameraConfig, VirtualCameraPixelFormat, VirtualCameraStatus,
+};
 pub mod engine;
 pub mod functions;
 pub mod server;

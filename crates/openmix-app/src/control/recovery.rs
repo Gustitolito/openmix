@@ -121,7 +121,7 @@ impl Actor {
             Request::Core(_, Some(reply)) => {
                 let _ = reply.send(Err(ApiDispatchError::Closed));
             }
-            Request::VirtualCamera(_, reply) => {
+            Request::VirtualCamera(_, reply) | Request::ExternalOutput(_, reply) => {
                 let _ = reply.send(Err(ApiDispatchError::Closed.into()));
             }
             Request::Session(_, _) | Request::Save(_, _, _) => self

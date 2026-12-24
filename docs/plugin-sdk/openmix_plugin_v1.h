@@ -20,6 +20,7 @@ extern "C" {
 #define PROTOCOL_NDI 1u
 #define PROTOCOL_WEBRTC 2u
 #define PROTOCOL_SDI 3u
+#define PROTOCOL_OMT 4u
 #define PROTOCOL_CUSTOM 100u
 #define PIXEL_RGBA8 1u
 #define PIXEL_BGRA8 2u

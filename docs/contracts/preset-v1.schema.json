@@ -1458,7 +1458,7 @@
     },
     "StreamProtocol": {
       "type": "string",
-      "enum": ["Srt", "Rtmp", "Rtsp", "HttpHls", "Ndi", "WebRtc", "Sdi", "Custom"]
+      "enum": ["Srt", "Rtmp", "Rtsp", "HttpHls", "Ndi", "WebRtc", "Sdi", "Custom", "Omt"]
     },
     "SwitcherPreset": {
       "type": "object",

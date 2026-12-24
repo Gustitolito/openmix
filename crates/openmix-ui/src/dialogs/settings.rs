@@ -12,6 +12,45 @@ use crate::backend::{ActiveModal, InputSettingsTab};
 use crate::i18n::{format as tr_format, tr};
 use crate::palette::CATEGORIES;
 
+fn badge(ui: &mut Ui, text: &str) {
+    ui.add(
+        egui::Label::new(egui::RichText::new(text).small().strong())
+            .wrap_mode(egui::TextWrapMode::Extend),
+    );
+}
+
+fn protocol_badge(protocol: openmix_core::StreamProtocol) -> &'static str {
+    use openmix_core::StreamProtocol as P;
+    match protocol {
+        P::Omt => "OMT",
+        P::Sdi => "SDI",
+        P::Ndi => "NDI",
+        P::WebRtc => "WebRTC",
+        P::Srt => "SRT",
+        P::Rtmp => "RTMP",
+        P::Rtsp => "RTSP",
+        P::HttpHls => "HLS",
+        P::Custom => tr(Message::DlgCustom),
+    }
+}
+
+fn capability_names(capabilities: u32) -> impl Iterator<Item = Message> {
+    use openmix_video::plugins::abi;
+    [
+        (abi::CAP_NETWORK_SOURCE, Message::PanelSettingsCapSource),
+        (abi::CAP_NETWORK_SINK, Message::PanelSettingsCapSink),
+        (
+            abi::CAP_HARDWARE_SDI_SOURCE,
+            Message::PanelSettingsCapSdiSource,
+        ),
+        (abi::CAP_HARDWARE_SDI_SINK, Message::PanelSettingsCapSdiSink),
+        (abi::CAP_TALLY, Message::PanelSettingsCapTally),
+    ]
+    .into_iter()
+    .filter(move |(flag, _)| capabilities & flag != 0)
+    .map(|(_, name)| name)
+}
+
 impl StudioApp {
     pub(super) fn plugin_settings(&mut self, ui: &mut Ui) {
         ui.heading(tr(Message::PanelSettingsPluginSearchPaths));
@@ -22,6 +61,7 @@ impl StudioApp {
             self.video(openmix_video::VideoCommand::RescanPlugins);
         }
         let status = self.backend.plugin_status();
+        ui.weak(tr(Message::PanelSettingsReferencePluginsHint));
         ui.separator();
         ui.heading(tr(Message::PanelSettingsLoadedAbiPlugins));
         if status.loaded.is_empty() {
@@ -35,18 +75,40 @@ impl StudioApp {
                             tr(Message::PanelSettingsPluginId),
                             tr(Message::PanelSettingsPluginName),
                             tr(Message::PanelSettingsPluginVersion),
+                            tr(Message::PanelSettingsPluginOrigin),
                             tr(Message::PanelProtocol),
                             tr(Message::PanelSettingsPluginCapabilities),
+                            tr(Message::PanelSettingsPluginSources),
                         ] {
                             ui.strong(heading);
                         }
                         ui.end_row();
-                        for plugin in status.loaded {
-                            ui.label(plugin.id);
-                            ui.label(plugin.display_name);
-                            ui.label(plugin.version);
-                            ui.label(format!("{:?}", plugin.protocol));
-                            ui.monospace(format!("{:#010x}", plugin.capabilities));
+                        for plugin in &status.loaded {
+                            ui.label(plugin.id.as_str());
+                            ui.label(plugin.display_name.as_str());
+                            ui.label(plugin.version.as_str());
+                            ui.label(tr(if plugin.builtin {
+                                Message::PanelSettingsPluginBuiltin
+                            } else {
+                                Message::PanelSettingsPluginNative
+                            }));
+                            badge(ui, protocol_badge(plugin.protocol));
+                            ui.horizontal_wrapped(|ui| {
+                                for name in capability_names(plugin.capabilities) {
+                                    badge(ui, tr(name));
+                                }
+                            })
+                            .response
+                            .on_hover_text(format!("{:#010x}", plugin.capabilities));
+                            let count = status
+                                .sources
+                                .iter()
+                                .filter(|s| s.protocol == plugin.protocol)
+                                .count();
+                            ui.label(tr_format(
+                                Message::PanelSettingsPluginSourcesCount,
+                                &[("count", &count.to_string())],
+                            ));
                             ui.end_row();
                         }
                     });
@@ -68,12 +130,14 @@ impl StudioApp {
             ui.label(tr(Message::PanelSettingsNoPluginSourcesDiscovered));
         }
         for source in status.sources {
-            ui.label(format!(
-                "{} ({:?}) - {}",
-                source.name,
-                source.protocol,
-                openmix_video::redact_media_url(&source.url)
-            ));
+            ui.horizontal_wrapped(|ui| {
+                badge(ui, protocol_badge(source.protocol));
+                ui.label(format!(
+                    "{} - {}",
+                    source.name,
+                    openmix_video::redact_media_url(&source.url)
+                ));
+            });
         }
     }
 

@@ -735,9 +735,11 @@ impl StudioApp {
             Message::DlgExternalSink,
             &mut external.backend,
             &[
+                ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Omt),
                 ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Ndi),
                 ExternalOutputBackendKind::VirtualCamera,
                 ExternalOutputBackendKind::HardwareSdiPlugin,
+                ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Custom),
                 ExternalOutputBackendKind::NullMemorySink,
             ],
             external_backend_name,
@@ -745,11 +747,34 @@ impl StudioApp {
         if external.backend == ExternalOutputBackendKind::VirtualCamera {
             self.virtual_camera_panel(ui, snapshot, external);
         } else {
+            let omt =
+                external.backend == ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Omt);
+            let state = &snapshot.outputs.external;
+            let applied = self
+                .backend
+                .output_config()
+                .is_some_and(|current| current.external.backend == external.backend);
+            if applied && state.active && !state.active_backend.is_empty() {
+                ui.label(translate(
+                    Message::DlgExternalRunning,
+                    &[("address", &state.active_backend)],
+                ));
+            }
+            if let Some(error) = state
+                .last_error
+                .as_ref()
+                .filter(|_| applied && state.active)
+            {
+                ui.label(translate(Message::DlgExternalError, &[("detail", error)]));
+            }
             text(
                 ui,
                 tr(Message::DlgDeviceOrTarget),
                 &mut external.device_or_target_name,
             );
+            if omt {
+                ui.weak(tr(Message::DlgOmtTargetHint));
+            }
             route_choice(
                 ui,
                 tr(Message::DlgExternalVideoSource),
@@ -775,6 +800,7 @@ impl StudioApp {
                 ],
                 |format| format!("{format:?}"),
             );
+            ui.weak(tr(Message::DlgPixelFormatAlphaHint));
         }
         let fullscreen = &snapshot.outputs.fullscreen;
         for (output_index, active) in [(1, fullscreen.active), (2, fullscreen.output_2_active)] {
@@ -1072,6 +1098,12 @@ fn external_backend_name(backend: ExternalOutputBackendKind) -> String {
         ExternalOutputBackendKind::VirtualCamera => tr(Message::DlgVirtualCameraBackend).to_owned(),
         ExternalOutputBackendKind::HardwareSdiPlugin => {
             tr(Message::DlgHardwareSdiBackend).to_owned()
+        }
+        ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Omt) => {
+            tr(Message::DlgOmtOutputBackend).to_owned()
+        }
+        ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Custom) => {
+            tr(Message::DlgCustomPluginBackend).to_owned()
         }
         ExternalOutputBackendKind::NetworkPlugin(protocol) => translate(
             Message::DlgNetworkPluginBackend,

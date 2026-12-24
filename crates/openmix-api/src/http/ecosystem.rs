@@ -14,7 +14,9 @@ use serde::Deserialize;
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
 
-use crate::{ApiError, HttpErrorMode, VirtualCameraConfig, server::ServerState};
+use crate::{
+    ApiError, ExternalOutputRequest, HttpErrorMode, VirtualCameraConfig, server::ServerState,
+};
 
 pub(super) fn routes() -> Router<Arc<ServerState>> {
     Router::new()
@@ -25,6 +27,10 @@ pub(super) fn routes() -> Router<Arc<ServerState>> {
             get(status).post(configure),
         )
         .route("/api/v1/outputs/virtual-camera/stream.mjpeg", get(mjpeg))
+        .route(
+            "/api/v1/outputs/external",
+            get(external_status).post(configure_external),
+        )
         .route(
             "/api/v1/outputs/multiview",
             get(multiview).post(set_multiview),
@@ -160,6 +166,23 @@ async fn configure(State(state): State<Arc<ServerState>>, request: Request) -> R
             let sink = state.dispatcher().sink();
             sink.configure_virtual_camera(config).await?;
             Ok(sink.virtual_camera_status())
+        }
+        .await,
+    )
+}
+
+async fn external_status(State(state): State<Arc<ServerState>>) -> Response {
+    reply(Ok(state.dispatcher().sink().external_output_status()))
+}
+
+async fn configure_external(State(state): State<Arc<ServerState>>, request: Request) -> Response {
+    reply(
+        async {
+            let request = read::<ExternalOutputRequest>(&state, request, None).await?;
+            let _guard = state.dispatcher().mutation_guard().await?;
+            let sink = state.dispatcher().sink();
+            sink.configure_external_output(request).await?;
+            Ok(sink.external_output_status())
         }
         .await,
     )

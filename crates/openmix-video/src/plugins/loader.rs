@@ -1,12 +1,12 @@
 //! The only native plugin boundary. A plugin is trusted executable code.
 #![warn(clippy::undocumented_unsafe_blocks)]
 use crate::plugins::{
-    Image, Input, PluginMetadata, Source,
+    Geometry, Input, PluginMetadata, Source,
     abi::{
         CAP_HARDWARE_SDI_SINK, CAP_HARDWARE_SDI_SOURCE, CAP_NETWORK_SINK, CAP_NETWORK_SOURCE,
         CAP_TALLY, OPENMIX_PLUGIN_ABI_VERSION, OpenMixAudioFrameC, OpenMixPluginVTable,
-        OpenMixSinkConfigC, OpenMixVideoFrameC, PROTOCOL_CUSTOM, PROTOCOL_NDI, PROTOCOL_SDI,
-        PROTOCOL_WEBRTC,
+        OpenMixSinkConfigC, OpenMixVideoFrameC, PROTOCOL_CUSTOM, PROTOCOL_NDI, PROTOCOL_OMT,
+        PROTOCOL_SDI, PROTOCOL_WEBRTC,
     },
     failure,
 };
@@ -144,6 +144,7 @@ pub(super) fn load(path: &Path) -> Result<Arc<dyn ExternalMediaPlugin>, String> 
             PROTOCOL_NDI => StreamProtocol::Ndi,
             PROTOCOL_WEBRTC => StreamProtocol::WebRtc,
             PROTOCOL_SDI => StreamProtocol::Sdi,
+            PROTOCOL_OMT => StreamProtocol::Omt,
             PROTOCOL_CUSTOM => StreamProtocol::Custom,
             _ => return Err("unsupported plugin protocol".into()),
         };
@@ -155,6 +156,7 @@ pub(super) fn load(path: &Path) -> Result<Arc<dyn ExternalMediaPlugin>, String> 
             license: string(raw.license),
             capabilities: raw.capabilities,
             protocol,
+            builtin: false,
         }
     };
     if info.id.is_empty() {
@@ -277,6 +279,7 @@ impl ExternalMediaPlugin for Native {
         Ok(Box::new(NativeSink {
             session: self.0.clone(),
             ctx: Some(ctx),
+            scratch: Vec::new(),
         }))
     }
 }
@@ -298,7 +301,7 @@ struct NativeInput {
     ctx: Handle,
 }
 impl Input for NativeInput {
-    fn video(&mut self) -> Result<Option<Image>, VideoError> {
+    fn video(&mut self, staging: &mut Vec<u8>) -> Result<Option<Geometry>, VideoError> {
         let mut f = OpenMixVideoFrameC::default();
         // SAFETY: Exclusive live source and writable frame descriptor.
         let rc = unsafe {
@@ -320,12 +323,15 @@ impl Input for NativeInput {
             return Err(failure("invalid plugin frame"));
         }
         // SAFETY: ABI requires the validated byte range to remain readable until the next source call.
-        let data = unsafe { std::slice::from_raw_parts(f.data, f.len) }.to_vec();
-        Ok(Some(Image {
+        let data = unsafe { std::slice::from_raw_parts(f.data, f.len) };
+        // Reuse the staging capacity: a 4K60 source would otherwise allocate ~2 GB/s.
+        staging.clear();
+        staging.extend_from_slice(data);
+        Ok(Some(Geometry {
             width: f.width,
             height: f.height,
             format,
-            data,
+            premultiplied: false,
         }))
     }
     fn audio(&mut self, ingest: &mut dyn AudioIngestStream) -> Result<(), VideoError> {
@@ -376,6 +382,7 @@ impl Drop for NativeInput {
 struct NativeSink {
     session: Arc<Session>,
     ctx: Option<Handle>,
+    scratch: Vec<u8>,
 }
 impl NativeSink {
     fn ptr(&self) -> Result<*mut c_void, VideoError> {
@@ -390,21 +397,22 @@ impl VideoSink for NativeSink {
         &self.session.info.display_name
     }
     fn push_video_frame(&mut self, frame: CompositorOutputFrame) -> Result<(), VideoError> {
-        let image = Image::from_output(&frame)?;
-        let pts_ns = match frame {
-            CompositorOutputFrame::TightReadback { pts_ns, .. } => pts_ns,
+        let ctx = self.ptr()?;
+        let pts_ns = match &frame {
+            CompositorOutputFrame::TightReadback { pts_ns, .. } => *pts_ns,
             CompositorOutputFrame::Pooled(f) => u64::try_from(f.pts.to_nanos()).unwrap_or_default(),
         };
+        let (image, pixels) = crate::plugins::tight_pixels(&frame, &mut self.scratch)?;
         let f = OpenMixVideoFrameC {
-            data: image.data.as_ptr(),
-            len: image.data.len(),
+            data: pixels.as_ptr(),
+            len: pixels.len(),
             width: image.width,
             height: image.height,
             pixel_format: code(image.format),
             pts_ns,
         };
         // SAFETY: Validated sink callback borrows our tight buffer only until return.
-        if unsafe { (self.session.table.push_sink_video.unwrap())(self.ptr()?, &raw const f) } < 0 {
+        if unsafe { (self.session.table.push_sink_video.unwrap())(ctx, &raw const f) } < 0 {
             return Err(failure("video push failed"));
         }
         Ok(())

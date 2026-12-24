@@ -36,7 +36,8 @@ impl StudioEngine {
 
     pub(super) fn stale_recovery_report(&self, cmd: &CoreCommand) -> bool {
         match cmd {
-            CoreCommand::ReportExternalOutputStatus { .. } => !self.state.outputs.external.active,
+            CoreCommand::ReportExternalOutputStatus { .. }
+            | CoreCommand::ReportExternalOutputFailed { .. } => !self.state.outputs.external.active,
             CoreCommand::ReportReplayRuntime { .. } => {
                 !self.state.replay.recording
                     && self.state.replay.events.is_empty()

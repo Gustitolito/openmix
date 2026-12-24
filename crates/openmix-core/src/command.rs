@@ -40,6 +40,13 @@ pub enum CoreCommand {
         frames_sent: u64,
         last_error: Option<String>,
     },
+    /// Atomically deactivates an external output that failed to open and records `error`,
+    /// ignoring stale reports whose `start_revision` does not match the live session.
+    ReportExternalOutputFailed {
+        error: String,
+        #[serde(default)]
+        start_revision: Option<u64>,
+    },
     UpdateWebBrowserConfig {
         id: InputId,
         config: crate::WebBrowserConfig,

@@ -29,7 +29,22 @@ pub(super) struct OutputGuard {
 impl Request {
     pub(super) fn output_flags(&self) -> P {
         match self {
-            Self::VirtualCamera(config, _) if config.active.is_some() => P::VIRTUAL_CAMERA,
+            // Even a config-only request may replace a live external output's backend.
+            Self::VirtualCamera(..) => P::VIRTUAL_CAMERA | P::EXTERNAL,
+            // Backend, target and pixel format changes tear a live output down, so they are
+            // guarded like a start or stop.
+            Self::ExternalOutput(request, _)
+                if request.active.is_some()
+                    || request.backend.is_some()
+                    || request.target_name.is_some()
+                    || request.pixel_format.is_some() =>
+            {
+                if request.backend == Some(openmix_api::ExternalOutputBackend::VirtualCamera) {
+                    P::VIRTUAL_CAMERA
+                } else {
+                    P::EXTERNAL
+                }
+            }
             Self::Core(command, _) => match command.as_ref() {
                 C::SetStreaming {
                     channel: Some(channel @ 1..=3),
@@ -37,7 +52,7 @@ impl Request {
                 } => P::STREAMS[usize::from(*channel - 1)],
                 C::SetStreaming { channel: None, .. } => P::STREAM_1 | P::STREAM_2 | P::STREAM_3,
                 C::SetRecording { .. } => P::RECORDING,
-                C::SetExternalOutput { .. } => P::EXTERNAL,
+                C::SetExternalOutput { .. } | C::ReportExternalOutputFailed { .. } => P::EXTERNAL,
                 C::SetIsoRecorder { .. } => P::ISO,
                 C::SetReplayRecording { .. } => P::REPLAY,
                 C::SetFullscreen {

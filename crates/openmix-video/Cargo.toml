@@ -21,6 +21,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 resvg = "0.45"
 svgtypes = "0.15"
 roxmltree = "0.20"
+socket2 = { version = "0.6", features = ["all"] }
+tracing = "0.1"
 fs2 = "0.4"
 url = "2"
 base64 = "0.22"

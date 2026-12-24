@@ -51,6 +51,8 @@ pub enum CheckCode {
     EncoderUnavailable,
     EncoderHeadroomUnknown,
     RundownTargetMissing,
+    /// A plugin-backed input or external output has no loaded plugin with the needed capability.
+    MediaPluginUnavailable,
 }
 
 impl CheckCode {
@@ -66,7 +68,8 @@ impl CheckCode {
             C::DualCanvasDisabledForRoute
             | C::DiskLow
             | C::MediaTrimStale
-            | C::RundownTargetMissing => Severity::Warning,
+            | C::RundownTargetMissing
+            | C::MediaPluginUnavailable => Severity::Warning,
             C::MediaUnchecked | C::DeviceUnknown | C::DiskUnknown | C::EncoderHeadroomUnknown => {
                 Severity::Unknown
             }
@@ -94,6 +97,7 @@ pub enum CheckTarget {
     Ffprobe,
     RundownCue,
     ReplayStorage,
+    Plugin,
 }
 
 /// Explicitly typed wire data. Paths, labels and process output never cross this boundary.
@@ -132,6 +136,9 @@ pub struct CheckDetails {
     pub cue_id: Option<CueId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rundown_issue: Option<CueHealthIssue>,
+    /// Protocol whose plugin is missing, for `MediaPluginUnavailable`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<crate::StreamProtocol>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

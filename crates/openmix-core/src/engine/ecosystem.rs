@@ -96,6 +96,37 @@ impl StudioEngine {
                     tx.touch();
                 }
             }
+            C::ReportExternalOutputFailed {
+                error,
+                start_revision,
+            } => {
+                let out = &mut self.state.outputs.external;
+                if start_revision.is_some_and(|rev| !out.active || out.start_revision != rev) {
+                    return Ok(Dispatch::Handled);
+                }
+                let was_active = out.active;
+                if was_active
+                    || out.elapsed_ms != 0
+                    || out.frames_sent != 0
+                    || !out.active_backend.is_empty()
+                    || out.last_error.as_deref() != Some(error.as_str())
+                {
+                    out.active = false;
+                    out.start_revision = 0;
+                    out.elapsed_ms = 0;
+                    out.frames_sent = 0;
+                    out.active_backend.clear();
+                    out.last_error = Some(error);
+                    self.timers.external_us = 0;
+                    if was_active {
+                        tx.event(E::OutputStateChanged {
+                            output: crate::OutputEventKind::External { active: false },
+                        });
+                    } else {
+                        tx.touch();
+                    }
+                }
+            }
             C::UpdateWebBrowserConfig { id, config } => {
                 config.validate()?;
                 if !matches!(

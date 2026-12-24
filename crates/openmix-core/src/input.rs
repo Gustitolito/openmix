@@ -297,6 +297,20 @@ pub enum StreamProtocol {
     WebRtc,
     Sdi,
     Custom,
+    /// Open Media Transport (`omt://host:port/name`), served by the built-in transport or a
+    /// user-installed native plugin.
+    Omt,
+}
+
+impl StreamProtocol {
+    /// Whether ingest and playout are served by an `ExternalMediaPlugin` instead of `FFmpeg`.
+    #[must_use]
+    pub const fn uses_media_plugin(self) -> bool {
+        matches!(
+            self,
+            Self::Ndi | Self::WebRtc | Self::Sdi | Self::Custom | Self::Omt
+        )
+    }
 }
 
 /// One media item inside a `Playlist` input.

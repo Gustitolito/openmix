@@ -10,6 +10,7 @@ pub const CAP_TALLY: u32 = 16;
 pub const PROTOCOL_NDI: u32 = 1;
 pub const PROTOCOL_WEBRTC: u32 = 2;
 pub const PROTOCOL_SDI: u32 = 3;
+pub const PROTOCOL_OMT: u32 = 4;
 pub const PROTOCOL_CUSTOM: u32 = 100;
 pub const PIXEL_RGBA8: u32 = 1;
 pub const PIXEL_BGRA8: u32 = 2;

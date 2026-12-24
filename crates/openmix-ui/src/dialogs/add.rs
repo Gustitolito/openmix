@@ -672,14 +672,29 @@ fn plugin_sources(
     protocol: &mut StreamProtocol,
     url: &mut String,
 ) {
-    if ui.button(tr(Message::DlgDiscoverSources)).clicked() {
+    // The built-in OMT browser keeps a live cache, so its sources show without a scan.
+    let omt = *protocol == StreamProtocol::Omt;
+    let rescan = if omt {
+        Message::DlgRescanNetworkSources
+    } else {
+        Message::DlgDiscoverSources
+    };
+    if ui.button(tr(rescan)).clicked() {
         let _ = backend.dispatch_video(VideoCommand::RescanPlugins);
         *show = true;
     }
-    if *show {
-        let status = backend.plugin_status();
+    if *show || omt {
+        let mut status = backend.plugin_status();
+        if omt {
+            status.sources.retain(|s| s.protocol == StreamProtocol::Omt);
+            ui.strong(tr(Message::DlgOmtSources));
+        }
         if status.sources.is_empty() {
-            ui.label(tr(Message::DlgNoPluginSources));
+            ui.label(tr(if omt {
+                Message::DlgNoOmtSources
+            } else {
+                Message::DlgNoPluginSources
+            }));
         }
         egui::ScrollArea::vertical()
             .id_salt("plugin discovery")
@@ -1009,11 +1024,15 @@ fn source_form(
                     StreamProtocol::Ndi,
                     StreamProtocol::WebRtc,
                     StreamProtocol::Sdi,
+                    StreamProtocol::Omt,
                     StreamProtocol::Custom,
                 ],
                 protocol_name,
             );
             text(ui, tr(Message::DlgUrlAndPort), url);
+            if *protocol == StreamProtocol::Omt {
+                ui.weak(tr(Message::DlgOmtUrlHint));
+            }
             ui.add(
                 egui::DragValue::new(latency_ms)
                     .range(0..=30_000)
@@ -1315,6 +1334,7 @@ pub(super) fn protocol_name(protocol: StreamProtocol) -> &'static str {
         StreamProtocol::Ndi => "Ndi",
         StreamProtocol::WebRtc => "WebRtc",
         StreamProtocol::Sdi => "Sdi",
+        StreamProtocol::Omt => tr(Message::DlgProtocolOmt),
         StreamProtocol::Custom => tr(Message::DlgCustom),
     }
 }

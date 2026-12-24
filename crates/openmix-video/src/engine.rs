@@ -528,13 +528,7 @@ impl SourceContext {
                 url,
                 latency_ms,
             } => {
-                if matches!(
-                    protocol,
-                    StreamProtocol::Ndi
-                        | StreamProtocol::WebRtc
-                        | StreamProtocol::Sdi
-                        | StreamProtocol::Custom
-                ) {
+                if protocol.uses_media_plugin() {
                     self.plugins
                         .iter()
                         .filter(|plugin| plugin.protocol() == *protocol)
@@ -665,7 +659,8 @@ impl SourceWorker {
                         protocol: StreamProtocol::Ndi
                             | StreamProtocol::WebRtc
                             | StreamProtocol::Sdi
-                            | StreamProtocol::Custom,
+                            | StreamProtocol::Custom
+                            | StreamProtocol::Omt,
                         ..
                     }
                 ) && matches!(telemetry.health, SourceHealth::Error(_))
@@ -992,9 +987,11 @@ struct Coordinator {
     iso_config: Option<crate::IsoRecorderConfig>,
     external: Option<ActiveExternal>,
     external_backend: Option<Arc<dyn ExternalOutputBackend>>,
+    pending_external_failure: Option<(u64, String)>,
     record_requested: bool,
     stop_failed: bool,
     external_requested: bool,
+    external_start_revision: u64,
     iso_requested: bool,
     iso_start_revision: u64,
     device_job: Option<DeviceDiscovery>,
@@ -1030,11 +1027,12 @@ impl Coordinator {
         );
         let audio_relay = Arc::new(crate::iso_audio::InputAudioRelay::default());
         let replay = crate::replay::ReplayCoordinator::new();
-        let registry = crate::plugins::PluginRegistry::new(
+        let registry = crate::plugins::PluginRegistry::with_defaults(
             builder
                 .plugin_dirs
                 .unwrap_or_else(crate::plugins::search_paths),
             builder.plugins,
+            vec![Arc::new(crate::omt::OmtMediaPlugin::default())],
         );
         let context = SourceContext {
             replay: replay.hub.clone(),
@@ -1085,9 +1083,11 @@ impl Coordinator {
             iso_config: None,
             external: None,
             external_backend: builder.external_backend,
+            pending_external_failure: None,
             record_requested: false,
             stop_failed: false,
             external_requested: false,
+            external_start_revision: 0,
             iso_requested: false,
             iso_start_revision: 0,
             device_job: None,
@@ -1194,7 +1194,8 @@ impl Coordinator {
                         protocol: StreamProtocol::Ndi
                             | StreamProtocol::WebRtc
                             | StreamProtocol::Custom
-                            | StreamProtocol::Sdi,
+                            | StreamProtocol::Sdi
+                            | StreamProtocol::Omt,
                         ..
                     }
                 ) || !matches!(
@@ -1205,6 +1206,7 @@ impl Coordinator {
             self.active_snapshot = None;
             if self.external.is_none() {
                 self.external_requested = false;
+                self.pending_external_failure = None;
             }
             self.refresh_devices();
         }
@@ -1309,9 +1311,14 @@ impl Coordinator {
 
     fn update_external_config(&mut self, config: &crate::ExternalOutputConfig) {
         let active = &self.config.external;
-        if config.backend != active.backend || config.pixel_format != active.pixel_format {
+        // Plugin sinks bind their target when opened; camera names follow the studio state.
+        let renamed = config.backend != ExternalOutputBackendKind::VirtualCamera
+            && config.device_or_target_name != active.device_or_target_name;
+        if config.backend != active.backend || config.pixel_format != active.pixel_format || renamed
+        {
             self.external.take();
             self.external_requested = false;
+            self.pending_external_failure = None;
             self.active_snapshot = None;
         }
     }
@@ -1583,9 +1590,13 @@ impl Coordinator {
             + self.streams.group_count()
             + self.iso_audio.len()
             + usize::from(self.external.is_some());
+        let external_restarting = outputs.external.active
+            && self.external_requested
+            && self.external_start_revision != outputs.external.start_revision;
         let mut changing = published.load().len() != active_count
             || self.record_requested != outputs.recording.active
-            || self.external_requested != outputs.external.active;
+            || self.external_requested != outputs.external.active
+            || external_restarting;
         if outputs.recording.active && !self.record_requested {
             for config in std::iter::once(&self.config.recording).chain(
                 self.config
@@ -1613,6 +1624,7 @@ impl Coordinator {
         let external = &self.config.external;
         if outputs.external.active
             && (!self.external_requested
+                || external_restarting
                 || self
                     .external
                     .as_ref()
@@ -1879,17 +1891,57 @@ impl Coordinator {
                 .clone_from(&state.virtual_camera_name);
             self.external.take();
             self.external_requested = false;
+            self.pending_external_failure = None;
+        }
+    }
+
+    fn flush_external_failure(&mut self) {
+        let Some((start_revision, error)) = self.pending_external_failure.as_ref() else {
+            return;
+        };
+        let Some(core) = &self.core else {
+            self.pending_external_failure = None;
+            return;
+        };
+        if core
+            .try_send_core(CoreCommand::ReportExternalOutputFailed {
+                error: error.clone(),
+                start_revision: Some(*start_revision),
+            })
+            .is_ok()
+        {
+            self.pending_external_failure = None;
         }
     }
 
     fn sync_external(&mut self, snapshot: &StudioSnapshot) {
         let state = &snapshot.outputs.external;
         let active = state.active;
+        let restarted = active
+            && self.external_requested
+            && self.external_start_revision != state.start_revision;
+        if restarted {
+            if let Some(mut external) = self.external.take() {
+                self.stop_failed |= external.sink.finalize_and_stop().is_err();
+            }
+            self.pending_external_failure = None;
+            self.external_requested = false;
+        }
         if let Some(external) = &mut self.external {
             external.route = self.config.external.video_source;
         }
         if active && !self.external_requested {
-            let config = &self.config.external;
+            self.external_start_revision = state.start_revision;
+            let mut config = self.config.external.clone();
+            config.device_or_target_name = config.device_or_target_name.trim().to_owned();
+            let config = &config;
+            let mut failure = None;
+            let mut open = |plugin: &Arc<dyn ExternalMediaPlugin>| {
+                plugin
+                    .open_sink(config)
+                    .map_err(|err| failure = Some(err.to_string()))
+                    .ok()
+            };
             let sink: Option<Box<dyn VideoSink>> = match config.backend {
                 ExternalOutputBackendKind::NullMemorySink => Some(Box::new(NullMemorySink::new(3))),
                 ExternalOutputBackendKind::NetworkPlugin(protocol) => self
@@ -1897,7 +1949,20 @@ impl Coordinator {
                     .plugins
                     .iter()
                     .filter(|plugin| plugin.protocol() == protocol)
-                    .find_map(|plugin| plugin.open_sink(config).ok()),
+                    .filter(|plugin| {
+                        protocol != StreamProtocol::Omt
+                            || crate::omt::can_open_sink(
+                                plugin.as_ref(),
+                                &config.device_or_target_name,
+                            )
+                    })
+                    .find_map(&mut open)
+                    .or_else(|| {
+                        failure.get_or_insert_with(|| {
+                            VideoError::PluginUnavailable(protocol).to_string()
+                        });
+                        None
+                    }),
                 ExternalOutputBackendKind::HardwareSdiPlugin => self
                     .context
                     .plugins
@@ -1907,23 +1972,32 @@ impl Coordinator {
                             m.capabilities & crate::plugins::abi::CAP_HARDWARE_SDI_SINK != 0
                         })
                     })
-                    .find_map(|p| p.open_sink(config).ok()),
+                    .find_map(&mut open)
+                    .or_else(|| {
+                        failure.get_or_insert_with(|| {
+                            VideoError::PluginUnavailable(StreamProtocol::Sdi).to_string()
+                        });
+                        None
+                    }),
                 ExternalOutputBackendKind::VirtualCamera => self
                     .external_backend
                     .as_ref()
                     .and_then(|backend| match backend.open_output(config) {
                         Ok(sink) => Some(sink),
                         Err(err) => {
-                            self.report(CoreCommand::ReportExternalOutputStatus {
-                                backend: "OpenMix Virtual Camera".into(),
-                                frames_sent: 0,
-                                last_error: Some(err.to_string()),
-                            });
+                            failure = Some(err.to_string());
                             None
                         }
                     }),
             };
+            if sink.is_none() {
+                // Atomically switch the failed output off and publish why; retry on queue pressure.
+                let error = failure.unwrap_or_else(|| "external output backend unavailable".into());
+                self.pending_external_failure = Some((state.start_revision, error));
+                self.flush_external_failure();
+            }
             if let Some(sink) = sink {
+                self.pending_external_failure = None;
                 self.external = Some(ActiveExternal {
                     frames_sent: 0,
                     last_error: None,
@@ -1932,8 +2006,14 @@ impl Coordinator {
                     sink,
                 });
             }
-        } else if !active && let Some(mut external) = self.external.take() {
-            self.stop_failed |= external.sink.finalize_and_stop().is_err();
+        } else if !active {
+            self.pending_external_failure = None;
+            self.external_start_revision = 0;
+            if let Some(mut external) = self.external.take() {
+                self.stop_failed |= external.sink.finalize_and_stop().is_err();
+            }
+        } else if self.external.is_none() {
+            self.flush_external_failure();
         }
         self.external_requested = active;
     }
@@ -2114,6 +2194,9 @@ impl Coordinator {
     }
 
     fn publish(&mut self, shared: &EngineShared) {
+        if self.external.is_none() && self.external_requested {
+            self.flush_external_failure();
+        }
         if let Some(output) = &self.external {
             self.report(CoreCommand::ReportExternalOutputStatus {
                 backend: output.sink.name().to_owned(),
@@ -2192,6 +2275,8 @@ impl Coordinator {
         self.record_requested = false;
         self.iso_requested = false;
         self.external_requested = false;
+        self.external_start_revision = 0;
+        self.pending_external_failure = None;
         self.stream_audio.clear();
         if let Some(mut external) = self.external.take() {
             self.stop_failed |= external.sink.finalize_and_stop().is_err();
