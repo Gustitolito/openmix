@@ -182,12 +182,17 @@ pub trait UiBackend: Send + Sync + std::fmt::Debug {
     fn dispatch_core(&self, cmd: CoreCommand) -> Result<(), UiDispatchError>;
     fn dispatch_audio(&self, cmd: AudioCommand) -> Result<(), UiDispatchError>;
     fn dispatch_video(&self, cmd: VideoCommand) -> Result<(), UiDispatchError>;
-    /// Atomically applies virtual camera settings and starts the output.
+    /// Atomically applies virtual camera settings and starts the output, returning a
+    /// correlation ID that is echoed by [`Self::take_confirmed_vcam_start`] on actor success.
     fn start_virtual_camera(
         &self,
         _config: openmix_video::ExternalOutputConfig,
-    ) -> Result<(), UiDispatchError> {
+    ) -> Result<u64, UiDispatchError> {
         Err(UiDispatchError::Disconnected)
+    }
+    /// Returns the correlation ID of the most recently confirmed [`Self::start_virtual_camera`].
+    fn take_confirmed_vcam_start(&self) -> Option<u64> {
+        None
     }
     /// Atomically merges primary and dual recording settings inside the runtime actor.
     fn update_dual_recording(

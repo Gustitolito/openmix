@@ -805,7 +805,7 @@ impl StudioApp {
             .clicked()
         {
             match self.backend.start_virtual_camera(external.clone()) {
-                Ok(()) => self.pending_vcam_start = Some(external.clone()),
+                Ok(id) => self.pending_vcam_start = Some((id, external.clone())),
                 Err(error) => self.notice(crate::backend::UiNotice::DispatchFailed(error)),
             }
         }

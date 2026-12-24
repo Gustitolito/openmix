@@ -45,6 +45,7 @@ pub(crate) enum Request {
     VirtualCamera(
         VirtualCameraConfig,
         Option<oneshot::Sender<Result<(), ApiError>>>,
+        Option<u64>,
     ),
     ExternalOutput(
         ExternalOutputRequest,
@@ -274,7 +275,7 @@ impl CommandSink for Gateway {
     ) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async move {
             let (reply, receive) = oneshot::channel();
-            self.send(Request::VirtualCamera(config, Some(reply)))?;
+            self.send(Request::VirtualCamera(config, Some(reply), None))?;
             tokio::time::timeout(Duration::from_secs(2), receive)
                 .await
                 .map_err(|_| ApiDispatchError::Timeout)?
@@ -640,9 +641,14 @@ impl Actor {
                     self.ui.notice(UiNotice::FileIoError(error.to_string()));
                 }
             }
-            Request::VirtualCamera(config, reply) => {
+            Request::VirtualCamera(config, reply, confirm_id) => {
                 if !reply.as_ref().is_some_and(oneshot::Sender::is_closed) {
                     let result = self.configure_virtual_camera(config);
+                    if result.is_ok()
+                        && let Some(id) = confirm_id
+                    {
+                        self.ui.confirm_vcam_start(id);
+                    }
                     self.finish_output_api_request(reply, result);
                 }
             }

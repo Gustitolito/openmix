@@ -2,7 +2,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
 };
@@ -55,6 +55,8 @@ pub struct AppUiBackend {
     notices: Mutex<Vec<UiNotice>>,
     external_output_conflict: AtomicBool,
     invalid_omt_target: Mutex<Option<String>>,
+    next_vcam_start: AtomicU64,
+    confirmed_vcam_start: AtomicU64,
     context: Mutex<Option<egui::Context>>,
     dialogs: Mutex<Vec<Dialog>>,
     initial_call_server: Option<CallServerConfig>,
@@ -88,6 +90,8 @@ impl AppUiBackend {
             notices: Mutex::default(),
             external_output_conflict: AtomicBool::new(false),
             invalid_omt_target: Mutex::default(),
+            next_vcam_start: AtomicU64::new(0),
+            confirmed_vcam_start: AtomicU64::new(0),
             shortcut_ids: Mutex::default(),
             context: Mutex::default(),
             dialogs: Mutex::default(),
@@ -106,6 +110,11 @@ impl AppUiBackend {
 
     pub(crate) fn invalid_omt_target(&self, reason: String) {
         *self.invalid_omt_target.lock() = Some(reason);
+        self.repaint();
+    }
+
+    pub(crate) fn confirm_vcam_start(&self, id: u64) {
+        self.confirmed_vcam_start.fetch_max(id, Ordering::AcqRel);
         self.repaint();
     }
 
@@ -261,7 +270,7 @@ impl UiBackend for AppUiBackend {
     fn start_virtual_camera(
         &self,
         config: openmix_video::ExternalOutputConfig,
-    ) -> Result<(), UiDispatchError> {
+    ) -> Result<u64, UiDispatchError> {
         use openmix_api::{VirtualCameraConfig, VirtualCameraPixelFormat};
         use openmix_video::PixelFormat;
         let pixel_format = match config.pixel_format {
@@ -270,6 +279,7 @@ impl UiBackend for AppUiBackend {
             PixelFormat::Bgra8 => Some(VirtualCameraPixelFormat::Bgra8),
             _ => None,
         };
+        let id = self.next_vcam_start.fetch_add(1, Ordering::AcqRel) + 1;
         self.send(Request::VirtualCamera(
             VirtualCameraConfig {
                 active: Some(true),
@@ -278,7 +288,14 @@ impl UiBackend for AppUiBackend {
                 pixel_format,
             },
             None,
-        ))
+            Some(id),
+        ))?;
+        Ok(id)
+    }
+
+    fn take_confirmed_vcam_start(&self) -> Option<u64> {
+        let id = self.confirmed_vcam_start.swap(0, Ordering::AcqRel);
+        (id != 0).then_some(id)
     }
 
     fn update_dual_recording(

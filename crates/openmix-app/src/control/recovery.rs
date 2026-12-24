@@ -121,7 +121,7 @@ impl Actor {
             Request::Core(_, Some(reply)) => {
                 let _ = reply.send(Err(ApiDispatchError::Closed));
             }
-            Request::VirtualCamera(_, Some(reply)) | Request::ExternalOutput(_, Some(reply)) => {
+            Request::VirtualCamera(_, Some(reply), _) | Request::ExternalOutput(_, Some(reply)) => {
                 let _ = reply.send(Err(ApiDispatchError::Closed.into()));
             }
             Request::Session(_, _) | Request::Save(_, _, _) => self
@@ -132,7 +132,7 @@ impl Actor {
                 .gateway
                 .preflight
                 .finish_relink(deadline, Err(openmix_core::preflight::RelinkError::Stale)),
-            Request::VirtualCamera(_, None)
+            Request::VirtualCamera(_, None, _)
             | Request::ExternalOutput(_, None)
             | Request::RefreshPreflight
             | Request::Core(_, None)
