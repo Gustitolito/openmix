@@ -50,6 +50,12 @@ pub(crate) enum Request {
     Core(Box<CoreCommand>, Option<oneshot::Sender<DispatchResult>>),
     Audio(AudioCommand),
     Video(Box<VideoCommand>),
+    UpdateDualRecording(
+        Box<(
+            openmix_video::RecordingConfig,
+            Option<openmix_video::RecordingConfig>,
+        )>,
+    ),
     Session(SessionAction, GuardStamp),
     RestoreRecovery(GuardStamp),
     Save(PathBuf, String, u64),
@@ -621,6 +627,16 @@ impl Actor {
             Request::Video(command) => {
                 self.handle_ui_video_command(*command);
             }
+            Request::UpdateDualRecording(recording) => {
+                let (primary, dual) = *recording;
+                let mut config = (*self.gateway.outputs.load_full()).clone();
+                config.recording = primary;
+                config.dual_recording = dual;
+                if let Err(error) = self.dispatch_video(VideoCommand::UpdateOutputConfig { config })
+                {
+                    self.ui.notice(UiNotice::FileIoError(error.to_string()));
+                }
+            }
             Request::VirtualCamera(config, reply) => {
                 if reply.as_ref().is_some_and(oneshot::Sender::is_closed) {
                     return;
@@ -639,7 +655,7 @@ impl Actor {
             }
             Request::ExternalOutput(request, reply) => {
                 if !reply.is_closed() {
-                    let _ = reply.send(self.configure_external_output(request));
+                    let _ = reply.send(self.configure_external_output(&request));
                 }
             }
             Request::Session(action, guard) => match action {
@@ -777,7 +793,7 @@ impl Actor {
     /// Applies an API external output profile, then starts or stops the output.
     fn configure_external_output(
         &mut self,
-        request: ExternalOutputRequest,
+        request: &ExternalOutputRequest,
     ) -> Result<(), ApiError> {
         if let Some(openmix_core::OutputRoutingSource::Input(id)) = request.video_source
             && self.engine.state().input_by_id(id).is_none()
@@ -822,19 +838,26 @@ impl Actor {
         }
         // Backend, target and pixel format are bound when the sink opens: changing them under a
         // live output would tear it down. Require an explicit stop instead.
-        if self.engine.state().outputs.external.active
-            && request.active != Some(false)
-            && (external.backend != previous.backend
-                || external.device_or_target_name != previous.device_or_target_name
-                || external.pixel_format != previous.pixel_format)
-        {
-            return Err(ApiError::Dispatch(ApiDispatchError::Core(
-                openmix_core::CoreError::Conflict(
-                    "stop the external output before changing its backend, target or pixel format"
-                        .into(),
-                ),
-            )));
+        let live_protected =
+            self.engine.state().outputs.external.active && request.active != Some(false);
+        if live_protected {
+            let live_target =
+                effective_external_target(&previous, &self.engine.state().outputs.external);
+            if external_config_disruptive(&previous, live_target, &external) {
+                return Err(ApiError::Dispatch(ApiDispatchError::Core(
+                    openmix_core::CoreError::Conflict(
+                        "stop the external output before changing its backend, target or pixel format"
+                            .into(),
+                    ),
+                )));
+            }
+            // Preserve the exact active target string so whitespace-only requests do not rename live sinks.
+            external
+                .device_or_target_name
+                .clone_from(&previous.device_or_target_name);
         }
+        let next_camera_name = (camera && !live_protected && request.target_name.is_some())
+            .then(|| external.device_or_target_name.clone());
         if external != previous {
             self.dispatch_video(VideoCommand::UpdateExternalOutputConfig { config: external })
                 .map_err(|_| ApiDispatchError::Closed)?;
@@ -842,7 +865,7 @@ impl Actor {
         if let Some(source) = request.video_source {
             self.apply(CoreCommand::SetExternalOutputSource { source })?;
         }
-        if camera && let Some(name) = request.target_name {
+        if let Some(name) = next_camera_name {
             self.apply(CoreCommand::SetVirtualCameraName { name })?;
         }
         if let Some(active) = request.active {
@@ -901,9 +924,7 @@ impl Actor {
                 if active {
                     // Preserve the exact active target string on whitespace-equivalent edits so
                     // openmix-video never observes a spurious rename on NDI, SDI, or Virtual Camera.
-                    external
-                        .device_or_target_name
-                        .clone_from(&previous.external.device_or_target_name);
+                    live_target.clone_into(&mut external.device_or_target_name);
                 }
                 sync_external = Some(external.clone());
             }

@@ -130,9 +130,7 @@ impl StudioApp {
                     );
                     return false;
                 }
-                next_external
-                    .device_or_target_name
-                    .clone_from(&current.external.device_or_target_name);
+                live_target.clone_into(&mut next_external.device_or_target_name);
             }
             if next_external.backend == ExternalOutputBackendKind::VirtualCamera
                 && !valid_camera_name(&next_external.device_or_target_name)
@@ -188,10 +186,11 @@ impl StudioApp {
             return false;
         }
         if config.dual_recording != base.dual_recording {
-            let mut merged = self.backend.output_config().unwrap_or_default();
-            merged.recording.clone_from(&config.recording);
-            merged.dual_recording.clone_from(&config.dual_recording);
-            if !self.video(VideoCommand::UpdateOutputConfig { config: merged }) {
+            if let Err(error) = self
+                .backend
+                .update_dual_recording(config.recording.clone(), config.dual_recording.clone())
+            {
+                self.notice(crate::backend::UiNotice::DispatchFailed(error));
                 return false;
             }
         } else if config.recording != base.recording
@@ -759,9 +758,15 @@ impl StudioApp {
                 egui::Button::new(tr(Message::DlgStartVirtualCamera)),
             )
             .clicked()
-            && let Err(error) = self.backend.start_virtual_camera(external.clone())
         {
-            self.notice(crate::backend::UiNotice::DispatchFailed(error));
+            match self.backend.start_virtual_camera(external.clone()) {
+                Ok(()) => {
+                    if let Some(base) = &mut self.output_base {
+                        base.external.clone_from(external);
+                    }
+                }
+                Err(error) => self.notice(crate::backend::UiNotice::DispatchFailed(error)),
+            }
         }
         #[cfg(windows)]
         self.virtual_camera_driver(ui);

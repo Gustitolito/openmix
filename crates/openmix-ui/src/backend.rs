@@ -185,14 +185,20 @@ pub trait UiBackend: Send + Sync + std::fmt::Debug {
     /// Atomically applies virtual camera settings and starts the output.
     fn start_virtual_camera(
         &self,
-        config: openmix_video::ExternalOutputConfig,
+        _config: openmix_video::ExternalOutputConfig,
     ) -> Result<(), UiDispatchError> {
-        let source = config.video_source;
-        let name = config.device_or_target_name.clone();
-        self.dispatch_video(VideoCommand::UpdateExternalOutputConfig { config })?;
-        self.dispatch_core(CoreCommand::SetExternalOutputSource { source })?;
-        self.dispatch_core(CoreCommand::SetVirtualCameraName { name })?;
-        self.dispatch_core(CoreCommand::SetExternalOutput { active: true })
+        Err(UiDispatchError::Disconnected)
+    }
+    /// Atomically merges primary and dual recording settings inside the runtime actor.
+    fn update_dual_recording(
+        &self,
+        recording: openmix_video::RecordingConfig,
+        dual_recording: Option<openmix_video::RecordingConfig>,
+    ) -> Result<(), UiDispatchError> {
+        let mut merged = self.output_config().unwrap_or_default();
+        merged.recording = recording;
+        merged.dual_recording = dual_recording;
+        self.dispatch_video(VideoCommand::UpdateOutputConfig { config: merged })
     }
     /// Returns true once when the control actor rejected a disruptive live external-output edit.
     fn take_external_output_conflict(&self) -> bool {

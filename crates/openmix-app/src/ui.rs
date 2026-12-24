@@ -281,6 +281,17 @@ impl UiBackend for AppUiBackend {
         ))
     }
 
+    fn update_dual_recording(
+        &self,
+        recording: openmix_video::RecordingConfig,
+        dual_recording: Option<openmix_video::RecordingConfig>,
+    ) -> Result<(), UiDispatchError> {
+        self.send(Request::UpdateDualRecording(Box::new((
+            recording,
+            dual_recording,
+        ))))
+    }
+
     fn take_external_output_conflict(&self) -> bool {
         self.external_output_conflict.swap(false, Ordering::AcqRel)
     }

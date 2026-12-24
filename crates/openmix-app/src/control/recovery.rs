@@ -136,7 +136,8 @@ impl Actor {
             | Request::RefreshPreflight
             | Request::Core(_, None)
             | Request::Audio(_)
-            | Request::Video(_) => {}
+            | Request::Video(_)
+            | Request::UpdateDualRecording(_) => {}
         }
     }
 }
