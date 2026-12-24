@@ -292,6 +292,21 @@ impl UiBackend for AppUiBackend {
         ))))
     }
 
+    fn update_external_output_live_routing(
+        &self,
+        video_source: Option<openmix_core::OutputRoutingSource>,
+        audio_bus: Option<openmix_core::AudioBusId>,
+    ) -> Result<(), UiDispatchError> {
+        self.send(Request::ExternalOutput(
+            openmix_api::ExternalOutputRequest {
+                video_source,
+                audio_bus,
+                ..Default::default()
+            },
+            None,
+        ))
+    }
+
     fn take_external_output_conflict(&self) -> bool {
         self.external_output_conflict.swap(false, Ordering::AcqRel)
     }

@@ -224,8 +224,7 @@ async fn omt_live_reconfiguration(
     url: &str,
     receiver: &openmix_video::omt::OmtReceiver,
 ) {
-    use openmix_core::OutputRoutingSource;
-    use openmix_video::{ExternalOutputBackendKind, PixelFormat, VideoCommand, omt::OmtReceiver};
+    use openmix_video::omt::OmtReceiver;
     const EXTERNAL: &str = "/api/v1/outputs/external";
     let mut staging = Vec::new();
     let flowing = async |receiver: &OmtReceiver, staging: &mut Vec<u8>| {
@@ -262,7 +261,29 @@ async fn omt_live_reconfiguration(
         .await;
         assert_eq!(error["code"], "CoreConflict", "{error}");
     }
-    // Desktop UI video commands attempting disruptive live edits must also be rejected cleanly.
+    omt_desktop_live_guard(studio).await;
+
+    let status = json_request(addr, "GET", EXTERNAL, None, 200).await;
+    assert_eq!(status["active"], true, "{status}");
+    assert_eq!(status["backend"], "omt");
+    assert_eq!(status["active_backend"], url);
+    assert!(status["last_error"].is_null(), "{status}");
+    flowing(receiver, &mut staging).await;
+    // Repeating the current profile and non-disruptive routing changes stay allowed.
+    json_request(
+        addr,
+        "POST",
+        EXTERNAL,
+        Some(json!({"backend": "omt", "video_source": "Program", "audio_bus": "Master"})),
+        200,
+    )
+    .await;
+    flowing(receiver, &mut staging).await;
+}
+
+async fn omt_desktop_live_guard(studio: &StudioRuntime) {
+    use openmix_core::{AudioBusId, OutputRoutingSource};
+    use openmix_video::{ExternalOutputBackendKind, PixelFormat, VideoCommand};
     let backend = studio.backend();
     let _ = backend.take_external_output_conflict();
     let base_output = backend.output_config().expect("output config");
@@ -282,7 +303,6 @@ async fn omt_live_reconfiguration(
         backend.dispatch_video(cmd).expect("queue video command");
         until(|| backend.take_external_output_conflict()).await;
     }
-    // Atomic Virtual Camera start from Desktop UI must also conflict cleanly while OMT is live.
     let mut vc_start = base_output.external.clone();
     vc_start.backend = ExternalOutputBackendKind::VirtualCamera;
     vc_start.device_or_target_name = "Hijack VC".into();
@@ -291,8 +311,6 @@ async fn omt_live_reconfiguration(
         .expect("queue start_virtual_camera");
     until(|| backend.take_external_output_conflict()).await;
 
-    // Non-disruptive Desktop live route change (even with padded whitespace on target) must
-    // preserve the exact live target string and atomically sync openmix-core external.source.
     let mut live_route = base_output.external.clone();
     live_route.device_or_target_name =
         format!("  {}  ", base_output.external.device_or_target_name);
@@ -312,23 +330,14 @@ async fn omt_live_reconfiguration(
             .device_or_target_name,
         base_output.external.device_or_target_name,
     );
-
-    let status = json_request(addr, "GET", EXTERNAL, None, 200).await;
-    assert_eq!(status["active"], true, "{status}");
-    assert_eq!(status["backend"], "omt");
-    assert_eq!(status["active_backend"], url);
-    assert!(status["last_error"].is_null(), "{status}");
-    flowing(receiver, &mut staging).await;
-    // Repeating the current profile and non-disruptive routing changes stay allowed.
-    json_request(
-        addr,
-        "POST",
-        EXTERNAL,
-        Some(json!({"backend": "omt", "video_source": "Program", "audio_bus": "Master"})),
-        200,
-    )
-    .await;
-    flowing(receiver, &mut staging).await;
+    backend
+        .update_external_output_live_routing(None, Some(AudioBusId::BusA))
+        .expect("queue audio-only live route");
+    until(|| backend.output_config().unwrap().external.audio_bus == AudioBusId::BusA).await;
+    assert_eq!(
+        studio.store().load_snapshot().outputs.external.source,
+        OutputRoutingSource::Preview
+    );
 }
 
 async fn ptz(studio: &StudioRuntime, addr: SocketAddr) {

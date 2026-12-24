@@ -46,7 +46,10 @@ pub(crate) enum Request {
         VirtualCameraConfig,
         Option<oneshot::Sender<Result<(), ApiError>>>,
     ),
-    ExternalOutput(ExternalOutputRequest, oneshot::Sender<Result<(), ApiError>>),
+    ExternalOutput(
+        ExternalOutputRequest,
+        Option<oneshot::Sender<Result<(), ApiError>>>,
+    ),
     Core(Box<CoreCommand>, Option<oneshot::Sender<DispatchResult>>),
     Audio(AudioCommand),
     Video(Box<VideoCommand>),
@@ -292,7 +295,7 @@ impl CommandSink for Gateway {
     ) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async move {
             let (reply, receive) = oneshot::channel();
-            self.send(Request::ExternalOutput(request, reply))?;
+            self.send(Request::ExternalOutput(request, Some(reply)))?;
             tokio::time::timeout(Duration::from_secs(2), receive)
                 .await
                 .map_err(|_| ApiDispatchError::Timeout)?
@@ -638,24 +641,15 @@ impl Actor {
                 }
             }
             Request::VirtualCamera(config, reply) => {
-                if reply.as_ref().is_some_and(oneshot::Sender::is_closed) {
-                    return;
-                }
-                let result = self.configure_virtual_camera(config);
-                if let Some(reply) = reply {
-                    let _ = reply.send(result);
-                } else if let Err(error) = result {
-                    match error {
-                        ApiError::Dispatch(ApiDispatchError::Core(
-                            openmix_core::CoreError::Conflict(_),
-                        )) => self.ui.external_output_conflict(),
-                        other => self.ui.notice(UiNotice::FileIoError(other.to_string())),
-                    }
+                if !reply.as_ref().is_some_and(oneshot::Sender::is_closed) {
+                    let result = self.configure_virtual_camera(config);
+                    self.finish_output_api_request(reply, result);
                 }
             }
             Request::ExternalOutput(request, reply) => {
-                if !reply.is_closed() {
-                    let _ = reply.send(self.configure_external_output(&request));
+                if !reply.as_ref().is_some_and(oneshot::Sender::is_closed) {
+                    let result = self.configure_external_output(&request);
+                    self.finish_output_api_request(reply, result);
                 }
             }
             Request::Session(action, guard) => match action {
@@ -673,6 +667,23 @@ impl Actor {
             }
             Request::Save(path, name, preset) => self.save_session(path, name, preset),
             Request::DiscardRecovery => self.discard_recovery(),
+        }
+    }
+
+    fn finish_output_api_request(
+        &self,
+        reply: Option<oneshot::Sender<Result<(), ApiError>>>,
+        result: Result<(), ApiError>,
+    ) {
+        if let Some(reply) = reply {
+            let _ = reply.send(result);
+        } else if let Err(error) = result {
+            match error {
+                ApiError::Dispatch(ApiDispatchError::Core(openmix_core::CoreError::Conflict(
+                    _,
+                ))) => self.ui.external_output_conflict(),
+                other => self.ui.notice(UiNotice::FileIoError(other.to_string())),
+            }
         }
     }
 
@@ -843,7 +854,12 @@ impl Actor {
         if live_protected {
             let live_target =
                 effective_external_target(&previous, &self.engine.state().outputs.external);
-            if external_config_disruptive(&previous, live_target, &external) {
+            let target_changed = request.target_name.is_some()
+                && live_target.trim() != external.device_or_target_name.trim();
+            if external.backend != previous.backend
+                || target_changed
+                || external.pixel_format != previous.pixel_format
+            {
                 return Err(ApiError::Dispatch(ApiDispatchError::Core(
                     openmix_core::CoreError::Conflict(
                         "stop the external output before changing its backend, target or pixel format"

@@ -36,6 +36,12 @@ pub struct MockUiBackend {
     pub saves: Mutex<Vec<PathBuf>>,
     pub sessions: Mutex<Vec<crate::SessionAction>>,
     pub output_config: Mutex<OutputSinkConfig>,
+    pub live_external_routing: Mutex<
+        Vec<(
+            Option<openmix_core::OutputRoutingSource>,
+            Option<openmix_core::AudioBusId>,
+        )>,
+    >,
 }
 
 impl MockUiBackend {
@@ -80,6 +86,7 @@ impl MockUiBackend {
             saves: Mutex::default(),
             sessions: Mutex::default(),
             output_config: Mutex::default(),
+            live_external_routing: Mutex::default(),
         }
     }
 }
@@ -187,5 +194,26 @@ impl UiBackend for MockUiBackend {
     }
     fn output_config(&self) -> Option<OutputSinkConfig> {
         Some(self.output_config.lock().unwrap().clone())
+    }
+    fn update_dual_recording(
+        &self,
+        recording: openmix_video::RecordingConfig,
+        dual_recording: Option<openmix_video::RecordingConfig>,
+    ) -> Result<(), UiDispatchError> {
+        let mut config = self.output_config.lock().unwrap().clone();
+        config.recording = recording;
+        config.dual_recording = dual_recording;
+        self.dispatch_video(VideoCommand::UpdateOutputConfig { config })
+    }
+    fn update_external_output_live_routing(
+        &self,
+        video_source: Option<openmix_core::OutputRoutingSource>,
+        audio_bus: Option<openmix_core::AudioBusId>,
+    ) -> Result<(), UiDispatchError> {
+        self.live_external_routing
+            .lock()
+            .unwrap()
+            .push((video_source, audio_bus));
+        Ok(())
     }
 }

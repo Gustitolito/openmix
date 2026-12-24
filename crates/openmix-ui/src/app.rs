@@ -307,10 +307,14 @@ impl StudioApp {
         }
     }
 
+    fn clear_output_draft(&mut self) {
+        self.output = None;
+        self.output_base = None;
+    }
+
     fn clear_closed_dialogs(&mut self) {
         if !matches!(self.state.open_modal, Some(ActiveModal::OutputSettings(_))) {
-            self.output = None;
-            self.output_base = None;
+            self.clear_output_draft();
         }
         if self.state.open_modal != Some(ActiveModal::DataSources) {
             self.data = None;
@@ -740,6 +744,25 @@ impl StudioApp {
         }
     }
 
+    fn sync_confirmed_external_draft(&mut self, snapshot: &StudioSnapshot) {
+        let Some(current) = self.backend.output_config() else {
+            return;
+        };
+        let mut confirmed = current.external;
+        confirmed.video_source = snapshot.outputs.external.source;
+        if confirmed.backend == openmix_video::ExternalOutputBackendKind::VirtualCamera {
+            confirmed
+                .device_or_target_name
+                .clone_from(&snapshot.outputs.external.virtual_camera_name);
+        }
+        if let Some(base) = &mut self.output_base {
+            base.external.clone_from(&confirmed);
+        }
+        if let Some(draft) = &mut self.output {
+            draft.external = confirmed;
+        }
+    }
+
     fn poll(&mut self, ctx: &Context, snapshot: &StudioSnapshot) {
         for event in self.backend.poll_events() {
             #[cfg(feature = "desktop")]
@@ -749,18 +772,19 @@ impl StudioApp {
             match event.kind {
                 StudioEventKind::StudioReset => {
                     self.cancel_guard();
-                    self.output = None;
-                    self.output_base = None;
+                    self.clear_output_draft();
                     self.state.active_preset_path = None;
                     self.preset_name = None;
                 }
                 StudioEventKind::PresetLoaded { name } => {
                     self.cancel_guard();
-                    self.output = None;
-                    self.output_base = None;
+                    self.clear_output_draft();
                     self.preset_name = Some(name);
                     self.state.active_preset_path = None;
                 }
+                StudioEventKind::OutputStateChanged {
+                    output: openmix_core::OutputEventKind::External { active: true },
+                } => self.sync_confirmed_external_draft(snapshot),
                 StudioEventKind::InputRemoved { id, .. } => {
                     self.state
                         .local_clip_latched

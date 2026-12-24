@@ -2886,8 +2886,8 @@ fn external_output_live_guard_blocks_disruptive_changes_and_allows_live_routing(
     );
 
     // Restoring the live target (even with padded whitespace) while changing only the
-    // non-disruptive video route succeeds, preserves the exact live target, and dispatches
-    // one atomic UpdateExternalOutputConfig command for the control actor to sync.
+    // non-disruptive video route sends a partial live-routing update (audio_bus: None) so
+    // untouched fields cannot overwrite concurrent API changes.
     {
         let draft = &mut h.app.output.as_mut().expect("output draft").external;
         draft.device_or_target_name = "  omt://127.0.0.1:6400/QA-Live  ".into();
@@ -2897,14 +2897,14 @@ fn external_output_live_guard_blocks_disruptive_changes_and_allows_live_routing(
     h.click_text(Locale::En.text(Message::DlgApplyOutputSettings));
     h.idle();
     assert_eq!(h.app.state.open_modal, None);
-    let video_cmds = std::mem::take(&mut *h.backend.video_commands.lock().unwrap());
-    assert_eq!(video_cmds.len(), 1);
-    assert!(matches!(
-        &video_cmds[0].1,
-        VideoCommand::UpdateExternalOutputConfig { config }
-            if config.device_or_target_name == "omt://127.0.0.1:6400/QA-Live"
-                && config.video_source == OutputRoutingSource::Program
-    ));
+    assert!(
+        h.backend.video_commands.lock().unwrap().is_empty(),
+        "Live external routing must use the partial actor update instead of full VideoCommand"
+    );
+    assert_eq!(
+        std::mem::take(&mut *h.backend.live_external_routing.lock().unwrap()),
+        vec![(Some(OutputRoutingSource::Program), None)]
+    );
     assert!(
         h.take().is_empty(),
         "External route sync must be owned atomically by the control actor"
