@@ -202,7 +202,19 @@ fn engine_forwards_both_tally_flags_and_rescans() {
         .unwrap();
     wait_until(|| plugin.tally(id) == Some((false, true)));
     let before = video.plugin_status();
-    assert_eq!(before.sources.len(), 1);
+    let custom = |s: &PluginStatus| {
+        s.sources
+            .iter()
+            .filter(|s| s.protocol == StreamProtocol::Custom)
+            .count()
+    };
+    assert_eq!(custom(&before), 1);
+    assert!(
+        before
+            .loaded
+            .iter()
+            .any(|p| p.id == crate::omt::PLUGIN_ID && p.builtin)
+    );
     video.dispatch(VideoCommand::RescanPlugins).unwrap();
     wait_until(|| !Arc::ptr_eq(&before, &video.plugin_status()));
     core.apply(CoreCommand::Cut { mix: MixId::Main }).unwrap();
@@ -302,4 +314,300 @@ fn native_sdk_example_and_incompatible_binary() {
         std::fs::remove_file(file.unwrap().path()).unwrap();
     }
     std::fs::remove_dir(dir).unwrap();
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn host_compiler(dir: &Path) -> cc::Tool {
+    let target = format!(
+        "{}-{}",
+        std::env::consts::ARCH,
+        if cfg!(target_env = "msvc") {
+            "pc-windows-msvc"
+        } else if cfg!(windows) {
+            "pc-windows-gnu"
+        } else {
+            "unknown-linux-gnu"
+        }
+    );
+    cc::Build::new()
+        .host(&target)
+        .target(&target)
+        .out_dir(dir)
+        .opt_level(0)
+        .cargo_metadata(false)
+        .get_compiler()
+}
+
+/// Compiles a reference plugin from `plugins/` with warnings as errors.
+#[cfg(any(target_os = "linux", windows))]
+fn build_reference(compiler: &cc::Tool, dir: &Path, source: &str, name: &str, defines: &[&str]) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let (sdk, common) = (root.join("docs/plugin-sdk"), root.join("plugins/common"));
+    let source = root.join("plugins").join(source);
+    let mut cmd = compiler.to_command();
+    cmd.current_dir(dir);
+    if compiler.is_like_msvc() {
+        cmd.args(["/LD", "/nologo", "/W4", "/WX"])
+            .arg(format!("/I{}", sdk.display()))
+            .arg(format!("/I{}", common.display()));
+        for define in defines {
+            cmd.arg(format!("/D{define}"));
+        }
+        cmd.arg(format!("/Fe:openmix_plugin_{name}.dll"))
+            .arg(&source);
+    } else {
+        cmd.args([
+            "-std=c99", "-shared", "-fPIC", "-Wall", "-Wextra", "-Werror", "-pthread",
+        ])
+        .arg("-I")
+        .arg(&sdk)
+        .arg("-I")
+        .arg(&common);
+        for define in defines {
+            cmd.arg(format!("-D{define}"));
+        }
+        let file = if cfg!(windows) {
+            format!("openmix_plugin_{name}.dll")
+        } else {
+            format!("libopenmix_plugin_{name}.so")
+        };
+        cmd.arg("-o").arg(file).arg(&source).arg("-ldl");
+    }
+    let result = cmd.output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}: {} {}",
+        source.display(),
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn remove_dir(dir: &Path) {
+    for file in dir.read_dir().unwrap() {
+        let _ = std::fs::remove_file(file.unwrap().path());
+    }
+    let _ = std::fs::remove_dir(dir);
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn reference_plugins_conform_to_abi_v1_and_degrade_without_runtimes() {
+    use crate::{
+        ExternalOutputBackendKind,
+        omt::{Discovery, OmtMediaPlugin, OmtSender, OmtSenderConfig, PLUGIN_ID},
+    };
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = manifest.join(format!("test-reference-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let compiler = host_compiler(&dir);
+    let missing = ["OPENMIX_FORCE_MISSING_RUNTIME"];
+    for (source, name) in [
+        ("omt-libomt/openmix_plugin_omt.c", "omt"),
+        ("ndi-bridge/openmix_plugin_ndi.c", "ndi"),
+        ("sdi-decklink/openmix_plugin_decklink.c", "decklink"),
+    ] {
+        build_reference(&compiler, &dir, source, name, &missing);
+    }
+    let builtin = OmtMediaPlugin::with_discovery(Discovery::with_multicast(false));
+    let registry =
+        PluginRegistry::with_defaults(vec![dir.clone()], vec![], vec![Arc::new(builtin)]);
+    let status = registry.status();
+    assert!(status.diagnostics.is_empty(), "{:?}", status.diagnostics);
+    let network = abi::CAP_NETWORK_SOURCE | abi::CAP_NETWORK_SINK | abi::CAP_TALLY;
+    let sdi = abi::CAP_HARDWARE_SDI_SOURCE | abi::CAP_HARDWARE_SDI_SINK | abi::CAP_TALLY;
+    for (id, protocol, capabilities) in [
+        ("openmix.omt.libomt", StreamProtocol::Omt, network),
+        ("openmix.ndi.bridge", StreamProtocol::Ndi, network),
+        ("openmix.sdi.decklink", StreamProtocol::Sdi, sdi),
+    ] {
+        let meta = status.loaded.iter().find(|m| m.id == id).unwrap();
+        assert_eq!(meta.license, "Apache-2.0");
+        assert_eq!(meta.protocol, protocol);
+        assert_eq!(meta.capabilities, capabilities);
+        assert!(!meta.builtin);
+        assert!(meta.display_name.contains("not installed"), "{meta:?}");
+    }
+    // Native plugins precede the built-in OMT transport, which stays listed.
+    let plugins = registry.plugins();
+    assert_eq!(plugins.len(), 4);
+    assert_eq!(plugins[3].metadata().unwrap().id, PLUGIN_ID);
+    for plugin in &plugins[..3] {
+        assert_eq!(plugin.discover_sources(), []);
+        for url in [
+            "libomt:Camera",
+            "omt://127.0.0.1:6400/Cam",
+            "ndi://Cam",
+            "sdi://0",
+        ] {
+            assert!(
+                plugin
+                    .open_source(InputId::new(), url, 0, Arc::default(), None)
+                    .is_err()
+            );
+        }
+        let sink = ExternalOutputConfig {
+            backend: if plugin.protocol() == StreamProtocol::Sdi {
+                ExternalOutputBackendKind::HardwareSdiPlugin
+            } else {
+                ExternalOutputBackendKind::NetworkPlugin(plugin.protocol())
+            },
+            device_or_target_name: "OpenMix Program".into(),
+            ..ExternalOutputConfig::default()
+        };
+        assert!(plugin.open_sink(&sink).is_err());
+    }
+    // Without libomt, OMT inputs fall through to the built-in transport.
+    let sender = OmtSender::bind(
+        &OmtSenderConfig {
+            bind: std::net::Ipv4Addr::LOCALHOST.into(),
+            port: Some(0),
+            ..OmtSenderConfig::new("Fallback")
+        },
+        None,
+    )
+    .unwrap();
+    let url = format!("omt://127.0.0.1:{}/Fallback", sender.local_addr().port());
+    let opened = plugins
+        .iter()
+        .filter(|p| p.protocol() == StreamProtocol::Omt)
+        .find_map(|p| {
+            p.open_source(InputId::new(), &url, 0, Arc::default(), None)
+                .ok()
+        });
+    opened.unwrap().shutdown();
+    drop(registry);
+    remove_dir(&dir);
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+#[allow(clippy::too_many_lines)]
+fn reference_plugin_stubs_map_alpha_audio_tally_and_playout() {
+    use crate::ExternalOutputBackendKind;
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = manifest.join(format!("test-reference-stub-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let compiler = host_compiler(&dir);
+    build_reference(
+        &compiler,
+        &dir,
+        "omt-libomt/openmix_plugin_omt.c",
+        "omtstub",
+        &["OPENMIX_OMT_TEST_STUB=1"],
+    );
+    build_reference(
+        &compiler,
+        &dir,
+        "sdi-decklink/openmix_plugin_decklink.c",
+        "decklinknull",
+        &[
+            "OPENMIX_DECKLINK_NULL_DEVICE=1",
+            "OPENMIX_FORCE_MISSING_RUNTIME",
+        ],
+    );
+    let registry = PluginRegistry::new(vec![dir.clone()], vec![]);
+    assert_eq!(registry.status().loaded.len(), 2, "{:?}", registry.status());
+    let find = |id: &str| {
+        registry
+            .plugins()
+            .iter()
+            .find(|p| p.metadata().is_some_and(|m| m.id == id))
+            .unwrap()
+            .clone()
+    };
+    let omt = find("openmix.omt.libomt");
+    let sources = omt.discover_sources();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].name, "OPENMIX-STUB (Test Pattern)");
+    assert_eq!(sources[0].url, "libomt:OPENMIX-STUB%20%28Test%20Pattern%29");
+    let id = InputId::new();
+    let samples = Arc::new(Mutex::new(vec![]));
+    let mut source = omt
+        .open_source(
+            id,
+            &sources[0].url,
+            0,
+            Arc::default(),
+            Some(Box::new(Ingest(id, samples.clone()))),
+        )
+        .unwrap();
+    source.set_tally(true, false);
+    let mut clock = MasterClock::new(FrameRate::default(), ClockMode::ManualStep);
+    let frame = source.poll_frame(clock.advance_tick()).unwrap();
+    assert_eq!(frame.format, PixelFormat::Bgra8);
+    assert_eq!(frame.alpha, AlphaMode::Straight);
+    let mut pixels = vec![];
+    frame
+        .cpu_planes()
+        .unwrap()
+        .write_tight(&mut pixels)
+        .unwrap();
+    // Padded rows are repacked and straight alpha survives untouched.
+    assert_eq!(
+        pixels,
+        [
+            255, 0, 32, 0, 255, 0, 32, 128, 255, 0, 32, 255, 255, 0, 32, 64
+        ]
+    );
+    source.poll_frame(clock.advance_tick());
+    assert_eq!(
+        samples.lock()[..8],
+        [0.5, -0.5, 0.25, -0.25, 0.0, -0.0, -0.25, 0.25]
+    );
+    source.shutdown();
+    let frame = |format, width, height, len| CompositorOutputFrame::TightReadback {
+        tick_id: 0,
+        pts_ns: 0,
+        frame_rate: FrameRate::default(),
+        width,
+        height,
+        format,
+        colorimetry: Colorimetry::SRGB_FULL,
+        data: vec![128; len].into(),
+    };
+    let mut sink = omt
+        .open_sink(&ExternalOutputConfig {
+            backend: ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Omt),
+            device_or_target_name: "OpenMix Program".into(),
+            pixel_format: PixelFormat::Bgra8,
+            ..ExternalOutputConfig::default()
+        })
+        .unwrap();
+    sink.push_video_frame(frame(PixelFormat::Bgra8, 2, 2, 16))
+        .unwrap();
+    sink.push_video_frame(frame(PixelFormat::Rgba8, 2, 2, 16))
+        .unwrap();
+    assert!(
+        sink.push_video_frame(frame(PixelFormat::Yuy2, 2, 2, 8))
+            .is_err()
+    );
+    sink.push_audio_interleaved(&[0.1, -0.1, 0.2, -0.2], 48_000, 0)
+        .unwrap();
+    sink.finalize_and_stop().unwrap();
+    let decklink = find("openmix.sdi.decklink");
+    assert_eq!(decklink.discover_sources(), []);
+    let mut playout = decklink
+        .open_sink(&ExternalOutputConfig {
+            backend: ExternalOutputBackendKind::HardwareSdiPlugin,
+            device_or_target_name: "DeckLink 1".into(),
+            pixel_format: PixelFormat::Uyvy,
+            ..ExternalOutputConfig::default()
+        })
+        .unwrap();
+    playout
+        .push_video_frame(frame(PixelFormat::Uyvy, 6, 2, 24))
+        .unwrap();
+    playout
+        .push_video_frame(frame(PixelFormat::P010Le, 4, 2, 24))
+        .unwrap();
+    assert!(
+        playout
+            .push_video_frame(frame(PixelFormat::Bgra8, 2, 2, 16))
+            .is_err()
+    );
+    playout.finalize_and_stop().unwrap();
+    drop(registry);
+    remove_dir(&dir);
 }

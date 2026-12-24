@@ -528,13 +528,7 @@ impl SourceContext {
                 url,
                 latency_ms,
             } => {
-                if matches!(
-                    protocol,
-                    StreamProtocol::Ndi
-                        | StreamProtocol::WebRtc
-                        | StreamProtocol::Sdi
-                        | StreamProtocol::Custom
-                ) {
+                if protocol.uses_media_plugin() {
                     self.plugins
                         .iter()
                         .filter(|plugin| plugin.protocol() == *protocol)
@@ -665,7 +659,8 @@ impl SourceWorker {
                         protocol: StreamProtocol::Ndi
                             | StreamProtocol::WebRtc
                             | StreamProtocol::Sdi
-                            | StreamProtocol::Custom,
+                            | StreamProtocol::Custom
+                            | StreamProtocol::Omt,
                         ..
                     }
                 ) && matches!(telemetry.health, SourceHealth::Error(_))
@@ -1030,11 +1025,12 @@ impl Coordinator {
         );
         let audio_relay = Arc::new(crate::iso_audio::InputAudioRelay::default());
         let replay = crate::replay::ReplayCoordinator::new();
-        let registry = crate::plugins::PluginRegistry::new(
+        let registry = crate::plugins::PluginRegistry::with_defaults(
             builder
                 .plugin_dirs
                 .unwrap_or_else(crate::plugins::search_paths),
             builder.plugins,
+            vec![Arc::new(crate::omt::OmtMediaPlugin::default())],
         );
         let context = SourceContext {
             replay: replay.hub.clone(),
@@ -1194,7 +1190,8 @@ impl Coordinator {
                         protocol: StreamProtocol::Ndi
                             | StreamProtocol::WebRtc
                             | StreamProtocol::Custom
-                            | StreamProtocol::Sdi,
+                            | StreamProtocol::Sdi
+                            | StreamProtocol::Omt,
                         ..
                     }
                 ) || !matches!(
@@ -1309,7 +1306,11 @@ impl Coordinator {
 
     fn update_external_config(&mut self, config: &crate::ExternalOutputConfig) {
         let active = &self.config.external;
-        if config.backend != active.backend || config.pixel_format != active.pixel_format {
+        // Plugin sinks bind their target when opened; camera names follow the studio state.
+        let renamed = config.backend != ExternalOutputBackendKind::VirtualCamera
+            && config.device_or_target_name != active.device_or_target_name;
+        if config.backend != active.backend || config.pixel_format != active.pixel_format || renamed
+        {
             self.external.take();
             self.external_requested = false;
             self.active_snapshot = None;
@@ -1890,6 +1891,13 @@ impl Coordinator {
         }
         if active && !self.external_requested {
             let config = &self.config.external;
+            let mut failure = None;
+            let mut open = |plugin: &Arc<dyn ExternalMediaPlugin>| {
+                plugin
+                    .open_sink(config)
+                    .map_err(|err| failure = Some(err.to_string()))
+                    .ok()
+            };
             let sink: Option<Box<dyn VideoSink>> = match config.backend {
                 ExternalOutputBackendKind::NullMemorySink => Some(Box::new(NullMemorySink::new(3))),
                 ExternalOutputBackendKind::NetworkPlugin(protocol) => self
@@ -1897,7 +1905,13 @@ impl Coordinator {
                     .plugins
                     .iter()
                     .filter(|plugin| plugin.protocol() == protocol)
-                    .find_map(|plugin| plugin.open_sink(config).ok()),
+                    .find_map(&mut open)
+                    .or_else(|| {
+                        failure.get_or_insert_with(|| {
+                            VideoError::PluginUnavailable(protocol).to_string()
+                        });
+                        None
+                    }),
                 ExternalOutputBackendKind::HardwareSdiPlugin => self
                     .context
                     .plugins
@@ -1907,7 +1921,13 @@ impl Coordinator {
                             m.capabilities & crate::plugins::abi::CAP_HARDWARE_SDI_SINK != 0
                         })
                     })
-                    .find_map(|p| p.open_sink(config).ok()),
+                    .find_map(&mut open)
+                    .or_else(|| {
+                        failure.get_or_insert_with(|| {
+                            VideoError::PluginUnavailable(StreamProtocol::Sdi).to_string()
+                        });
+                        None
+                    }),
                 ExternalOutputBackendKind::VirtualCamera => self
                     .external_backend
                     .as_ref()
@@ -1923,6 +1943,13 @@ impl Coordinator {
                         }
                     }),
             };
+            if let Some(error) = failure.filter(|_| sink.is_none()) {
+                self.report(CoreCommand::ReportExternalOutputStatus {
+                    backend: String::new(),
+                    frames_sent: 0,
+                    last_error: Some(error),
+                });
+            }
             if let Some(sink) = sink {
                 self.external = Some(ActiveExternal {
                     frames_sent: 0,

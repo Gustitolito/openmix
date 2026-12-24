@@ -44,6 +44,8 @@ mod iso_audio;
 #[forbid(unsafe_code)]
 pub mod media_job;
 #[forbid(unsafe_code)]
+pub mod omt;
+#[forbid(unsafe_code)]
 pub mod pool;
 pub mod preflight;
 #[forbid(unsafe_code)]

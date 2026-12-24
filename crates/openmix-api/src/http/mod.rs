@@ -470,6 +470,7 @@ async fn version() -> Json<Value> {
             "streaming", "openmix_call", "fullscreen_outputs", "web_controller",
             "animated_titles", "live_data_sources", "instant_replay", "virtual_camera",
             "web_browser", "ptz", "media_plugins", "app_audio", "media_trim", "media_cues", "rundown", "multiview_24", "iso_audio_buses", "replay_quad_view", "config_history",
+            "omt_transport", "reference_plugins",
         ],
     }))
 }

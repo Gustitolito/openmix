@@ -242,6 +242,7 @@ fn add_source(r: &Resolve<'_>) -> Result<C, ApiError> {
                 Some("http" | "https") => openmix_core::StreamProtocol::HttpHls,
                 Some("ndi") => openmix_core::StreamProtocol::Ndi,
                 Some("webrtc") => openmix_core::StreamProtocol::WebRtc,
+                Some("omt") => openmix_core::StreamProtocol::Omt,
                 _ => return Err(ApiError::invalid("Value", "unknown stream protocol")),
             };
             Source::NetworkStream {

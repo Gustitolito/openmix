@@ -12,14 +12,16 @@ use std::{
 };
 
 use openmix_core::{
-    AudioBusId, InputId, OutputRoutingSource, StudioSnapshot,
+    AudioBusId, InputId, InputSourceConfig, OutputRoutingSource, StreamProtocol, StudioSnapshot,
     preflight::{
         Assessment, Check, CheckCode, CheckTarget, Freshness, ProtectedRoute, RelinkEdit,
         RelinkError,
     },
 };
 use openmix_ui::{MediaIssue, PreflightView, RelinkMatch, RelinkSelection, RelinkUpdate};
-use openmix_video::{AudioBridgeFactory, ExternalOutputBackendKind, OutputSinkConfig};
+use openmix_video::{
+    AudioBridgeFactory, ExternalOutputBackendKind, OutputSinkConfig, PluginStatus, plugins::abi,
+};
 use parking_lot::Mutex;
 
 use crate::control::{Gateway, Request};
@@ -162,6 +164,7 @@ impl Preflight {
         snapshot: Arc<StudioSnapshot>,
         outputs: Arc<OutputSinkConfig>,
         audio: Arc<dyn AudioBridgeFactory>,
+        plugins: Arc<PluginStatus>,
     ) {
         let (generation, job) = {
             let mut state = self.state.lock();
@@ -191,6 +194,7 @@ impl Preflight {
                     probes::assess(&snapshot, &outputs, job.deadline, &job.stop);
                 if !probes::timed_out(job.deadline, &job.stop) {
                     checks.extend(iso_bus_checks(&snapshot, &outputs, audio.as_ref()));
+                    checks.extend(plugin_checks(&snapshot, &outputs, &plugins));
                 }
                 let checks = checks.into();
                 let media = media.into();
@@ -559,6 +563,56 @@ fn iso_bus_checks(
         }))
 }
 
+/// Warns when a plugin-backed input or the configured external output has no loaded plugin
+/// with the capability it needs.
+fn plugin_checks(
+    snapshot: &StudioSnapshot,
+    outputs: &OutputSinkConfig,
+    plugins: &PluginStatus,
+) -> Vec<Check> {
+    let capable = |protocol: Option<StreamProtocol>, capabilities: u32| {
+        plugins.loaded.iter().any(|plugin| {
+            protocol.is_none_or(|p| plugin.protocol == p) && plugin.capabilities & capabilities != 0
+        })
+    };
+    let missing = |input: Option<InputId>, protocol| {
+        let mut check = Check::new(CheckCode::MediaPluginUnavailable, CheckTarget::Plugin);
+        check.item_id = input;
+        check.details.protocol = Some(protocol);
+        check
+    };
+    let mut checks: Vec<Check> = snapshot
+        .inputs
+        .iter()
+        .filter_map(|input| match input.source {
+            InputSourceConfig::NetworkStream { protocol, .. }
+                if protocol.uses_media_plugin()
+                    && !capable(
+                        Some(protocol),
+                        abi::CAP_NETWORK_SOURCE | abi::CAP_HARDWARE_SDI_SOURCE,
+                    ) =>
+            {
+                Some(missing(Some(input.id), protocol))
+            }
+            _ => None,
+        })
+        .collect();
+    match outputs.external.backend {
+        ExternalOutputBackendKind::NetworkPlugin(protocol)
+            if !capable(Some(protocol), abi::CAP_NETWORK_SINK) =>
+        {
+            checks.push(missing(None, protocol));
+        }
+        ExternalOutputBackendKind::HardwareSdiPlugin
+            if !capable(None, abi::CAP_HARDWARE_SDI_SINK) =>
+        {
+            checks.push(missing(None, StreamProtocol::Sdi));
+        }
+        _ => {}
+    }
+    checks
+}
+
 pub(crate) fn protected_route(
     snapshot: &StudioSnapshot,
     outputs: &OutputSinkConfig,
@@ -663,6 +717,66 @@ mod tests {
         ProductionSettings, StudioSnapshot,
         preflight::{Check, CheckCode, CheckTarget, MediaField, MediaTarget},
     };
+
+    #[test]
+    fn plugin_backed_inputs_and_outputs_need_a_capable_plugin() {
+        use openmix_core::{CoreCommand, InputCategory, StudioEngine};
+        use openmix_video::{ExternalMediaPlugin, omt::OmtMediaPlugin};
+        let mut engine = StudioEngine::new(ProductionSettings::default());
+        let ids: Vec<_> = [
+            StreamProtocol::Omt,
+            StreamProtocol::Ndi,
+            StreamProtocol::Srt,
+        ]
+        .into_iter()
+        .map(|protocol| {
+            let id = InputId::new();
+            engine
+                .apply(CoreCommand::AddInput {
+                    id: Some(id),
+                    title: "net".into(),
+                    short_title: None,
+                    category: InputCategory::None,
+                    insert_at: None,
+                    auto_assign_bus: false,
+                    source: InputSourceConfig::NetworkStream {
+                        protocol,
+                        url: "omt://127.0.0.1:6400/Cam".into(),
+                        latency_ms: 0,
+                    },
+                })
+                .unwrap();
+            id
+        })
+        .collect();
+        let mut outputs = OutputSinkConfig::default();
+        outputs.external.backend = ExternalOutputBackendKind::HardwareSdiPlugin;
+        let state = engine.state();
+        let none = plugin_checks(state, &outputs, &PluginStatus::default());
+        assert_eq!(none.len(), 3);
+        assert!(
+            none.iter()
+                .all(|c| c.code == CheckCode::MediaPluginUnavailable
+                    && c.target == CheckTarget::Plugin
+                    && c.severity == openmix_core::preflight::Severity::Warning)
+        );
+        assert_eq!(none[0].item_id, Some(ids[0]));
+        assert_eq!(none[1].details.protocol, Some(StreamProtocol::Ndi));
+        assert_eq!(none[2].item_id, None);
+        assert_eq!(none[2].details.protocol, Some(StreamProtocol::Sdi));
+        let builtin = PluginStatus {
+            loaded: OmtMediaPlugin::default().metadata().into_iter().collect(),
+            ..PluginStatus::default()
+        };
+        outputs.external.backend = ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Omt);
+        let checks = plugin_checks(state, &outputs, &builtin);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].item_id, Some(ids[1]));
+        let json = serde_json::to_value(&checks[0]).unwrap();
+        assert_eq!(json["code"], "media_plugin_unavailable");
+        assert_eq!(json["target"], "plugin");
+        assert_eq!(json["details"]["protocol"], "Ndi");
+    }
 
     #[test]
     fn pending_and_open_sinks_block_relink_after_profile_edits() {

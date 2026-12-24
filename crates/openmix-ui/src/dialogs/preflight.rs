@@ -292,6 +292,7 @@ const fn check_message(code: CheckCode) -> M {
         C::EncoderUnavailable => M::PreflightEncoderUnavailable,
         C::EncoderHeadroomUnknown => M::PreflightEncoderUnknown,
         C::RundownTargetMissing => M::RunFault,
+        C::MediaPluginUnavailable => M::PreflightPluginUnavailable,
     }
 }
 
@@ -313,6 +314,7 @@ const fn target_message(target: CheckTarget) -> M {
         T::Ffprobe => M::PreflightFfprobe,
         T::RundownCue => M::RunCue,
         T::ReplayStorage => M::PreflightReplayStorage,
+        T::Plugin => M::PreflightPlugin,
     }
 }
 

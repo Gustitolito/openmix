@@ -134,6 +134,85 @@ async fn virtual_camera(studio: &StudioRuntime, addr: SocketAddr) {
     request(addr, "GET", STREAM, None, true, 409).await;
 }
 
+async fn omt_output(addr: SocketAddr) {
+    use openmix_video::omt::{Codec, OmtReceiver, OmtUrl};
+    const EXTERNAL: &str = "/api/v1/outputs/external";
+    let status = json_request(
+        addr,
+        "POST",
+        EXTERNAL,
+        Some(json!({
+            "backend": "omt", "target_name": "omt://127.0.0.1:0/Wave Program",
+            "video_source": "Program", "audio_bus": "Master", "pixel_format": "BGRA8", "active": true
+        })),
+        200,
+    )
+    .await;
+    assert_eq!(status["backend"], "omt");
+    assert_eq!(status["pixel_format"], "BGRA8");
+    assert_eq!(status["active"], true);
+    let url = timeout(WAIT, async {
+        loop {
+            let status = json_request(addr, "GET", EXTERNAL, None, 200).await;
+            if let Some(url) = status["active_backend"]
+                .as_str()
+                .filter(|url| url.starts_with("omt://127.0.0.1:"))
+            {
+                break url.to_owned();
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("OMT output did not start");
+    assert!(url.ends_with("/Wave%20Program"), "{url}");
+    let receiver = OmtReceiver::connect(OmtUrl::parse(&url).unwrap()).unwrap();
+    let mut staging = Vec::new();
+    let header = timeout(WAIT, async {
+        loop {
+            if let Some(header) = receiver.take_video(&mut staging) {
+                break header;
+            }
+            sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("no OMT program frame");
+    // The sink forwards the routed readback format (NV12 for even rasters).
+    assert!(matches!(
+        header.codec,
+        Codec::Nv12 | Codec::Bgra | Codec::Rgba
+    ));
+    assert_eq!((header.width, header.height), (160, 90));
+    assert_eq!(staging.len(), header.tight_len());
+    let plugins = json_request(addr, "POST", "/api/v1/plugins/rescan", None, 200).await;
+    assert!(
+        plugins["loaded"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == "openmix.omt.builtin" && p["protocol"] == "Omt")
+    );
+    assert!(
+        plugins["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["url"] == url.as_str() && s["protocol"] == "Omt"),
+        "{plugins}"
+    );
+    for bad in [
+        json!({"backend": "hologram"}),
+        json!({"target_name": "  "}),
+        json!({"unknown": true}),
+    ] {
+        json_request(addr, "POST", EXTERNAL, Some(bad), 400).await;
+    }
+    let stopped = json_request(addr, "POST", EXTERNAL, Some(json!({"active": false})), 200).await;
+    assert_eq!(stopped["active"], false);
+    drop(receiver);
+}
+
 async fn ptz(studio: &StudioRuntime, addr: SocketAddr) {
     let camera = studio.store().load_snapshot().inputs[0].id;
     let control = format!("/api/v1/ptz/{camera}");
@@ -312,6 +391,7 @@ async fn wave_four_controls_run_through_the_headless_studio() {
     .unwrap();
     let addr = studio.http_addr().unwrap();
     virtual_camera(&studio, addr).await;
+    omt_output(addr).await;
     ptz(&studio, addr).await;
     assert!(
         json_request(addr, "POST", "/api/v1/ptz/discover", None, 200)

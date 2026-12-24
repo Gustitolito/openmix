@@ -119,6 +119,18 @@ pub trait CommandSink: Send + Sync + std::fmt::Debug {
     ) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async { Err(ApiError::Unsupported("virtual camera".into())) })
     }
+    fn external_output_status(&self) -> crate::ExternalOutputStatus {
+        crate::ExternalOutputStatus::new(
+            &openmix_video::ExternalOutputConfig::default(),
+            &self.snapshot().outputs.external,
+        )
+    }
+    fn configure_external_output(
+        &self,
+        _request: crate::ExternalOutputRequest,
+    ) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(async { Err(ApiError::Unsupported("external output".into())) })
+    }
     fn plugin_status(&self) -> openmix_video::PluginStatus {
         openmix_video::PluginStatus::default()
     }

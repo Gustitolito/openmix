@@ -26,7 +26,7 @@ All paths in the HTTP tables are relative to `/api/v1`.
 | `POST /ws-ticket` | Issue a single-use WebSocket ticket. Returns `ticket` and `expires_in_secs` (30). |
 | `GET /ws` | Upgrade to WebSocket. See framing below. |
 
-The `capabilities` array advertises contract support for `switcher`, `overlays`, `extended_overlays`, `audio_mixer`, `recording`, `iso_recording`, `streaming`, `openmix_call`, `fullscreen_outputs`, `web_controller`, `animated_titles`, `live_data_sources`, `instant_replay`, `virtual_camera`, `web_browser`, `ptz`, `media_plugins`, `app_audio`, `multiview_24` and `iso_audio_buses`. Runtime availability of platform backends is reported by their corresponding endpoints.
+The `capabilities` array advertises contract support for `switcher`, `overlays`, `extended_overlays`, `audio_mixer`, `recording`, `iso_recording`, `streaming`, `openmix_call`, `fullscreen_outputs`, `web_controller`, `animated_titles`, `live_data_sources`, `instant_replay`, `virtual_camera`, `web_browser`, `ptz`, `media_plugins`, `app_audio`, `multiview_24`, `iso_audio_buses`, `omt_transport` (built-in Open Media Transport inputs and outputs) and `reference_plugins` (the C ABI v1 reference adapters and the `/outputs/external` control). Runtime availability of platform backends is reported by their corresponding endpoints.
 
 Diagnostics returns string fields `app_version` and `api_version`. Its integer fields are `uptime_ms` (monotonic elapsed milliseconds since server startup), `revision`, `clock_us` (studio clock), `input_count`, `ws_clients`, `tcp_clients` and `streaming_active_channels` (connecting, live or reconnecting). `active_program_input` is the Main Program input UUID or null. `recording_active`, `iso_active`, `virtual_camera_active`, `replay_recording` and `replay_playing` are booleans. Replay playback is active when either channel is playing.
 
@@ -106,6 +106,7 @@ The channel response exposes the ephemeral `quad_view` flag, which defaults to f
 | `POST /outputs/iso/audio-buses` | Replaces `audio_buses` and `per_input_audio_buses`. Omitted collections default to empty. Returns `ok` and `revision`. Changing the selection during active ISO recording returns 409 with `CoreConflict`. |
 | `GET /outputs/virtual-camera`, `POST /outputs/virtual-camera` | Read status or apply `VirtualCameraConfig` and return updated status. |
 | `GET /outputs/virtual-camera/stream.mjpeg` | Multipart JPEG stream while the virtual camera is active. |
+| `GET /outputs/external`, `POST /outputs/external` | Read or apply the external output. See below. |
 | `GET /plugins`, `POST /plugins/rescan` | List installed plugins or rescan and return the plugin list. |
 | `GET /audio/applications` | Array of discoverable application audio targets. |
 
@@ -113,7 +114,11 @@ MultiView layouts include `Grid6x4` (24 cells) and `TopPreviewProgram24` (Previe
 
 ISO bus lists accept up to eight distinct values from `Master` and `BusA` through `BusG` in recording order. Per-input overrides use existing input UUIDs in lowercase hyphenated form. An empty override selects zero mixer buses. Without an override, the global list applies. An empty global list uses the legacy Master reference setting. The optional pre-fader input audio stream precedes any mixer buses. Read the settings in `/state` under `outputs.iso_recorder`.
 
-[PTZ routes](../../crates/openmix-api/src/http/ptz.rs) · [Browser routes](../../crates/openmix-api/src/http/browser.rs) · [Browser events](../../crates/openmix-core/src/browser.rs) · [Output routes](../../crates/openmix-api/src/http/ecosystem.rs) · [Virtual camera types](../../crates/openmix-api/src/ecosystem.rs)
+`POST /outputs/external` accepts any subset of `backend` (`virtual_camera`, `omt`, `sdi`, `ndi` or `custom`), `target_name`, `video_source` (an output routing source such as `"Program"`), `audio_bus`, `pixel_format` (`NV12`, `UYVY`, `YUY2`, `BGRA8`, `RGBA8`, `P010LE` or `YUV420P`) and `active`. Omitted fields keep their values and unknown fields return 400. Changing the backend, target or pixel format of a running plugin output reopens it. Both routes return `active`, `backend` (also `null_memory` for the test sink), `target_name`, `video_source`, `audio_bus`, `pixel_format`, `active_backend`, `frames_sent` and `last_error`. For an OMT output, `target_name` is the advertised stream name, or `omt://<bind-ip>:<port>/<name>` to choose the listen address (port 0 picks a free port; otherwise the first free port in 6400–6600 is used). `active_backend` then holds the reachable `omt://host:port/name` URL. `pixel_format` is the format requested from the plugin. Frames carry their actual format, which is the routed readback format (NV12 for even production rasters). The built-in OMT output sends that format unchanged, and RGBA or BGRA frames keep straight alpha. When no loaded plugin can open the requested backend, `last_error` explains why.
+
+`GET /plugins` returns `loaded` (each entry has `id`, `display_name`, `version`, `vendor`, `license`, `capabilities`, `protocol` and `builtin`), `diagnostics` and discovered `sources` (`protocol`, `name` and `url`, for example `omt://192.168.1.20:6400/Camera%201`). The built-in OMT transport is listed as `openmix.omt.builtin` with protocol `Omt`. A native plugin for the same protocol is tried first. Preflight warns with `media_plugin_unavailable` (target `plugin`, `details.protocol`) when a plugin-backed input or the configured external output has no capable plugin.
+
+[PTZ routes](../../crates/openmix-api/src/http/ptz.rs) · [Browser routes](../../crates/openmix-api/src/http/browser.rs) · [Browser events](../../crates/openmix-core/src/browser.rs) · [Output routes](../../crates/openmix-api/src/http/ecosystem.rs) · [Virtual camera and external output types](../../crates/openmix-api/src/ecosystem.rs)
 
 ### Errors
 

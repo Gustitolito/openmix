@@ -30,6 +30,13 @@ impl Request {
     pub(super) fn output_flags(&self) -> P {
         match self {
             Self::VirtualCamera(config, _) if config.active.is_some() => P::VIRTUAL_CAMERA,
+            Self::ExternalOutput(request, _) if request.active.is_some() => {
+                if request.backend == Some(openmix_api::ExternalOutputBackend::VirtualCamera) {
+                    P::VIRTUAL_CAMERA
+                } else {
+                    P::EXTERNAL
+                }
+            }
             Self::Core(command, _) => match command.as_ref() {
                 C::SetStreaming {
                     channel: Some(channel @ 1..=3),

@@ -1,0 +1,493 @@
+/* SPDX-License-Identifier: Apache-2.0
+ * OpenMix reference plugin: bridge to an NDI runtime installed by the user.
+ *
+ * No NDI SDK header, library or binary is part of OpenMix. The runtime is loaded at run time
+ * from OPENMIX_NDI_LIBRARY, NDI_RUNTIME_DIR_V6, NDI_RUNTIME_DIR_V5 or the OS loader path. The
+ * declarations below are minimal, independently written C typedefs for the runtime entry
+ * points this adapter calls. Obtain the runtime and any redistribution rights from its vendor.
+ * Without a runtime the plugin loads, reports "runtime not installed", discovers nothing and
+ * refuses to open streams.
+ */
+#include "openmix_dynlib.h"
+#include "openmix_plugin_v1.h"
+
+#if !defined(_WIN32)
+#include <pthread.h>
+#endif
+
+/* ---- Minimal runtime binding. `bool` fields and returns are one byte. ---- */
+#define NDI_FOURCC(a, b, c, d) \
+    ((int)((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24)))
+#define NDI_UYVY NDI_FOURCC('U', 'Y', 'V', 'Y')
+#define NDI_BGRA NDI_FOURCC('B', 'G', 'R', 'A')
+#define NDI_BGRX NDI_FOURCC('B', 'G', 'R', 'X')
+#define NDI_RGBA NDI_FOURCC('R', 'G', 'B', 'A')
+#define NDI_RGBX NDI_FOURCC('R', 'G', 'B', 'X')
+#define NDI_NV12 NDI_FOURCC('N', 'V', '1', '2')
+#define NDI_FLTP NDI_FOURCC('F', 'L', 'T', 'p')
+enum { NDI_FRAME_VIDEO = 1, NDI_FRAME_AUDIO = 2 };
+enum { NDI_COLOR_UYVY_BGRA = 1, NDI_BANDWIDTH_HIGHEST = 100, NDI_PROGRESSIVE = 1 };
+#define NDI_TIMECODE_SYNTHESIZE INT64_MAX
+
+typedef struct ndi_source {
+    const char *name;
+    const char *url;
+} ndi_source;
+
+typedef struct ndi_find_settings {
+    uint8_t show_local_sources;
+    const char *groups;
+    const char *extra_ips;
+} ndi_find_settings;
+
+typedef struct ndi_recv_settings {
+    ndi_source source;
+    int color_format;
+    int bandwidth;
+    uint8_t allow_fields;
+    const char *receiver_name;
+} ndi_recv_settings;
+
+typedef struct ndi_video_frame {
+    int width;
+    int height;
+    int fourcc;
+    int frame_rate_n;
+    int frame_rate_d;
+    float aspect_ratio;
+    int frame_format;
+    int64_t timecode;
+    uint8_t *data;
+    int line_stride;
+    const char *metadata;
+    int64_t timestamp;
+} ndi_video_frame;
+
+typedef struct ndi_audio_frame {
+    int sample_rate;
+    int channels;
+    int samples;
+    int64_t timecode;
+    int fourcc;
+    uint8_t *data;
+    int channel_stride;
+    const char *metadata;
+    int64_t timestamp;
+} ndi_audio_frame;
+
+typedef struct ndi_tally {
+    uint8_t on_program;
+    uint8_t on_preview;
+} ndi_tally;
+
+typedef struct ndi_send_settings {
+    const char *name;
+    const char *groups;
+    uint8_t clock_video;
+    uint8_t clock_audio;
+} ndi_send_settings;
+
+typedef struct ndi_api {
+    uint8_t (*initialize)(void);
+    void *(*find_create)(const ndi_find_settings *settings);
+    void (*find_destroy)(void *finder);
+    uint8_t (*find_wait)(void *finder, uint32_t timeout_ms);
+    const ndi_source *(*find_sources)(void *finder, uint32_t *count);
+    void *(*recv_create)(const ndi_recv_settings *settings);
+    void (*recv_destroy)(void *receiver);
+    int (*recv_capture)(void *receiver, ndi_video_frame *video, ndi_audio_frame *audio,
+                        void *metadata, uint32_t timeout_ms);
+    void (*recv_free_video)(void *receiver, const ndi_video_frame *video);
+    void (*recv_free_audio)(void *receiver, const ndi_audio_frame *audio);
+    uint8_t (*recv_set_tally)(void *receiver, const ndi_tally *tally);
+    void *(*send_create)(const ndi_send_settings *settings);
+    void (*send_destroy)(void *sender);
+    void (*send_video)(void *sender, const ndi_video_frame *video);
+    void (*send_audio)(void *sender, const ndi_audio_frame *audio);
+} ndi_api;
+
+#define MAX_AUDIO_SAMPLES (48000u * 2u)
+
+static struct {
+    omx_lib lib;
+    ndi_api api;
+    int ready;
+    char status[192];
+    char display[256];
+} g_runtime;
+
+static void probe(void) {
+    static const char *const names[] = {
+#if defined(_WIN32)
+#if defined(_WIN64)
+        "Processing.NDI.Lib.x64.dll",
+#else
+        "Processing.NDI.Lib.x86.dll",
+#endif
+#elif defined(__APPLE__)
+        "libndi.dylib",
+#else
+        "libndi.so.6", "libndi.so.5", "libndi.so",
+#endif
+        NULL};
+    static const char *const dirs[] = {"NDI_RUNTIME_DIR_V6", "NDI_RUNTIME_DIR_V5", NULL};
+    omx_lib lib = omx_lib_find("OPENMIX_NDI_LIBRARY", dirs, names, g_runtime.status,
+                               sizeof g_runtime.status);
+    ndi_api *a = &g_runtime.api;
+    if (lib == NULL) return;
+    if (!OMX_SYM(lib, "NDIlib_initialize", a->initialize) ||
+        !OMX_SYM(lib, "NDIlib_find_create_v2", a->find_create) ||
+        !OMX_SYM(lib, "NDIlib_find_destroy", a->find_destroy) ||
+        !OMX_SYM(lib, "NDIlib_find_wait_for_sources", a->find_wait) ||
+        !OMX_SYM(lib, "NDIlib_find_get_current_sources", a->find_sources) ||
+        !OMX_SYM(lib, "NDIlib_recv_create_v3", a->recv_create) ||
+        !OMX_SYM(lib, "NDIlib_recv_destroy", a->recv_destroy) ||
+        !OMX_SYM(lib, "NDIlib_recv_capture_v3", a->recv_capture) ||
+        !OMX_SYM(lib, "NDIlib_recv_free_video_v2", a->recv_free_video) ||
+        !OMX_SYM(lib, "NDIlib_recv_free_audio_v3", a->recv_free_audio) ||
+        !OMX_SYM(lib, "NDIlib_recv_set_tally", a->recv_set_tally) ||
+        !OMX_SYM(lib, "NDIlib_send_create", a->send_create) ||
+        !OMX_SYM(lib, "NDIlib_send_destroy", a->send_destroy) ||
+        !OMX_SYM(lib, "NDIlib_send_send_video_v2", a->send_video) ||
+        !OMX_SYM(lib, "NDIlib_send_send_audio_v3", a->send_audio)) {
+        omx_copy(g_runtime.status, sizeof g_runtime.status,
+                 "NDI runtime is missing required exports");
+        omx_lib_close(lib);
+        memset(a, 0, sizeof *a);
+        return;
+    }
+    if (!a->initialize()) {
+        omx_copy(g_runtime.status, sizeof g_runtime.status, "NDI runtime refused this CPU");
+        return;
+    }
+    g_runtime.lib = lib;
+    g_runtime.ready = 1;
+    omx_copy(g_runtime.status, sizeof g_runtime.status, "NDI runtime loaded");
+}
+
+static void finish_probe(void) {
+    probe();
+    snprintf(g_runtime.display, sizeof g_runtime.display, "NDI bridge (%s)", g_runtime.status);
+}
+
+#if defined(_WIN32)
+static INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK probe_once(PINIT_ONCE once, PVOID parameter, PVOID *context) {
+    (void)once;
+    (void)parameter;
+    (void)context;
+    finish_probe();
+    return TRUE;
+}
+static void ensure_runtime(void) { InitOnceExecuteOnce(&g_once, probe_once, NULL, NULL); }
+#else
+static pthread_once_t g_once = PTHREAD_ONCE_INIT;
+static void ensure_runtime(void) { pthread_once(&g_once, finish_probe); }
+#endif
+
+static OpenMixPluginInfo info(void) {
+    OpenMixPluginInfo result;
+    ensure_runtime();
+    result.id = "openmix.ndi.bridge";
+    result.display_name = g_runtime.display;
+    result.version = "1.4.0";
+    result.vendor = "OpenMix reference plugins";
+    result.license = "Apache-2.0";
+    result.capabilities = CAP_NETWORK_SOURCE | CAP_NETWORK_SINK | CAP_TALLY;
+    result.protocol = PROTOCOL_NDI;
+    return result;
+}
+
+typedef struct Plugin {
+    void *finder;
+} Plugin;
+
+static void *start(void *host) {
+    Plugin *p;
+    (void)host;
+    ensure_runtime();
+    p = (Plugin *)calloc(1, sizeof *p);
+    if (p != NULL && g_runtime.ready) {
+        ndi_find_settings settings;
+        settings.show_local_sources = 1;
+        settings.groups = NULL;
+        settings.extra_ips = NULL;
+        p->finder = g_runtime.api.find_create(&settings);
+    }
+    return p;
+}
+
+static void stop(void *ctx) {
+    Plugin *p = (Plugin *)ctx;
+    if (p != NULL && p->finder != NULL) g_runtime.api.find_destroy(p->finder);
+    free(p);
+}
+
+static int32_t discover(void *ctx, DiscoveryCallback callback, void *user) {
+    Plugin *p = (Plugin *)ctx;
+    const ndi_source *sources;
+    uint32_t count = 0, i;
+    char encoded[900];
+    char url[1024];
+    if (!g_runtime.ready || p->finder == NULL) return 0;
+    g_runtime.api.find_wait(p->finder, 250);
+    sources = g_runtime.api.find_sources(p->finder, &count);
+    for (i = 0; sources != NULL && i < count; ++i) {
+        if (sources[i].name == NULL) continue;
+        omx_percent_encode(encoded, sizeof encoded, sources[i].name);
+        snprintf(url, sizeof url, "ndi://%s", encoded);
+        callback(sources[i].name, url, user);
+    }
+    return 0;
+}
+
+typedef struct Source {
+    void *receiver;
+    uint8_t *video;
+    size_t video_capacity;
+    float *pending;
+    size_t pending_len;
+    float *audio;
+} Source;
+
+static void close_source(void *ctx) {
+    Source *s = (Source *)ctx;
+    if (s == NULL) return;
+    if (s->receiver) g_runtime.api.recv_destroy(s->receiver);
+    free(s->video);
+    free(s->pending);
+    free(s->audio);
+    free(s);
+}
+
+static void *open_source(void *ctx, const char *url, uint32_t latency_ms) {
+    char name[1024];
+    ndi_recv_settings settings;
+    Source *s;
+    (void)ctx;
+    (void)latency_ms;
+    if (!g_runtime.ready || url == NULL || strncmp(url, "ndi://", 6) != 0 ||
+        !omx_percent_decode(name, sizeof name, url + 6) || name[0] == '\0') {
+        return NULL;
+    }
+    s = (Source *)calloc(1, sizeof *s);
+    if (s == NULL) return NULL;
+    s->pending = (float *)calloc(MAX_AUDIO_SAMPLES, sizeof(float));
+    s->audio = (float *)calloc(MAX_AUDIO_SAMPLES, sizeof(float));
+    memset(&settings, 0, sizeof settings);
+    settings.source.name = name; /* copied by the runtime during creation */
+    settings.color_format = NDI_COLOR_UYVY_BGRA;
+    settings.bandwidth = NDI_BANDWIDTH_HIGHEST;
+    settings.receiver_name = "OpenMix";
+    if (s->pending && s->audio) s->receiver = g_runtime.api.recv_create(&settings);
+    if (s->receiver == NULL) {
+        close_source(s);
+        return NULL;
+    }
+    return s;
+}
+
+static void queue_audio(Source *s, const ndi_audio_frame *a) {
+    size_t frames, plane, i;
+    const float *data = (const float *)(const void *)a->data;
+    if (a->fourcc != NDI_FLTP || a->sample_rate != 48000 || a->channels <= 0 || a->samples <= 0 ||
+        data == NULL) {
+        return;
+    }
+    frames = (size_t)a->samples;
+    plane = a->channel_stride > 0 ? (size_t)a->channel_stride / sizeof(float) : frames;
+    if (plane < frames || frames * 2 > MAX_AUDIO_SAMPLES) return;
+    if (s->pending_len + frames * 2 > MAX_AUDIO_SAMPLES) s->pending_len = 0;
+    for (i = 0; i < frames; ++i) {
+        s->pending[s->pending_len++] = data[i];
+        s->pending[s->pending_len++] = data[(a->channels > 1 ? plane : 0) + i];
+    }
+}
+
+static int32_t copy_video(Source *s, const ndi_video_frame *v, OpenMixVideoFrameC *out) {
+    size_t row, size, i;
+    uint32_t format;
+    int opaque = 0;
+    if (v->width <= 0 || v->height <= 0 || v->data == NULL) return 0;
+    if (v->fourcc == NDI_UYVY && v->width % 2 == 0) {
+        format = PIXEL_UYVY;
+        row = (size_t)v->width * 2;
+    } else if (v->fourcc == NDI_BGRA || v->fourcc == NDI_BGRX) {
+        format = PIXEL_BGRA8;
+        row = (size_t)v->width * 4;
+        opaque = v->fourcc == NDI_BGRX;
+    } else if (v->fourcc == NDI_RGBA || v->fourcc == NDI_RGBX) {
+        format = PIXEL_RGBA8;
+        row = (size_t)v->width * 4;
+        opaque = v->fourcc == NDI_RGBX;
+    } else {
+        return 0;
+    }
+    if ((size_t)v->line_stride < row) return 0;
+    size = row * (size_t)v->height;
+    if (!omx_reserve(&s->video, &s->video_capacity, size)) return -1;
+    omx_pack_rows(s->video, v->data, row, (size_t)v->line_stride, (size_t)v->height);
+    /* X formats leave the fourth byte undefined; BGRA/RGBA alpha stays straight. */
+    if (opaque) {
+        for (i = 3; i < size; i += 4) s->video[i] = 255;
+    }
+    out->data = s->video;
+    out->len = size;
+    out->width = (uint32_t)v->width;
+    out->height = (uint32_t)v->height;
+    out->pixel_format = format;
+    out->pts_ns = v->timestamp > 0 ? (uint64_t)v->timestamp * 100u : 0;
+    return 1;
+}
+
+static int32_t poll_video(void *ctx, OpenMixVideoFrameC *out) {
+    Source *s = (Source *)ctx;
+    int budget;
+    for (budget = 0; budget < 16; ++budget) {
+        ndi_video_frame video;
+        ndi_audio_frame audio;
+        int type;
+        memset(&video, 0, sizeof video);
+        memset(&audio, 0, sizeof audio);
+        type = g_runtime.api.recv_capture(s->receiver, &video, &audio, NULL, 0);
+        if (type == NDI_FRAME_AUDIO) {
+            queue_audio(s, &audio);
+            g_runtime.api.recv_free_audio(s->receiver, &audio);
+        } else if (type == NDI_FRAME_VIDEO) {
+            int32_t rc = copy_video(s, &video, out);
+            g_runtime.api.recv_free_video(s->receiver, &video);
+            if (rc != 0) return rc;
+        } else {
+            return 0;
+        }
+    }
+    return 0;
+}
+
+static int32_t poll_audio(void *ctx, OpenMixAudioFrameC *out) {
+    Source *s = (Source *)ctx;
+    if (s->pending_len == 0) return 0;
+    memcpy(s->audio, s->pending, s->pending_len * sizeof(float));
+    out->samples = s->audio;
+    out->sample_count = s->pending_len;
+    out->sample_rate = 48000;
+    out->channels = 2;
+    out->start_sample_offset = 0;
+    s->pending_len = 0;
+    return 1;
+}
+
+static int32_t tally(void *ctx, uint8_t program, uint8_t preview) {
+    Source *s = (Source *)ctx;
+    ndi_tally t;
+    t.on_program = program ? 1 : 0;
+    t.on_preview = preview ? 1 : 0;
+    return g_runtime.api.recv_set_tally(s->receiver, &t) ? 0 : -1;
+}
+
+typedef struct Sink {
+    void *sender;
+    uint8_t *audio;
+    size_t audio_capacity;
+} Sink;
+
+static void close_sink(void *ctx) {
+    Sink *s = (Sink *)ctx;
+    if (s == NULL) return;
+    if (s->sender) g_runtime.api.send_destroy(s->sender);
+    free(s->audio);
+    free(s);
+}
+
+static void *open_sink(void *ctx, const OpenMixSinkConfigC *config) {
+    ndi_send_settings settings;
+    Sink *s;
+    (void)ctx;
+    if (!g_runtime.ready || config == NULL || config->target == NULL || !config->target[0]) {
+        return NULL;
+    }
+    s = (Sink *)calloc(1, sizeof *s);
+    if (s == NULL) return NULL;
+    settings.name = config->target; /* copied by the runtime during creation */
+    settings.groups = NULL;
+    settings.clock_video = 0;
+    settings.clock_audio = 0;
+    s->sender = g_runtime.api.send_create(&settings);
+    if (s->sender == NULL) {
+        close_sink(s);
+        return NULL;
+    }
+    return s;
+}
+
+static int32_t push_video(void *ctx, const OpenMixVideoFrameC *in) {
+    Sink *s = (Sink *)ctx;
+    ndi_video_frame v;
+    size_t row, rows;
+    memset(&v, 0, sizeof v);
+    if (in->data == NULL || in->width == 0 || in->height == 0 || in->width > 16384 ||
+        in->height > 16384) {
+        return -1;
+    }
+    rows = in->height;
+    switch (in->pixel_format) {
+    case PIXEL_BGRA8: v.fourcc = NDI_BGRA; row = (size_t)in->width * 4; break;
+    case PIXEL_RGBA8: v.fourcc = NDI_RGBA; row = (size_t)in->width * 4; break;
+    case PIXEL_UYVY: v.fourcc = NDI_UYVY; row = (size_t)in->width * 2; break;
+    case PIXEL_NV12:
+        v.fourcc = NDI_NV12;
+        row = in->width;
+        rows = (size_t)in->height + in->height / 2;
+        break;
+    default: return -1;
+    }
+    if (in->len != row * rows) return -1;
+    v.width = (int)in->width;
+    v.height = (int)in->height;
+    v.frame_rate_n = 60;
+    v.frame_rate_d = 1;
+    v.aspect_ratio = (float)in->width / (float)in->height;
+    v.frame_format = NDI_PROGRESSIVE;
+    v.timecode = NDI_TIMECODE_SYNTHESIZE;
+    /* Synchronous send: the runtime finishes with the buffer before returning. */
+    v.data = (uint8_t *)(uintptr_t)in->data;
+    v.line_stride = (int)row;
+    g_runtime.api.send_video(s->sender, &v);
+    return 0;
+}
+
+static int32_t push_audio(void *ctx, const OpenMixAudioFrameC *in) {
+    Sink *s = (Sink *)ctx;
+    ndi_audio_frame a;
+    size_t frames, i;
+    float *planes;
+    if (in->samples == NULL || in->channels != 2 || in->sample_count % 2 != 0 ||
+        in->sample_count > MAX_AUDIO_SAMPLES) {
+        return -1;
+    }
+    frames = in->sample_count / 2;
+    if (!omx_reserve(&s->audio, &s->audio_capacity, in->sample_count * sizeof(float))) return -1;
+    planes = (float *)(void *)s->audio;
+    for (i = 0; i < frames; ++i) {
+        planes[i] = in->samples[2 * i];
+        planes[frames + i] = in->samples[2 * i + 1];
+    }
+    memset(&a, 0, sizeof a);
+    a.sample_rate = (int)in->sample_rate;
+    a.channels = 2;
+    a.samples = (int)frames;
+    a.timecode = NDI_TIMECODE_SYNTHESIZE;
+    a.fourcc = NDI_FLTP;
+    a.data = s->audio;
+    a.channel_stride = (int)(frames * sizeof(float));
+    g_runtime.api.send_audio(s->sender, &a);
+    return 0;
+}
+
+OPENMIX_EXPORT const OpenMixPluginVTable *openmix_plugin_v1_entry(void) {
+    static const OpenMixPluginVTable table = {
+        OPENMIX_PLUGIN_ABI_VERSION, sizeof(OpenMixPluginVTable), info, start, stop,
+        discover, open_source, poll_video, poll_audio, tally, close_source,
+        open_sink, push_video, push_audio, close_sink};
+    return &table;
+}

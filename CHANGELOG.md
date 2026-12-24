@@ -4,6 +4,12 @@ All notable changes to OpenMix are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Open Media Transport & Reference Hardware Plugins (`#35`):** Added a built-in, clean-room, 100% safe Rust OMT transport (`openmix.omt.builtin`): `StreamProtocol::Omt` inputs (`omt://host:port/name`) and OMT network outputs over framed TCP with straight RGBA/BGRA alpha, UYVY/NV12, 48 kHz stereo audio with silence skipping, bidirectional XML tally and metadata, bounded per-receiver queues, automatic reconnect with exponential backoff, and `_omt._tcp.local.` mDNS discovery that degrades to loopback and direct URLs. Added `PROTOCOL_OMT = 4` to the unchanged C ABI v1, straight alpha for plugin RGBA8/BGRA8 frames, reusable plugin staging buffers, and Apache-2.0 C99/CMake reference plugins for libomt, an NDI runtime and DeckLink that load vendor runtimes at run time. Added `GET`/`POST /api/v1/outputs/external`, the `omt_transport` and `reference_plugins` capabilities, a `media_plugin_unavailable` preflight warning, and OMT controls in Add Input, Output Settings and the Plugins tab (`en`, `pt-BR`, `es`).
+
 ## [1.3.1] - 2026-12-21
 
 ### Fixed
