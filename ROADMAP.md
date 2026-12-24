@@ -47,12 +47,12 @@ OpenMix follows [Semantic Versioning](https://semver.org/) and enforces frozen `
 
 ---
 
-## Planned — `v1.4.0` (Dual-Canvas 16:9 + 9:16 & Open Network OMT)
+## Shipped — `v1.4.0` (Dual-Canvas 16:9 + 9:16 & Open Network OMT)
 
 *Modern multi-aspect delivery and open-source LAN video transport.*
 
-- [ ] **Dual-Canvas Simultaneous Production (`16:9` + `9:16`):** Independent secondary vertical composition sharing decoded GPU textures with separate framing/transforms, safe areas, readback, and dedicated streaming/recording outputs for simultaneous horizontal + Reels/TikTok/Shorts delivery.
-- [ ] **Open Media Transport (OMT) & Reference Hardware Plugins:** Native/plugin integration of the open-source MIT **OMT** protocol (initially prototyped over OpenMix C ABI v1, validating LAN discovery, alpha, reconnects, and 4K performance) alongside external reference plugins (DeckLink/SDI and optional NDI).
+- [x] **Dual-Canvas Simultaneous Production (`16:9` + `9:16`) (#34):** Independent secondary vertical composition sharing decoded GPU textures with separate framing/transforms, safe areas, readback, and dedicated streaming/recording outputs for simultaneous horizontal + Reels/TikTok/Shorts delivery.
+- [x] **Open Media Transport (OMT) & Reference Hardware Plugins (#35):** Clean-room built-in MIT-compatible **OMT** LAN transport (mDNS `_omt._tcp` discovery, straight/premultiplied alpha, 48 kHz silence-skip audio, bidirectional XML tally, auto-reconnect, and 4K validation) alongside additive C ABI v1 `PROTOCOL_OMT` and Apache-2.0 external reference plugins (`plugins/omt-libomt`, `plugins/sdi-decklink`, and optional `plugins/ndi-bridge`).
 
 ---
 
