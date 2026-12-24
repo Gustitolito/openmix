@@ -4,6 +4,12 @@ All notable changes to OpenMix are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] - 2026-12-24
+
+### Fixed
+
+- **Desktop External Output Live Conflict Guard & Atomic Routing (`openmix-ui`, `openmix-app`, `openmix-i18n`):** Guarded live External Output (`OMT`, `NDI`, `SDI`, `Virtual Camera`) edits in Desktop Output Settings and the control actor so changing the sink, target/port, or pixel format while active is blocked with a localized warning (`en`, `pt-BR`, `es`) instead of silently tearing down and reopening the live output. Made live video/audio routing updates field-granular and atomic inside the control actor, isolated stream/recording/dual-recording saves so unrelated tabs never overwrite live external routing or trigger false conflicts, correlated Virtual Camera start confirmations by request ID, preserved authoritative core external routing across Undo/direct route changes, and added automated Desktop UI and live OMT E2E regression tests.
+
 ## [1.4.0] - 2026-12-24
 
 ### Added

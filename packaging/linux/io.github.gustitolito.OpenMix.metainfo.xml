@@ -39,6 +39,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.4.1" date="2026-12-24">
+      <description>
+        <p>Enforced live External Output conflict guards in Desktop Output Settings and the control actor with localized warnings, atomic field-granular live routing, isolated output-tab saves, and request-correlated Virtual Camera start confirmations.</p>
+      </description>
+    </release>
     <release version="1.4.0" date="2026-12-24">
       <description>
         <p>Added Dual-Canvas simultaneous horizontal (16:9) and vertical (9:16) production with shared GPU textures, per-input framing, and non-destructive safe-area guides, plus built-in clean-room Open Media Transport (OMT) LAN video/audio/tally and Apache-2.0 C ABI v1 reference hardware/network plugins.</p>
