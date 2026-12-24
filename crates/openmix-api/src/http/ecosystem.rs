@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use axum::{
     Json, Router,
     body::{Body, Bytes},
-    extract::{Request, State},
+    extract::{Path, Request, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -28,6 +28,14 @@ pub(super) fn routes() -> Router<Arc<ServerState>> {
         .route(
             "/api/v1/outputs/multiview",
             get(multiview).post(set_multiview),
+        )
+        .route(
+            "/api/v1/outputs/dual-canvas",
+            get(dual_canvas).post(set_dual_canvas),
+        )
+        .route(
+            "/api/v1/outputs/dual-canvas/framing/{input}",
+            post(framing).delete(framing),
         )
         .route("/api/v1/outputs/iso/audio-buses", post(set_iso_audio_buses))
         .route("/api/v1/plugins", get(plugins))
@@ -58,6 +66,49 @@ pub(super) fn reply<T: Serialize>(result: Result<T, ApiError>) -> Response {
         Ok(value) => ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response(),
         Err(err) => super::error(&err, HttpErrorMode::StrictSemantic, true),
     }
+}
+
+async fn dual_canvas(State(state): State<Arc<ServerState>>) -> Response {
+    reply(Ok(&state
+        .dispatcher()
+        .sink()
+        .snapshot()
+        .outputs
+        .dual_canvas))
+}
+
+async fn set_dual_canvas(State(state): State<Arc<ServerState>>, request: Request) -> Response {
+    super::replay::dispatch(
+        &state,
+        read(&state, request, None)
+            .await
+            .map(|config| CoreCommand::SetDualCanvasConfig { config }),
+    )
+    .await
+}
+
+async fn framing(
+    State(state): State<Arc<ServerState>>,
+    Path(selector): Path<String>,
+    request: Request,
+) -> Response {
+    let command = async {
+        let input = crate::functions::resolve_input(
+            &state.dispatcher().sink().snapshot(),
+            openmix_core::MixId::Main,
+            &selector,
+        )?;
+        if request.method() == axum::http::Method::DELETE {
+            Ok(CoreCommand::ClearDualCanvasInputFraming { input })
+        } else {
+            Ok(CoreCommand::SetDualCanvasInputFraming {
+                input,
+                framing: read(&state, request, None).await?,
+            })
+        }
+    }
+    .await;
+    super::replay::dispatch(&state, command).await
 }
 
 async fn multiview(State(state): State<Arc<ServerState>>) -> Response {

@@ -739,7 +739,7 @@
       "oneOf": [
         {
           "type": "string",
-          "enum": ["Program", "Preview", "Multiview"]
+          "enum": ["Program", "Preview", "Multiview", "VerticalProgram"]
         },
         {
           "type": "object",
@@ -759,12 +759,41 @@
         }
       ]
     },
+    "VerticalSafeAreaPreset": {"enum": ["None", "Reels", "TikTok", "Shorts", "Broadcast9x16"]},
+    "VerticalFraming": {
+      "type": "object",
+      "properties": {
+        "fit_mode": {"$ref": "#/$defs/AspectFitMode", "default": "Cover"},
+        "transform": {"$ref": "#/$defs/Transform2D3D"},
+        "crop": {"$ref": "#/$defs/CropRect"}
+      },
+      "additionalProperties": false
+    },
+    "DualCanvasConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean", "default": false},
+        "width": {"type": "integer", "minimum": 64, "maximum": 4320, "multipleOf": 2, "default": 1080},
+        "height": {"type": "integer", "minimum": 64, "maximum": 7680, "multipleOf": 2, "default": 1920},
+        "follow_main_program": {"type": "boolean", "default": true},
+        "program_input": {"anyOf": [{"$ref": "#/$defs/InputId"}, {"type": "null"}]},
+        "default_fit_mode": {"$ref": "#/$defs/AspectFitMode", "default": "Cover"},
+        "overlay_mask": {"type": "integer", "minimum": 0, "maximum": 255, "default": 0},
+        "safe_area": {"$ref": "#/$defs/VerticalSafeAreaPreset", "default": "None"},
+        "input_framings": {
+          "type": "object",
+          "propertyNames": {"pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+          "additionalProperties": {"$ref": "#/$defs/VerticalFraming"}
+        }
+      },
+      "additionalProperties": false
+    },
     "MultiviewLayout": {
       "enum": ["TopPreviewProgram8", "TopPreviewProgram10", "TopPreviewProgram16", "TopPreviewProgram24", "Grid2x2", "Grid3x3", "Grid4x4", "Grid6x4", "PreviewProgramSplit", "ProgramOnly"]
     },
     "MultiviewCellSource": {
       "oneOf": [
-        {"enum": ["Auto", "Program", "Preview", "Blank"]},
+        {"enum": ["Auto", "Program", "Preview", "Blank", "VerticalProgram"]},
         {"type": "object", "required": ["Input"], "properties": {"Input": {"$ref": "#/$defs/InputId"}}, "additionalProperties": false},
         {"type": "object", "required": ["MixProgram"], "properties": {"MixProgram": {"$ref": "#/$defs/MixId"}}, "additionalProperties": false},
         {"type": "object", "required": ["MixPreview"], "properties": {"MixPreview": {"$ref": "#/$defs/MixId"}}, "additionalProperties": false},
@@ -812,6 +841,7 @@
           "type": "array",
           "items": {"$ref": "#/$defs/InputId"}
         },
+        "dual_canvas": {"$ref": "#/$defs/DualCanvasConfig"},
         "multiview": {"$ref": "#/$defs/MultiviewConfig"},
         "audio_buses": {"$ref": "#/$defs/IsoAudioBusList"},
         "per_input_audio_buses": {

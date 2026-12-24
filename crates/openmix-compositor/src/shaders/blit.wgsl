@@ -14,18 +14,24 @@ struct BlitUniforms {
 @group(0) @binding(0) var<uniform> u: BlitUniforms;
 
 // Box-filtered sample over the destination pixel footprint (`taps x taps` bilinear taps).
+fn sample_linear(uv: vec2<f32>) -> vec4<f32> {
+    let c = textureSampleLevel(tex0, samp_linear, uv, 0.0);
+    if u.matrix.w > 0.5 { return vec4<f32>(srgb_to_linear_safe(c.rgb), c.a); }
+    return c;
+}
+
 fn sample_box(uv_in: vec2<f32>, footprint: vec2<f32>) -> vec4<f32> {
     let uv = mix(u.src_rect.xy, u.src_rect.zw, uv_in);
     let taps = i32(clamp(u.params.y, 1.0, 8.0));
     if taps <= 1 {
-        return textureSampleLevel(tex0, samp_linear, uv, 0.0);
+        return sample_linear(uv);
     }
     var acc = vec4<f32>(0.0);
     let n = f32(taps);
     for (var j = 0; j < taps; j = j + 1) {
         for (var i = 0; i < taps; i = i + 1) {
             let o = (vec2<f32>(f32(i), f32(j)) + vec2<f32>(0.5)) / n - vec2<f32>(0.5);
-            acc = acc + textureSampleLevel(tex0, samp_linear, uv + o * footprint, 0.0);
+            acc = acc + sample_linear(uv + o * footprint);
         }
     }
     return acc / (n * n);

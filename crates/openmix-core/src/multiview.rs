@@ -150,6 +150,7 @@ pub enum MultiviewCellSource {
     #[default]
     Auto,
     Program,
+    VerticalProgram,
     Preview,
     Input(InputId),
     MixProgram(MixId),

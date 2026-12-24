@@ -133,7 +133,7 @@ async fn version_and_health_preserve_auth_and_advertise_the_contract() {
                 "switcher", "overlays", "extended_overlays", "audio_mixer", "recording", "iso_recording", "streaming",
                 "openmix_call", "fullscreen_outputs", "web_controller", "animated_titles",
                 "live_data_sources", "instant_replay", "virtual_camera", "web_browser", "ptz",
-                "media_plugins", "app_audio", "media_trim", "media_cues", "rundown", "multiview_24", "iso_audio_buses", "replay_quad_view", "config_history",
+                "media_plugins", "app_audio", "media_trim", "media_cues", "rundown", "multiview_24", "iso_audio_buses", "replay_quad_view", "config_history", "dual_canvas",
             ],
         })
     );
@@ -566,6 +566,83 @@ async fn extended_overlays_share_named_functions_xml_and_tcp_activators() {
 }
 
 #[tokio::test]
+async fn dual_canvas_routes_and_named_functions() {
+    let fixture = Fixture::start().await;
+    let post = async |resource: &str, body: Value| {
+        http(
+            fixture.server.http_addr,
+            "POST",
+            &format!("{PREFIX}/{resource}"),
+            &format!("{AUTH}Content-Type: application/json\r\n"),
+            &body.to_string(),
+        )
+        .await
+    };
+    let canvas = "outputs/dual-canvas";
+    assert_eq!(fixture.get(canvas).await.json()["enabled"], false);
+    let ack = post(canvas, json!({"enabled":true,"follow_main_program":false})).await;
+    assert_eq!(ack.status(), 200);
+    assert!(
+        ack.json()["events"]
+            .as_array()
+            .is_some_and(|e| !e.is_empty())
+    );
+    for (name, params) in [
+        ("SetDualCanvasEnabled", json!({"Value":"false"})),
+        ("ToggleDualCanvas", json!({})),
+        ("SetDualCanvasProgram", json!({"Input":fixture.program})),
+        ("SetDualCanvasSafeArea", json!({"Value":"Reels"})),
+    ] {
+        assert_eq!(
+            post(
+                "command",
+                json!({"kind":"function","function":name,"params":params})
+            )
+            .await
+            .status(),
+            200
+        );
+    }
+    let framing = format!("{canvas}/framing/{}", fixture.program);
+    assert_eq!(
+        post(&framing, json!({"fit_mode":"Letterbox"}))
+            .await
+            .status(),
+        200
+    );
+    let read = fixture.get(canvas).await.json();
+    assert_eq!(read["enabled"], true);
+    assert_eq!(read["safe_area"], "Reels");
+    assert_eq!(read["program_input"], json!(fixture.program));
+    assert_eq!(
+        read["input_framings"][fixture.program.to_string()]["fit_mode"],
+        "Letterbox"
+    );
+    assert_eq!(
+        http(
+            fixture.server.http_addr,
+            "DELETE",
+            &format!("{PREFIX}/{framing}"),
+            AUTH,
+            ""
+        )
+        .await
+        .status(),
+        200
+    );
+    assert!(
+        fixture
+            .get(canvas)
+            .await
+            .json()
+            .get("input_framings")
+            .is_none()
+    );
+    assert_eq!(post(canvas, json!({"width":701})).await.status(), 422);
+    fixture.stop().await;
+}
+
+#[tokio::test]
 async fn multiview_and_iso_audio_routes_round_trip_and_guard_active_iso() {
     let fixture = Fixture::start().await;
     let post = async |resource: &str, body: Value| {
@@ -586,7 +663,7 @@ async fn multiview_and_iso_audio_routes_round_trip_and_guard_active_iso() {
         "TopPreviewProgram8"
     );
     let mv = json!({"layout":"TopPreviewProgram24", "show_rundown":false,
-        "cell_overrides":{"1":"Blank","26":{"Input":fixture.program}}});
+        "cell_overrides":{"1":"VerticalProgram","26":{"Input":fixture.program}}});
     assert_eq!(post("outputs/multiview", mv.clone()).await.status(), 200);
     let read = fixture.get("outputs/multiview").await.json();
     assert_eq!(read["cell_overrides"], mv["cell_overrides"]);

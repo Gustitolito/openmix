@@ -17,6 +17,65 @@ use openmix_video::{
 
 use super::media::{self, Kind};
 
+fn vertical_checks(snapshot: &StudioSnapshot, config: &OutputSinkConfig) -> Vec<Check> {
+    let mut checks = Vec::new();
+    if snapshot.outputs.dual_canvas.enabled {
+        return checks;
+    }
+    let vertical = openmix_core::OutputRoutingSource::VerticalProgram;
+    let mut warn = |target, channel| {
+        let mut check = Check::new(C::DualCanvasDisabledForRoute, target);
+        check.details.channel = channel;
+        checks.push(check);
+    };
+    for stream in &config.streams {
+        if stream.enabled && stream.video_source == vertical {
+            warn(T::Stream, Some(u32::from(stream.channel)));
+        }
+    }
+    if config.recording.video_source == vertical {
+        warn(T::ProgramRecording, None);
+    }
+    if snapshot.outputs.recording.dual_record
+        && config
+            .dual_recording
+            .as_ref()
+            .is_some_and(|p| p.video_source == vertical)
+    {
+        warn(T::DualRecording, None);
+    }
+    if config.external.video_source == vertical || snapshot.outputs.external.source == vertical {
+        warn(T::ExternalOutput, None);
+    }
+    checks
+}
+
+#[test]
+fn disabled_canvas_warns_for_each_selected_output() {
+    use openmix_core::{
+        OutputRoutingSource::VerticalProgram, ProductionSettings, preflight::Severity,
+    };
+    let mut snapshot = StudioSnapshot::new(ProductionSettings::default());
+    let mut config = OutputSinkConfig::default();
+    config.recording.video_source = VerticalProgram;
+    config.dual_recording = Some(config.recording.clone());
+    snapshot.outputs.recording.dual_record = true;
+    config.streams[1].enabled = true;
+    config.streams[1].video_source = VerticalProgram;
+    config.external.video_source = VerticalProgram;
+    let checks = vertical_checks(&snapshot, &config);
+    assert_eq!(checks.len(), 4);
+    assert_eq!(checks[0].details.channel, Some(2));
+    assert!(
+        checks
+            .iter()
+            .all(|c| c.code == C::DualCanvasDisabledForRoute
+                && c.code.severity() == Severity::Warning)
+    );
+    snapshot.outputs.dual_canvas.enabled = true;
+    assert_eq!(vertical_checks(&snapshot, &config), Vec::<Check>::new());
+}
+
 pub(super) fn assess(
     snapshot: &StudioSnapshot,
     config: &OutputSinkConfig,
@@ -25,7 +84,7 @@ pub(super) fn assess(
 ) -> (Vec<Check>, Vec<MediaIssue>) {
     let backend = FfmpegCliBackend::new(openmix_video::FfmpegPaths::default());
     let tools = Tools::probe(&backend, stop);
-    let mut checks = Vec::new();
+    let mut checks = vertical_checks(snapshot, config);
     let mut issues = Vec::new();
     for (target, (origin, available)) in [(T::Ffmpeg, tools.ffmpeg), (T::Ffprobe, tools.ffprobe)] {
         let mut check = Check::new(

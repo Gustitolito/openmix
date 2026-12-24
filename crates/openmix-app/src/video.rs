@@ -196,6 +196,16 @@ impl Renderer {
             self.routes.clear();
             self.bridge.readback.lock().queues.clear();
         }
+        let extent = snapshot.outputs.dual_canvas.extent();
+        if self.context.config().dual_canvas != extent {
+            self.context.set_dual_canvas(extent)?;
+            self.routes.remove(&OutputRoutingSource::VerticalProgram);
+            self.bridge
+                .readback
+                .lock()
+                .queues
+                .remove(&OutputRoutingSource::VerticalProgram);
+        }
         if self.context.config().multiview != snapshot.outputs.multiview {
             self.context
                 .set_multiview_config(snapshot.outputs.multiview.clone());
@@ -275,7 +285,7 @@ impl Renderer {
         for (source, requested) in self.bridge.requested_routes.lock().drain() {
             self.routes
                 .entry(source)
-                .or_insert_with(|| RouteReadback::new(requested))
+                .or_insert_with(|| RouteReadback::new(requested, source))
                 .requested = requested;
         }
         let now = Instant::now();
@@ -291,12 +301,12 @@ impl Renderer {
         }
         let outputs = self.context.outputs();
         for (&source, copy) in &mut self.routes {
-            copy.harvest(source);
-            if let Some(frame) = copy.ready.take() {
+            while let Some(frame) = copy.harvest() {
                 self.bridge.readback.lock().queue_readback(source, frame);
             }
             if let Some(outputs) = &outputs {
                 let view = match source {
+                    OutputRoutingSource::VerticalProgram => outputs.vertical_program_view.as_ref(),
                     OutputRoutingSource::Preview => Some(&outputs.preview_view),
                     OutputRoutingSource::Multiview => Some(&outputs.multiview_view),
                     OutputRoutingSource::Mix(mix) if mix != MixId::Main => {

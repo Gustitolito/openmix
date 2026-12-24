@@ -192,15 +192,64 @@ pub(super) struct SessionWork {
 }
 
 impl Actor {
+    fn live_vertical(&self, outputs: P) -> bool {
+        let config = self.gateway.outputs.load();
+        let state = &self.engine.state().outputs;
+        let vertical = openmix_core::OutputRoutingSource::VerticalProgram;
+        self.video
+            .output_routes()
+            .iter()
+            .any(|(_, route, _)| *route == vertical)
+            || P::STREAMS
+                .into_iter()
+                .zip(&config.streams)
+                .any(|(flag, p)| outputs.contains(flag) && p.video_source == vertical)
+            || (outputs.contains(P::RECORDING)
+                && (config.recording.video_source == vertical
+                    || (state.recording.dual_record
+                        && config
+                            .dual_recording
+                            .as_ref()
+                            .is_some_and(|p| p.video_source == vertical))))
+            || (outputs.intersects(P::EXTERNAL | P::VIRTUAL_CAMERA)
+                && (config.external.video_source == vertical || state.external.source == vertical))
+            || (outputs.contains(P::FULLSCREEN_1) && state.fullscreen.source_1 == vertical)
+            || (outputs.contains(P::FULLSCREEN_2) && state.fullscreen.source_2 == vertical)
+    }
+
     pub(super) fn check_protected_command(&self, command: &C) -> Result<(), CoreError> {
         if !matches!(
             command,
-            C::ResetStudio | C::LoadPreset { .. } | C::RemoveInput { .. } | C::Undo | C::Redo
+            C::SetDualCanvasConfig { .. }
+                | C::SetDualCanvasEnabled { enabled: false }
+                | C::ResetStudio
+                | C::LoadPreset { .. }
+                | C::RemoveInput { .. }
+                | C::Undo
+                | C::Redo
         ) {
             return Ok(());
         }
         let outputs = self.gateway.session_guard().outputs;
-        if outputs.is_empty() && self.session.drain.is_none() {
+        let current = &self.engine.state().outputs.dual_canvas;
+        let disruptive = match command {
+            C::SetDualCanvasConfig { config } => current.disrupts(config),
+            C::SetDualCanvasEnabled { enabled: false } => current.enabled,
+            C::RemoveInput { id } => self
+                .engine
+                .state()
+                .input_feeds_route(*id, openmix_core::OutputRoutingSource::VerticalProgram),
+            _ => false,
+        };
+        if disruptive && self.live_vertical(outputs) {
+            return Err(CoreError::Conflict(
+                "ProtectedOutputs: vertical program is live.".into(),
+            ));
+        }
+        if outputs.is_empty()
+            && self.session.drain.is_none()
+            && self.video.output_routes().is_empty()
+        {
             return Ok(());
         }
         match command {
@@ -217,7 +266,12 @@ impl Actor {
                     return Ok(());
                 };
                 let current = self.engine.state();
-                if current.production != candidate.production
+                if (current
+                    .outputs
+                    .dual_canvas
+                    .disrupts(&candidate.outputs.dual_canvas)
+                    && self.live_vertical(outputs))
+                    || current.production != candidate.production
                     || current.inputs.iter().any(|input| {
                         current.history_breaks_input(&candidate, input.id)
                             && self.protected_input_route(input.id).is_some()

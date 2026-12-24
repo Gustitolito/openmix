@@ -1049,6 +1049,10 @@ fn fullscreen_viewports_resolve_registered_routes() {
         ),
         (OutputRoutingSource::Multiview, SurfaceTarget::Multiview),
         (
+            OutputRoutingSource::VerticalProgram,
+            SurfaceTarget::VerticalProgram,
+        ),
+        (
             OutputRoutingSource::Mix(MixId::Mix2),
             SurfaceTarget::Program(MixId::Mix2),
         ),
@@ -2195,6 +2199,48 @@ fn mixer_input_afv_fits_and_is_clickable_at_small_resolutions() {
             }]
         );
     }
+}
+
+#[test]
+fn vertical_controls_dispatch_configuration_and_reset_framing() {
+    let mut h = Harness::new(1);
+    h.app.state.open_modal = Some(ActiveModal::OutputSettings(OutputSettingsTab::DualCanvas));
+    h.idle();
+    h.click_text("720×1280");
+    assert!(
+        matches!(&h.take()[..],[CoreCommand::SetDualCanvasConfig{config}] if (config.width,config.height)==(720,1280))
+    );
+    h.key(Key::Escape, Modifiers::NONE);
+    let id = h.id(1);
+    h.app.settings(id, InputSettingsTab::Vertical);
+    h.idle();
+    h.click_text("Reset");
+    assert_eq!(
+        h.take(),
+        [CoreCommand::ClearDualCanvasInputFraming { input: id }]
+    );
+}
+
+#[test]
+fn disabled_second_recording_preserves_its_saved_route() {
+    let mut h = Harness::new(0);
+    let second = openmix_video::RecordingConfig {
+        video_source: openmix_core::OutputRoutingSource::VerticalProgram,
+        ..Default::default()
+    };
+    h.backend.output_config.lock().unwrap().dual_recording = Some(second.clone());
+    h.app.state.open_modal = Some(ActiveModal::OutputSettings(OutputSettingsTab::Recording));
+    h.idle();
+    assert_eq!(
+        h.app.output.as_ref().unwrap().dual_recording.as_ref(),
+        Some(&second)
+    );
+    h.click_text("Apply Output Settings");
+    assert!(
+        !h.take()
+            .iter()
+            .any(|cmd| matches!(cmd, CoreCommand::SetDualRecordingEnabled { .. }))
+    );
 }
 
 #[test]

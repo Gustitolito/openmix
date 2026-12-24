@@ -167,8 +167,10 @@ pub struct StreamChannelPreset {
 }
 
 /// Persisted output configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OutputsConfigPreset {
+    #[serde(default, skip_serializing_if = "crate::DualCanvasConfig::is_default")]
+    pub dual_canvas: crate::DualCanvasConfig,
     #[serde(default)]
     pub external_source: OutputRoutingSource,
     #[serde(default = "crate::outputs::camera_name")]
@@ -311,6 +313,7 @@ impl StudioPreset {
                 audio_buses: outputs.iso_recorder.audio_buses.clone(),
                 per_input_audio_buses: outputs.iso_recorder.per_input_audio_buses.clone(),
                 multiview: outputs.multiview.clone(),
+                dual_canvas: outputs.dual_canvas.clone(),
                 fullscreen_source_1: outputs.fullscreen.source_1,
                 fullscreen_source_2: outputs.fullscreen.source_2,
                 fullscreen_monitor_1: outputs.fullscreen.monitor_1,
@@ -535,6 +538,15 @@ fn overlay_is_default(overlay: &OverlayPreset) -> bool {
 }
 
 fn visit_floats(preset: &mut StudioPreset, f: &mut FloatVisitor<'_>) -> Result<(), CoreError> {
+    for framing in preset
+        .outputs_config
+        .dual_canvas
+        .input_framings
+        .values_mut()
+    {
+        visit_transform(&mut framing.transform, f)?;
+        visit_crop(&mut framing.crop, f)?;
+    }
     f("default_speed", &mut preset.replay.config.default_speed)?;
     for input in &mut preset.inputs {
         visit_input(input, f)?;
@@ -725,6 +737,7 @@ fn check_input_refs(preset: &StudioPreset, ids: &BTreeSet<InputId>) -> Result<()
         check_ref(ids, *id)?;
     }
     let outputs = &preset.outputs_config;
+    outputs.dual_canvas.validate(|id| check_ref(ids, id))?;
     outputs.multiview.validate(|id| check_ref(ids, id))?;
     for id in crate::validate_iso_audio_buses(&outputs.audio_buses, &outputs.per_input_audio_buses)?
     {
@@ -913,6 +926,7 @@ pub(crate) fn build_state(mut preset: StudioPreset) -> Result<StudioSnapshot, Co
     outputs.iso_recorder.audio_buses = config.audio_buses;
     outputs.iso_recorder.per_input_audio_buses = config.per_input_audio_buses;
     outputs.multiview = config.multiview;
+    outputs.dual_canvas = config.dual_canvas;
     outputs.fullscreen.source_1 = config.fullscreen_source_1;
     outputs.fullscreen.source_2 = config.fullscreen_source_2;
     outputs.fullscreen.monitor_1 = config.fullscreen_monitor_1;

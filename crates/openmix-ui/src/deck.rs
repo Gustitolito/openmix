@@ -19,7 +19,16 @@ use crate::texture::paint_aspect_fitted;
 
 impl StudioApp {
     pub(crate) fn deck(&mut self, ui: &mut Ui, frame: &FrameData) {
-        let rect = ui.max_rect();
+        let mut rect = ui.max_rect();
+        let vertical = &frame.snapshot.outputs.dual_canvas;
+        if vertical.enabled && self.show_vertical {
+            let aspect = f32::from(u16::try_from(vertical.width).unwrap_or(1080))
+                / f32::from(u16::try_from(vertical.height).unwrap_or(1920));
+            let width = (rect.height() * aspect).min(rect.width() * 0.18);
+            let area = Rect::from_min_max(pos2(rect.right() - width, rect.top()), rect.max);
+            rect.max.x = area.left() - 8.;
+            self.vertical_monitor(ui, area, aspect, vertical);
+        }
         let deck_width: f32 = if self.breakpoint == crate::Breakpoint::Wide {
             236.0
         } else {
@@ -70,6 +79,39 @@ impl StudioApp {
             ui.set_clip_rect(middle.intersect(ui.clip_rect()));
             self.transitions(ui, &frame.snapshot);
         });
+    }
+
+    fn vertical_monitor(
+        &self,
+        ui: &Ui,
+        area: Rect,
+        aspect: f32,
+        config: &openmix_core::DualCanvasConfig,
+    ) {
+        let width = area.width().min(area.height() * aspect);
+        let picture = Rect::from_center_size(area.center(), vec2(width, width / aspect));
+        ui.painter().rect_filled(area, 4., BG_PANEL);
+        self.paint_surface(ui, picture, SurfaceTarget::VerticalProgram, "9:16");
+        for &[l, t, r, b] in config.safe_area.guides() {
+            let guide = Rect::from_min_max(
+                picture.min + picture.size() * vec2(l, t),
+                picture.max - picture.size() * vec2(r, b),
+            );
+            ui.painter().rect_stroke(
+                guide,
+                0.,
+                Stroke::new(2., Color32::BLACK),
+                StrokeKind::Outside,
+            );
+            ui.painter().rect_stroke(
+                guide,
+                0.,
+                Stroke::new(1., Color32::WHITE),
+                StrokeKind::Inside,
+            );
+        }
+        ui.interact(area, ui.scope_id().with("vertical-monitor"), Sense::hover())
+            .on_hover_text(tr(Message::VerticalProgram));
     }
 
     fn monitor(&mut self, ui: &mut Ui, frame: &FrameData, on_air: bool) {

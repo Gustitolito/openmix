@@ -91,6 +91,7 @@ impl StudioApp {
         ui.heading(format!("#{} {}", input.slot.get(), input.title));
         ui.horizontal_wrapped(|ui| {
             for (value, label) in [
+                (InputSettingsTab::Vertical, tr(Message::VerticalFraming)),
                 (InputSettingsTab::General, tr(Message::PanelSettingsGeneral)),
                 (
                     InputSettingsTab::Layers,
@@ -116,6 +117,7 @@ impl StudioApp {
         self.state.open_modal = Some(ActiveModal::InputSettings { input_id: id, tab });
         ui.separator();
         ui.push_id((id, tab as u8), |ui| match tab {
+            InputSettingsTab::Vertical => self.vertical_framing(ui, snapshot, id),
             InputSettingsTab::General => self.general(ui, input),
             InputSettingsTab::PositionCrop => self.position_crop(ui, input),
             InputSettingsTab::ColorCorrection => self.grading(ui, input),
@@ -123,6 +125,20 @@ impl StudioApp {
             InputSettingsTab::Layers => self.layers(ui, snapshot, input),
             InputSettingsTab::AudioDsp => self.input_dsp(ui, input),
         });
+    }
+
+    fn vertical_framing(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, input: InputId) {
+        let mut framing = snapshot.outputs.dual_canvas.framing_for_input(input);
+        let reset = ui.button(tr(Message::PanelSettingsReset)).clicked();
+        let mut changed = fit_choice(ui, &mut framing.fit_mode);
+        changed |= transform_fields(ui, &mut framing.transform, false);
+        ui.separator();
+        changed |= crop_fields(ui, &mut framing.crop);
+        if reset {
+            self.core(CoreCommand::ClearDualCanvasInputFraming { input });
+        } else if changed {
+            self.core(CoreCommand::SetDualCanvasInputFraming { input, framing });
+        }
     }
 
     fn general(&mut self, ui: &mut Ui, input: &InputRecord) {
@@ -168,25 +184,7 @@ impl StudioApp {
             self.core(CoreCommand::SetInputCategory { id, category });
         }
         let mut fit_mode = input.fit_mode;
-        if panel_choice(
-            ui,
-            Message::PanelSettingsAspectFit,
-            &mut fit_mode,
-            [
-                AspectFitMode::Letterbox,
-                AspectFitMode::Cover,
-                AspectFitMode::Stretch,
-                AspectFitMode::PixelExact,
-            ],
-            |option| {
-                tr(match option {
-                    AspectFitMode::Letterbox => Message::PanelSettingsLetterbox,
-                    AspectFitMode::Cover => Message::PanelSettingsCover,
-                    AspectFitMode::Stretch => Message::PanelSettingsStretch,
-                    AspectFitMode::PixelExact => Message::PanelSettingsPixelExact,
-                })
-            },
-        ) {
+        if fit_choice(ui, &mut fit_mode) {
             self.core(CoreCommand::SetInputFitMode { id, fit_mode });
         }
         let playback = &input.playback;
@@ -956,4 +954,26 @@ fn dsp_fields(ui: &mut Ui, dsp: &mut AudioDspConfig) -> bool {
         changed = true;
     }
     changed && dsp.validate().is_ok()
+}
+
+pub(super) fn fit_choice(ui: &mut Ui, fit_mode: &mut AspectFitMode) -> bool {
+    panel_choice(
+        ui,
+        Message::PanelSettingsAspectFit,
+        fit_mode,
+        [
+            AspectFitMode::Letterbox,
+            AspectFitMode::Cover,
+            AspectFitMode::Stretch,
+            AspectFitMode::PixelExact,
+        ],
+        |option| {
+            tr(match option {
+                AspectFitMode::Letterbox => Message::PanelSettingsLetterbox,
+                AspectFitMode::Cover => Message::PanelSettingsCover,
+                AspectFitMode::Stretch => Message::PanelSettingsStretch,
+                AspectFitMode::PixelExact => Message::PanelSettingsPixelExact,
+            })
+        },
+    )
 }

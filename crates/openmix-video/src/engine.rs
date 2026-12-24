@@ -2773,6 +2773,142 @@ mod tests {
     }
 
     #[test]
+    fn portrait_and_landscape_have_distinct_stream_encoders() {
+        let Some(backend) = crate::tests::ffmpeg() else {
+            return;
+        };
+        let mut streams =
+            StreamSinkManager::new(backend, ProductionSettings::default(), None, None);
+        for (channel, video_source) in [
+            (1, OutputRoutingSource::Program),
+            (2, OutputRoutingSource::VerticalProgram),
+        ] {
+            streams
+                .start(crate::StreamOutputProfile {
+                    channel,
+                    video_source,
+                    enabled: true,
+                    url: "rtmp://127.0.0.1:1/live".into(),
+                    stream_key: "test".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        assert_eq!(streams.group_count(), 2);
+        assert!(
+            streams
+                .group_keys()
+                .any(|k| k.video_source == OutputRoutingSource::VerticalProgram)
+        );
+        streams.stop(1).unwrap();
+        streams.stop(2).unwrap();
+    }
+
+    #[derive(Debug)]
+    struct DualTap {
+        wide: Arc<[u8]>,
+        portrait: Arc<[u8]>,
+        calls: Mutex<Vec<OutputRoutingSource>>,
+    }
+
+    impl CompositorOutputTap for DualTap {
+        fn try_recv_output(&self, source: OutputRoutingSource) -> Option<CompositorOutputFrame> {
+            let mut calls = self.calls.lock();
+            let tick_id = calls.len() as u64 / 2;
+            calls.push(source);
+            let (width, height, format, colorimetry, data) = match source {
+                OutputRoutingSource::Program => (
+                    1920,
+                    1080,
+                    PixelFormat::Nv12,
+                    Colorimetry::HD_BT709_LIMITED,
+                    self.wide.clone(),
+                ),
+                OutputRoutingSource::VerticalProgram => (
+                    1080,
+                    1920,
+                    PixelFormat::Rgba8,
+                    Colorimetry::SRGB_FULL,
+                    self.portrait.clone(),
+                ),
+                _ => panic!("unexpected route"),
+            };
+            Some(CompositorOutputFrame::TightReadback {
+                tick_id,
+                pts_ns: tick_id * 1_000_000_000 / 60,
+                frame_rate: FrameRate::default(),
+                width,
+                height,
+                format,
+                colorimetry,
+                data,
+            })
+        }
+    }
+
+    #[test]
+    fn dual_mkv_and_external_share_one_poll_per_route_at_native_hd() {
+        use OutputRoutingSource::{Program, VerticalProgram};
+        let Some(backend) = crate::tests::ffmpeg() else {
+            return;
+        };
+        let fixture = crate::tests::Fixture::new();
+        let mut recording = crate::tests::record_config(&fixture, RecordingContainer::Mkv);
+        recording.filename_template = "{mix}-{seq}".into();
+        let mut portrait = recording.clone();
+        portrait.video_source = VerticalProgram;
+        let mut config = OutputSinkConfig {
+            recording,
+            dual_recording: Some(portrait),
+            ..Default::default()
+        };
+        config.external.backend = ExternalOutputBackendKind::NullMemorySink;
+        config.external.video_source = VerticalProgram;
+        let mut snapshot = StudioSnapshot::new(ProductionSettings::default());
+        snapshot.outputs.dual_canvas.enabled = true;
+        snapshot.outputs.recording.active = true;
+        snapshot.outputs.recording.dual_record = true;
+        snapshot.outputs.external.active = true;
+        snapshot.outputs.external.source = VerticalProgram;
+        let tap = Arc::new(DualTap {
+            wide: vec![128; 1920 * 1080 * 3 / 2].into(),
+            portrait: vec![255; 1920 * 1080 * 4].into(),
+            calls: Mutex::default(),
+        });
+        let mut coordinator = Coordinator::new(
+            VideoEngineBuilder::new().with_compositor_output_tap(tap.clone()),
+            &snapshot,
+            config,
+            bounded(32).0,
+            Arc::default(),
+        );
+        coordinator.context.backend = backend.clone();
+        coordinator.sync_outputs(&snapshot);
+        let paths = coordinator
+            .recording
+            .each_ref()
+            .map(|r| r.as_ref().unwrap().sink.path().to_owned());
+        coordinator.route_frames(6, &[]);
+        assert_eq!(*tap.calls.lock(), [Program, VerticalProgram].repeat(6));
+        assert_eq!(coordinator.external.as_ref().unwrap().frames_sent, 6);
+        coordinator.stop_outputs(GRACEFUL_DRAIN_TIMEOUT);
+        for (path, expected) in paths.into_iter().zip([(1920, 1080), (1080, 1920)]) {
+            let meta = backend.probe_media(path.to_str().unwrap()).unwrap();
+            assert_eq!((meta.width, meta.height), expected);
+            assert!(
+                backend
+                    .ffmpeg()
+                    .args(["-v", "error", "-xerror", "-i"])
+                    .arg(path)
+                    .args(["-f", "null", "-"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    }
+
+    #[test]
     fn external_route_keeps_the_open_audio_bus_when_profile_is_edited() {
         let mut snapshot = StudioSnapshot::new(ProductionSettings::default());
         snapshot.outputs.external.active = true;

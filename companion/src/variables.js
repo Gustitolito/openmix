@@ -74,6 +74,14 @@ export function getVariableDefinitions(state) {
 		{ variableId: 'preflight_severity', name: 'Preflight Worst Severity' },
 	)
 
+	if (state.hasCapability('dual_canvas')) {
+		defs.push(
+			{ variableId: 'dual_canvas_enabled', name: 'Vertical canvas enabled' },
+			{ variableId: 'dual_canvas_safe_area', name: 'Vertical safe area' },
+			{ variableId: 'dual_canvas_program', name: 'Independent vertical input ID' },
+		)
+	}
+
 	if (state.supportsRundown()) {
 		defs.push(
 			{ variableId: 'rundown_status', name: 'Rundown Status (IDLE/RUN/HOLD)' },
@@ -156,6 +164,12 @@ export function computeVariableValues(state) {
 	values.program_media_remaining =
 		mediaTiming.remainingMs !== null ? formatDurationMs(mediaTiming.remainingMs) : '--:--'
 	values.program_active_cue = mediaTiming.activeCueLabel
+
+	if (state.hasCapability('dual_canvas')) {
+		values.dual_canvas_enabled = String(state.outputs.dualCanvas.enabled)
+		values.dual_canvas_safe_area = state.outputs.dualCanvas.safeArea
+		values.dual_canvas_program = state.outputs.dualCanvas.program
+	}
 
 	values.preflight_freshness = state.preflight.freshness
 	values.preflight_severity = state.preflight.worstSeverity

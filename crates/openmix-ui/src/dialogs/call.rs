@@ -297,6 +297,7 @@ fn video_label(route: OutputRoutingSource) -> String {
         }
         OutputRoutingSource::Preview => tr(Message::Preview),
         OutputRoutingSource::Mix(mix) => return mix_name(mix),
+        OutputRoutingSource::VerticalProgram => tr(Message::VerticalProgram),
         OutputRoutingSource::Multiview => tr(Message::DlgMultiview),
         OutputRoutingSource::Input(_) => tr(Message::DlgInput),
     }

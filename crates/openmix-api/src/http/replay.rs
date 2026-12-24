@@ -82,7 +82,7 @@ fn ack(outcome: CommandOutcome) -> Json<Ack> {
     Json(outcome.into())
 }
 
-async fn dispatch(state: &ServerState, command: Result<C, ApiError>) -> Response {
+pub(super) async fn dispatch(state: &ServerState, command: Result<C, ApiError>) -> Response {
     respond(async { state.dispatcher().execute_core(command?).await.map(ack) }.await)
 }
 

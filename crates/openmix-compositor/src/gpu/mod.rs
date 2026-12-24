@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use openmix_core::{AudioMeterFrame, InputId, MixId, StudioSnapshot};
 
 use self::pipelines::{PipelineCache, UNIFORM_CLASSES, uniform_class, uniform_size};
+pub use self::readback::OutputReadback;
 use self::readback::ReadbackRing;
 use self::resources::{GpuTexture, InputTexturePool, OutputRing};
 use crate::config::{
@@ -74,6 +75,7 @@ struct ResourcePool {
     inputs: InputTexturePool,
     bus_program: [Option<GpuTexture>; 4],
     bus_preview: [Option<GpuTexture>; 4],
+    vertical: Option<[GpuTexture; 4]>,
     multiview: GpuTexture,
     rings: [Option<OutputRing>; OutputSlot::COUNT],
     fullscreen: [Option<GpuTexture>; 2],
@@ -154,6 +156,8 @@ impl ResourcePool {
             TexRef::BusPreview(mix) => self.bus_preview[mix.index()]
                 .as_ref()
                 .unwrap_or(&self.black),
+            TexRef::VerticalBus => self.vertical.as_ref().map_or(&self.black, |v| &v[3]),
+            TexRef::VerticalLayer(i) => self.vertical.as_ref().map_or(&self.transparent, |v| &v[i]),
             TexRef::Multiview => &self.multiview,
             TexRef::Output(slot) => self.rings[slot.index()]
                 .as_ref()
@@ -169,6 +173,10 @@ impl ResourcePool {
             TargetRef::Thumb(handle) => self.inputs.entry(handle).map(|e| &e.thumb_work),
             TargetRef::BusProgram(mix) => self.bus_program[mix.index()].as_ref(),
             TargetRef::BusPreview(mix) => self.bus_preview[mix.index()].as_ref(),
+            TargetRef::VerticalBus | TargetRef::VerticalOverlay => {
+                self.vertical.as_ref().map(|v| &v[3])
+            }
+            TargetRef::VerticalLayer(i) => self.vertical.as_ref().map(|v| &v[i]),
             TargetRef::Multiview => Some(&self.multiview),
             TargetRef::Output(slot) => self.rings[slot.index()]
                 .as_ref()
@@ -279,7 +287,8 @@ impl CompositorContext {
                 .width
                 .max(config.height)
                 .max(config.thumbnail_width)
-                .max(config.thumbnail_height);
+                .max(config.thumbnail_height)
+                .max(config.dual_canvas.map_or(0, |(w, h)| w.max(h)));
             if adapter_limits.max_texture_dimension_2d < needed {
                 last_error = Some(CompositorError::UnsupportedResolution {
                     width: config.width,
@@ -331,6 +340,15 @@ impl CompositorContext {
         validate_readback(config.readback_format, config.width, config.height)?;
         let limits = device.limits();
         let max_dim = limits.max_texture_dimension_2d;
+        if let Some((width, height)) = config.dual_canvas
+            && width.max(height) > max_dim
+        {
+            return Err(CompositorError::UnsupportedResolution {
+                width,
+                height,
+                max_dim,
+            });
+        }
         if config.width.max(config.height) > max_dim {
             return Err(CompositorError::UnsupportedResolution {
                 width: config.width,
@@ -375,16 +393,7 @@ impl CompositorContext {
             limits.min_uniform_buffer_offset_alignment,
         ));
         let resources = Self::create_resources(&device, &queue, &pipelines, &config, &plan, 1);
-        let readback = config.readback_format.map(|format| {
-            ReadbackRing::new(
-                &device,
-                format,
-                config.width,
-                config.height,
-                config.frame_rate,
-                config.external_route,
-            )
-        });
+        let readback = make_readback(&device, &config);
         let mut ctx = Self {
             device,
             queue,
@@ -450,6 +459,17 @@ impl CompositorContext {
         let rings = std::array::from_fn(|i| {
             let slot = OutputSlot::from_index(i)?;
             let wanted = match slot {
+                OutputSlot::External
+                    if config.external_route
+                        == openmix_core::OutputRoutingSource::VerticalProgram =>
+                {
+                    false
+                }
+                OutputSlot::VerticalProgram => {
+                    return config
+                        .dual_canvas
+                        .map(|(w, h)| OutputRing::new(device, slot, w, h, generation));
+                }
                 OutputSlot::AuxProgram(a) | OutputSlot::AuxPreview(a) => {
                     config.enable_aux_mixes[usize::from(a)]
                 }
@@ -464,31 +484,12 @@ impl CompositorContext {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let nv12 = (config.readback_format == Some(ReadbackFormat::Nv12)).then(|| {
-            let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
-            (
-                GpuTexture::new(
-                    device,
-                    "openmix.nv12_luma",
-                    w,
-                    h,
-                    wgpu::TextureFormat::R8Unorm,
-                    usage,
-                ),
-                GpuTexture::new(
-                    device,
-                    "openmix.nv12_chroma",
-                    (w / 2).max(1),
-                    (h / 2).max(1),
-                    wgpu::TextureFormat::Rg8Unorm,
-                    usage,
-                ),
-            )
-        });
+        let nv12 = nv12_targets(device, config);
         ResourcePool {
             inputs: InputTexturePool::with_capacity(config.max_inputs_capacity),
             bus_program: MixId::ALL.map(|m| bus(enabled(m), "openmix.bus_program")),
             bus_preview: MixId::ALL.map(|m| bus(enabled(m), "openmix.bus_preview")),
+            vertical: vertical_targets(device, config.dual_canvas),
             multiview: GpuTexture::linear(device, "openmix.multiview_canvas", w, h),
             rings,
             fullscreen: [None, None],
@@ -581,6 +582,7 @@ impl CompositorContext {
         if self.last_tick.is_some_and(|last| tick_id <= last) {
             return Ok(outcome);
         }
+        self.set_dual_canvas(snapshot.outputs.dual_canvas.extent())?;
         self.last_tick = Some(tick_id);
 
         // Phase 1: non-blocking harvest, reconcile, upload.
@@ -669,7 +671,14 @@ impl CompositorContext {
             }
         }
         if let Some(readback) = self.readback.as_mut() {
-            let external = self.resources.rings[OutputSlot::External.index()]
+            let slot = if self.config.external_route
+                == openmix_core::OutputRoutingSource::VerticalProgram
+            {
+                OutputSlot::VerticalProgram
+            } else {
+                OutputSlot::External
+            };
+            let external = self.resources.rings[slot.index()]
                 .as_ref()
                 .and_then(OutputRing::write_texture);
             match (
@@ -1005,7 +1014,12 @@ impl CompositorContext {
             let Some(target) = self.resources.target(pass.target) else {
                 continue;
             };
-            let mut rp = begin_clear_pass(encoder, &target.view, pass.clear);
+            let mut rp = begin_pass(
+                encoder,
+                &target.view,
+                pass.clear,
+                pass.target == TargetRef::VerticalOverlay,
+            );
             for draw in pass_draws {
                 let key = draw.textures.map(|t| self.resources.tex(t).id);
                 let Some(group) = self.bind_groups.get(&key) else {
@@ -1088,6 +1102,13 @@ impl CompositorContext {
                 }
             }
         }
+        if let Some(ring) = &self.resources.rings[OutputSlot::VerticalProgram.index()] {
+            handles.push(stable_handle(
+                SurfaceTarget::VerticalProgram,
+                ring.generation,
+                &ring.stable,
+            ));
+        }
         if let Some(ring) = &self.resources.rings[OutputSlot::Multiview.index()] {
             handles.push(stable_handle(
                 SurfaceTarget::Multiview,
@@ -1146,6 +1167,7 @@ impl CompositorContext {
         };
         Some(CompositorOutputs {
             tick_id,
+            vertical_program_view: view(OutputSlot::VerticalProgram),
             program_view: view(OutputSlot::ProgramMain)?,
             preview_view: view(OutputSlot::PreviewMain)?,
             multiview_view: view(OutputSlot::Multiview)?,
@@ -1206,18 +1228,42 @@ impl CompositorContext {
             .inputs
             .resize_canvases(&self.device, [width, height]);
         self.bind_groups.clear();
-        self.readback = self.config.readback_format.map(|format| {
-            ReadbackRing::new(
-                &self.device,
-                format,
-                width,
-                height,
-                self.config.frame_rate,
-                self.config.external_route,
-            )
-        });
+        self.readback = make_readback(&self.device, &self.config);
         self.surfaces_dirty = true;
         self.rebuild_surfaces();
+        Ok(())
+    }
+
+    /// Replace only the vertical render targets, retaining primary rings and uploads.
+    pub fn set_dual_canvas(&mut self, extent: Option<(u32, u32)>) -> Result<(), CompositorError> {
+        if self.config.dual_canvas == extent {
+            return Ok(());
+        }
+        let mut config = self.config.clone();
+        config.dual_canvas = extent;
+        check_vram(&config)?;
+        if let Some((width, height)) = extent {
+            let max_dim = self.limits.max_texture_dimension_2d;
+            if width.max(height) > max_dim {
+                return Err(CompositorError::UnsupportedResolution {
+                    width,
+                    height,
+                    max_dim,
+                });
+            }
+        }
+        self.config = config;
+        self.generation += 1;
+        self.resources.vertical = vertical_targets(&self.device, extent);
+        if self.config.external_route == openmix_core::OutputRoutingSource::VerticalProgram {
+            self.resources.nv12 = nv12_targets(&self.device, &self.config);
+            self.readback = make_readback(&self.device, &self.config);
+        }
+        let slot = OutputSlot::VerticalProgram;
+        self.resources.rings[slot.index()] =
+            extent.map(|(w, h)| OutputRing::new(&self.device, slot, w, h, self.generation));
+        self.bind_groups.clear();
+        self.surfaces_dirty = true;
         Ok(())
     }
 
@@ -1278,6 +1324,11 @@ impl CompositorContext {
             }
             SurfaceTarget::Preview(mix) => {
                 &self.resources.rings[OutputSlot::preview(mix).index()]
+                    .as_ref()?
+                    .stable
+            }
+            SurfaceTarget::VerticalProgram => {
+                &self.resources.rings[OutputSlot::VerticalProgram.index()]
                     .as_ref()?
                     .stable
             }
@@ -1378,10 +1429,11 @@ fn stable_handle(target: SurfaceTarget, generation: u64, tex: &GpuTexture) -> Sh
     }
 }
 
-fn begin_clear_pass<'e>(
+fn begin_pass<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
     clear: [f32; 4],
+    load: bool,
 ) -> wgpu::RenderPass<'e> {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("openmix.pass"),
@@ -1390,12 +1442,16 @@ fn begin_clear_pass<'e>(
             depth_slice: None,
             resolve_target: None,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color {
-                    r: f64::from(clear[0]),
-                    g: f64::from(clear[1]),
-                    b: f64::from(clear[2]),
-                    a: f64::from(clear[3]),
-                }),
+                load: if load {
+                    wgpu::LoadOp::Load
+                } else {
+                    wgpu::LoadOp::Clear(wgpu::Color {
+                        r: f64::from(clear[0]),
+                        g: f64::from(clear[1]),
+                        b: f64::from(clear[2]),
+                        a: f64::from(clear[3]),
+                    })
+                },
                 store: wgpu::StoreOp::Store,
             },
         })],
@@ -1478,7 +1534,11 @@ pub fn estimate_vram_bytes(config: &CompositorConfig) -> u64 {
     // Rings (3 slots + stable) for program/preview/multiview/external and aux pairs.
     let rings = (4 + 2 * aux) * 4 * px * 4;
     let readback = config.readback_format.map_or(0, |format| {
-        ReadbackRing::buffer_size(format, config.width, config.height) * 4
+        let Some((w, h)) = config.readback_extent() else {
+            return 0;
+        };
+        let px = u64::from(w) * u64::from(h);
+        ReadbackRing::buffer_size(format, w, h) * 4
             + if format == ReadbackFormat::Nv12 {
                 px + px / 2
             } else {
@@ -1488,9 +1548,63 @@ pub fn estimate_vram_bytes(config: &CompositorConfig) -> u64 {
     per_input
         .saturating_mul(config.max_inputs_capacity as u64)
         .saturating_add(buses + rings + readback)
+        .saturating_add(
+            config
+                .dual_canvas
+                .map_or(0, |(w, h)| u64::from(w) * u64::from(h) * 48),
+        )
+}
+
+fn make_readback(device: &wgpu::Device, config: &CompositorConfig) -> Option<ReadbackRing> {
+    let (width, height) = config.readback_extent()?;
+    Some(ReadbackRing::new(
+        device,
+        config.readback_format?,
+        width,
+        height,
+        config.frame_rate,
+        config.external_route,
+    ))
+}
+
+fn nv12_targets(
+    device: &wgpu::Device,
+    config: &CompositorConfig,
+) -> Option<(GpuTexture, GpuTexture)> {
+    let (w, h) = config.readback_extent()?;
+    (config.readback_format == Some(ReadbackFormat::Nv12)).then(|| {
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        (
+            GpuTexture::new(
+                device,
+                "openmix.nv12_luma",
+                w,
+                h,
+                wgpu::TextureFormat::R8Unorm,
+                usage,
+            ),
+            GpuTexture::new(
+                device,
+                "openmix.nv12_chroma",
+                (w / 2).max(1),
+                (h / 2).max(1),
+                wgpu::TextureFormat::Rg8Unorm,
+                usage,
+            ),
+        )
+    })
+}
+
+fn vertical_targets(device: &wgpu::Device, extent: Option<(u32, u32)>) -> Option<[GpuTexture; 4]> {
+    extent
+        .map(|(w, h)| std::array::from_fn(|_| GpuTexture::linear(device, "openmix.vertical", w, h)))
 }
 
 fn check_vram(config: &CompositorConfig) -> Result<(), CompositorError> {
+    if let Some((width, height)) = config.dual_canvas {
+        validate_resolution(height, width)?;
+        validate_readback(Some(ReadbackFormat::Nv12), width, height)?;
+    }
     if let Some(cap) = config.max_vram_bytes {
         let required = estimate_vram_bytes(config);
         if required > cap {

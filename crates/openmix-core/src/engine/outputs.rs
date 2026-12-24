@@ -285,7 +285,60 @@ impl StudioEngine {
                     tx.event(StudioEventKind::IsoAudioBusesUpdated);
                 }
             }
+            other => return self.dispatch_canvas(other, tx),
+        }
+        Ok(Dispatch::Handled)
+    }
+
+    fn dispatch_canvas(&mut self, cmd: CoreCommand, tx: &mut Tx) -> Result<Dispatch, CoreError> {
+        use CoreCommand as C;
+        let config = match cmd {
+            C::SetDualRecordingEnabled { enabled } => {
+                let rec = &mut self.state.outputs.recording;
+                if rec.dual_record != enabled {
+                    if rec.active {
+                        return Err(CoreError::Conflict(
+                            "ProtectedOutputs: recording is active.".into(),
+                        ));
+                    }
+                    rec.dual_record = enabled;
+                    tx.dirty();
+                    tx.event(StudioEventKind::DualRecordingUpdated);
+                }
+                return Ok(Dispatch::Handled);
+            }
+            C::SetDualCanvasConfig { config } => config,
+            C::SetDualCanvasEnabled { enabled } => crate::DualCanvasConfig {
+                enabled,
+                ..self.state.outputs.dual_canvas.clone()
+            },
+            C::SetDualCanvasProgram { input } => crate::DualCanvasConfig {
+                program_input: input,
+                ..self.state.outputs.dual_canvas.clone()
+            },
+            C::SetDualCanvasSafeArea { safe_area } => crate::DualCanvasConfig {
+                safe_area,
+                ..self.state.outputs.dual_canvas.clone()
+            },
+            C::SetDualCanvasInputFraming { input, framing } => {
+                let mut v = self.state.outputs.dual_canvas.clone();
+                v.input_framings.insert(input.to_string(), framing);
+                v
+            }
+            C::ClearDualCanvasInputFraming { input } => {
+                self.require_input(input)?;
+                let mut v = self.state.outputs.dual_canvas.clone();
+                v.input_framings.remove(&input.to_string());
+                v
+            }
             other => return self.dispatch_dynamic(other, tx),
+        };
+        self.state.protect_dual_canvas(&config)?;
+        config.validate(|id| self.require_input(id).map(|_| ()))?;
+        if config != self.state.outputs.dual_canvas {
+            self.state.outputs.dual_canvas = config;
+            tx.dirty();
+            tx.event(StudioEventKind::DualCanvasUpdated);
         }
         Ok(Dispatch::Handled)
     }

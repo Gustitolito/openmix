@@ -103,6 +103,11 @@ impl CoreCommand {
             RundownToggleAutoAdvance { .. },
             RundownSetAutoPreviewNext { .. },
             RundownSetCueSkipped { .. },
+            SetDualCanvasConfig { .. },
+            SetDualCanvasEnabled { .. },
+            SetDualCanvasInputFraming { .. },
+            ClearDualCanvasInputFraming { .. },
+            SetDualCanvasSafeArea { .. },
             SetMultiviewConfig { .. },
             SetMultiviewLayout { .. },
             SetMultiviewCellOverride { .. },
@@ -236,6 +241,9 @@ impl StudioEngine {
             .expect("candidate requires a history entry");
         let action = edit.action;
         destination.push_back(edit);
+        if self.state.outputs.dual_canvas != candidate.outputs.dual_canvas {
+            tx.event(StudioEventKind::DualCanvasUpdated);
+        }
         let replay_changed = self.state.replay.config != candidate.replay.config;
         self.state = candidate;
         self.timers
@@ -423,6 +431,14 @@ fn restore_routes(next: &mut StudioSnapshot, from: &StudioPreset, to: &StudioPre
     }
     let (before, after) = (&from.outputs_config, &to.outputs_config);
     patch!(next.outputs, before, after; multiview);
+    let v = &mut next.outputs.dual_canvas;
+    patch!(v, before.dual_canvas, after.dual_canvas; enabled,width,height,follow_main_program,default_fit_mode,overlay_mask,safe_area,input_framings);
+    if v.program_input == before.dual_canvas.program_input {
+        v.program_input = after.dual_canvas.program_input;
+    }
+    v.program_input = v
+        .program_input
+        .filter(|id| next.inputs.iter().any(|i| i.id == *id));
     patch!(next.outputs.iso_recorder, before, after; audio_buses, per_input_audio_buses);
     if before.iso_recorder_inputs != after.iso_recorder_inputs {
         next.outputs
@@ -511,6 +527,7 @@ fn protect(state: &StudioSnapshot, next: &StudioSnapshot) -> Result<(), CoreErro
     };
     let o = &state.outputs;
     let n = &next.outputs;
+    state.protect_dual_canvas(&n.dual_canvas)?;
     if (state.production != next.production
         && (state.has_protected_output()
             || state

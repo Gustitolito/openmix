@@ -450,6 +450,7 @@ impl OutputRing {
         generation: u64,
     ) -> Self {
         let label = match slot {
+            OutputSlot::VerticalProgram => "openmix.ring.vertical",
             OutputSlot::ProgramMain => "openmix.ring.program",
             OutputSlot::PreviewMain => "openmix.ring.preview",
             OutputSlot::Multiview => "openmix.ring.multiview",

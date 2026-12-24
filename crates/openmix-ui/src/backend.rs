@@ -264,6 +264,7 @@ pub enum InputSettingsTab {
     #[default]
     General,
     PositionCrop,
+    Vertical,
     ColorCorrection,
     Keying,
     Layers,
@@ -272,6 +273,7 @@ pub enum InputSettingsTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OutputSettingsTab {
+    DualCanvas,
     Multiview,
     #[default]
     Streaming,

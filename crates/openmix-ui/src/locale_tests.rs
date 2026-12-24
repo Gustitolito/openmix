@@ -252,6 +252,9 @@ fn desktop_action_hit_tests_across_locales_native_dpi_and_zoom() {
                 {
                     let mut snapshot = h.backend.snapshot.lock().unwrap();
                     snapshot.mixes[0].preview = Some(input);
+                    snapshot.outputs.dual_canvas.enabled = true;
+                    snapshot.outputs.dual_canvas.safe_area =
+                        openmix_core::VerticalSafeAreaPreset::Broadcast9x16;
                     snapshot
                         .transitions
                         .stinger_mut(openmix_core::StingerSlot::Stinger8)

@@ -1408,6 +1408,31 @@ export function getActionDefinitions(controller) {
 		},
 	}
 
+	if (state.hasCapability('dual_canvas')) {
+		actions.dual_canvas_toggle = {
+			name: 'Toggle vertical canvas', options: [],
+			callback: () => runFn('ToggleDualCanvas', {}, { refreshAfter: true }),
+		}
+		actions.dual_canvas_safe_area = {
+			name: 'Set vertical safe area',
+			options: [{
+				type: 'dropdown', id: 'guide', label: 'Safe area', default: 'None',
+				choices: ['None', 'Reels', 'TikTok', 'Shorts', 'Broadcast9x16'].map((id) => ({
+					id, label: id === 'Broadcast9x16' ? 'Broadcast 9:16' : id,
+				})),
+			}],
+			callback: ({ options }) => runFn('SetDualCanvasSafeArea', { Value: options.guide }, { refreshAfter: true }),
+		}
+		actions.dual_canvas_program = {
+			name: 'Select independent vertical program',
+			options: [{
+				type: 'dropdown', id: 'input', label: 'Program input', default: '',
+				choices: [{ id: '', label: 'Clear' }, ...inputChoices],
+			}],
+			callback: ({ options }) => runFn('SetDualCanvasProgram', { Input: options.input ?? '' }, { refreshAfter: true }),
+		}
+	}
+
 	// --- Optional v1.2.0 Extension: Media Cues (#25) ---
 	if (state.supportsMediaCues()) {
 		actions.media_jump_to_cue = {

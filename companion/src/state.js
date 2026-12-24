@@ -297,6 +297,7 @@ export class StudioState {
 			},
 			external: { active: false, elapsedMs: 0 },
 			virtualCamera: { active: false },
+			dualCanvas: { enabled: false, safeArea: 'None', program: '' },
 			isoRecorder: { active: false, elapsedMs: 0 },
 			fullscreen: { output1: false, output2: false, combined: false },
 		}
@@ -603,6 +604,11 @@ export class StudioState {
 
 		// Outputs
 		const out = snapshot.outputs ?? {}
+		this.outputs.dualCanvas = {
+			enabled: Boolean(out.dual_canvas?.enabled),
+			safeArea: out.dual_canvas?.safe_area ?? 'None',
+			program: out.dual_canvas?.program_input ?? '',
+		}
 		if (out.recording) {
 			this.outputs.recording = {
 				active: Boolean(out.recording.active),

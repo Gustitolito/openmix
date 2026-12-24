@@ -40,6 +40,7 @@ impl StudioApp {
                 (OutputSettingsTab::Streaming, tr(Message::Stream)),
                 (OutputSettingsTab::Recording, tr(Message::Record)),
                 (OutputSettingsTab::IsoRecord, tr(Message::DlgIsoRecord)),
+                (OutputSettingsTab::DualCanvas, tr(Message::DualCanvas)),
                 (OutputSettingsTab::Multiview, multiview_settings.as_str()),
                 (
                     OutputSettingsTab::ExternalFullscreen,
@@ -56,6 +57,10 @@ impl StudioApp {
             self.plugin_settings(ui);
             return;
         }
+        if tab == OutputSettingsTab::DualCanvas {
+            self.dual_canvas_settings(ui, snapshot);
+            return;
+        }
         if tab == OutputSettingsTab::Multiview {
             self.multiview_settings(ui, snapshot);
             return;
@@ -69,7 +74,9 @@ impl StudioApp {
             OutputSettingsTab::Recording => self.recording(ui, snapshot, &mut config),
             OutputSettingsTab::IsoRecord => self.iso(ui, snapshot, &mut config),
             OutputSettingsTab::ExternalFullscreen => self.external(ui, snapshot, &mut config),
-            OutputSettingsTab::Plugins | OutputSettingsTab::Multiview => {
+            OutputSettingsTab::DualCanvas
+            | OutputSettingsTab::Plugins
+            | OutputSettingsTab::Multiview => {
                 unreachable!("this tab has separate settings")
             }
         }
@@ -87,7 +94,7 @@ impl StudioApp {
         self.output = Some(config);
     }
 
-    fn output_settings_config(&self, snapshot: &StudioSnapshot) -> OutputSinkConfig {
+    fn output_settings_config(&mut self, snapshot: &StudioSnapshot) -> OutputSinkConfig {
         let mut config = self.backend.output_config().unwrap_or_default();
         if config.external.backend == ExternalOutputBackendKind::VirtualCamera {
             config.external.video_source = snapshot.outputs.external.source;
@@ -96,6 +103,7 @@ impl StudioApp {
                 .device_or_target_name
                 .clone_from(&snapshot.outputs.external.virtual_camera_name);
         }
+        self.dual_record_draft = None;
         config
     }
 
@@ -110,8 +118,11 @@ impl StudioApp {
         }
         self.video(VideoCommand::UpdateOutputConfig {
             config: config.clone(),
-        }) && (config.external.backend != ExternalOutputBackendKind::VirtualCamera
-            || self.apply_camera_route(&config.external))
+        }) && self
+            .dual_record_draft
+            .is_none_or(|enabled| self.core(CoreCommand::SetDualRecordingEnabled { enabled }))
+            && (config.external.backend != ExternalOutputBackendKind::VirtualCamera
+                || self.apply_camera_route(&config.external))
     }
 
     fn apply_camera_route(&mut self, external: &openmix_video::ExternalOutputConfig) -> bool {
@@ -291,11 +302,130 @@ impl StudioApp {
             snapshot,
             &mut recording.video_source,
         );
+        ui.separator();
+        ui.add_enabled_ui(!snapshot.outputs.recording.active, |ui| {
+            let mut enabled = self
+                .dual_record_draft
+                .unwrap_or(snapshot.outputs.recording.dual_record);
+            if ui
+                .checkbox(&mut enabled, tr(Message::DualRecording))
+                .changed()
+            {
+                self.dual_record_draft = Some(enabled);
+            }
+            if enabled {
+                let second = config
+                    .dual_recording
+                    .get_or_insert_with(|| recording.clone());
+                ui.push_id("dual-recording", |ui| {
+                    route_choice(
+                        ui,
+                        tr(Message::DlgVideoSource),
+                        snapshot,
+                        &mut second.video_source,
+                    );
+                    text(
+                        ui,
+                        tr(Message::DlgFilenameTemplate),
+                        &mut second.filename_template,
+                    );
+                    encode_fields(ui, &mut second.video);
+                });
+            }
+        });
         if let Some(bytes) = self.backend.free_record_bytes() {
             ui.label(mono(translate(
                 Message::DlgFreeRecordingSpace,
                 &[("space", &(bytes / (1024 * 1024)).to_string())],
             )));
+        }
+    }
+
+    fn dual_canvas_settings(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot) {
+        use super::settings::{fit_choice, panel_choice};
+        use openmix_core::VerticalSafeAreaPreset as Guide;
+        let mut config = snapshot.outputs.dual_canvas.clone();
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut config.enabled, tr(Message::DlgEnabled));
+            ui.checkbox(&mut self.show_vertical, tr(Message::VerticalPreview));
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr(Message::DlgResolution));
+            for (w, h) in [(1080, 1920), (720, 1280), (1080, 1350), (1080, 1080)] {
+                if ui
+                    .selectable_label((config.width, config.height) == (w, h), format!("{w}×{h}"))
+                    .clicked()
+                {
+                    (config.width, config.height) = (w, h);
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr(Message::DlgCustom));
+            for (label, value, max) in [
+                (Message::DlgWidth, &mut config.width, 4320),
+                (Message::DlgHeight, &mut config.height, 7680),
+            ] {
+                let label = ui.label(tr(label));
+                ui.add(egui::DragValue::new(value).speed(2.).range(64..=max))
+                    .labelled_by(label.id);
+                *value &= !1;
+            }
+        });
+        ui.separator();
+        ui.checkbox(
+            &mut config.follow_main_program,
+            tr(Message::VerticalFollowMain),
+        );
+        let mut input = config.program_input;
+        ui.add_enabled_ui(!config.follow_main_program, |ui| {
+            super::settings::panel_input_choice(ui, Message::Program, snapshot, &mut input, None);
+        });
+        fit_choice(ui, &mut config.default_fit_mode);
+        panel_choice(
+            ui,
+            Message::VerticalSafeArea,
+            &mut config.safe_area,
+            [
+                Guide::None,
+                Guide::Reels,
+                Guide::TikTok,
+                Guide::Shorts,
+                Guide::Broadcast9x16,
+            ],
+            |g| {
+                tr(match g {
+                    Guide::None => Message::PanelNone,
+                    Guide::Reels => Message::VerticalReels,
+                    Guide::TikTok => Message::VerticalTikTok,
+                    Guide::Shorts => Message::VerticalShorts,
+                    Guide::Broadcast9x16 => Message::VerticalBroadcast,
+                })
+            },
+        );
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            for i in 0..8 {
+                let mut on = config.overlay_mask & (1 << i) != 0;
+                if ui
+                    .checkbox(
+                        &mut on,
+                        translate(
+                            Message::VerticalOverlay,
+                            &[("number", &(i + 1).to_string())],
+                        ),
+                    )
+                    .changed()
+                {
+                    config.overlay_mask ^= 1 << i;
+                }
+            }
+        });
+        if config != snapshot.outputs.dual_canvas {
+            self.core(CoreCommand::SetDualCanvasConfig { config });
+        }
+        if input != snapshot.outputs.dual_canvas.program_input {
+            self.core(CoreCommand::SetDualCanvasProgram { input });
         }
     }
 
@@ -342,6 +472,7 @@ impl StudioApp {
                             for choice in [
                                 CellSource::Auto,
                                 CellSource::Program,
+                                CellSource::VerticalProgram,
                                 CellSource::Preview,
                                 CellSource::Blank,
                             ]
@@ -807,6 +938,7 @@ fn cell_source_name(snapshot: &StudioSnapshot, source: CellSource) -> String {
     match source {
         CellSource::Auto => tr(Message::DlgMultiviewAuto).into(),
         CellSource::Blank => tr(Message::DlgMultiviewBlank).into(),
+        CellSource::VerticalProgram => tr(Message::VerticalProgram).into(),
         CellSource::Program => tr(Message::DlgMultiviewProgram).into(),
         CellSource::Preview => tr(Message::DlgMultiviewPreview).into(),
         CellSource::Input(id) => snapshot
@@ -840,6 +972,7 @@ pub(crate) fn route_choice(
         .show_ui(ui, |ui| {
             for route in [
                 OutputRoutingSource::Program,
+                OutputRoutingSource::VerticalProgram,
                 OutputRoutingSource::Preview,
                 OutputRoutingSource::Multiview,
                 OutputRoutingSource::Mix(MixId::Mix2),
@@ -865,6 +998,7 @@ pub(crate) fn route_name(snapshot: &StudioSnapshot, source: OutputRoutingSource)
             .input_by_id(id)
             .map_or_else(|| tr(Message::DlgNone).into(), input_route_name),
         OutputRoutingSource::Mix(mix) => mix_name(mix),
+        OutputRoutingSource::VerticalProgram => tr(Message::VerticalProgram).into(),
         OutputRoutingSource::Program => tr(Message::Program).to_owned(),
         OutputRoutingSource::Preview => tr(Message::Preview).to_owned(),
         OutputRoutingSource::Multiview => tr(Message::DlgMultiview).to_owned(),

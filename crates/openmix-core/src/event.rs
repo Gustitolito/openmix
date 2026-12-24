@@ -51,6 +51,8 @@ pub enum StudioEventKind {
     },
     ProductionSettingsChanged,
     MultiviewConfigUpdated,
+    DualCanvasUpdated,
+    DualRecordingUpdated,
     IsoAudioBusesUpdated,
     InputAdded {
         id: InputId,

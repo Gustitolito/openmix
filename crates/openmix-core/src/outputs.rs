@@ -188,6 +188,7 @@ pub enum OutputRoutingSource {
     Program,
     Preview,
     Multiview,
+    VerticalProgram,
     Mix(MixId),
     Input(InputId),
 }
@@ -223,8 +224,10 @@ pub struct PlaylistSessionState {
 }
 
 /// Every output subsystem.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct OutputsState {
+    #[serde(default, skip_serializing_if = "crate::DualCanvasConfig::is_default")]
+    pub dual_canvas: crate::DualCanvasConfig,
     pub recording: RecordingState,
     pub streaming: StreamingState,
     pub external: ExternalOutputState,

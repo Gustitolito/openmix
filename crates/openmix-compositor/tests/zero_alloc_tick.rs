@@ -47,7 +47,21 @@ fn prepares_one_hundred_steady_state_ticks_without_allocating() {
     fullscreen.output_2_active = true;
     fullscreen.source_1 = OutputRoutingSource::Input(ids[0]);
     fullscreen.source_2 = OutputRoutingSource::Input(ids[1]);
+    snapshot.outputs.dual_canvas.enabled = true;
+    snapshot.outputs.dual_canvas.overlay_mask = u8::MAX;
+    snapshot
+        .outputs
+        .dual_canvas
+        .input_framings
+        .insert(ids[0].to_string(), openmix_core::VerticalFraming::default());
+    snapshot.outputs.multiview.layout = MultiviewLayout::TopPreviewProgram24;
+    snapshot.outputs.multiview.cell_overrides.insert(
+        "2".into(),
+        openmix_core::MultiviewCellSource::VerticalProgram,
+    );
     let config = openmix_compositor::CompositorConfig {
+        dual_canvas: snapshot.outputs.dual_canvas.extent(),
+        multiview: snapshot.outputs.multiview.clone(),
         readback_format: Some(ReadbackFormat::Nv12),
         ..config()
     };
@@ -85,6 +99,18 @@ fn prepares_one_hundred_steady_state_ticks_without_allocating() {
             let stats = black_box(plan.prepare_tick(&snapshot, &meters));
             assert_eq!(stats.dropped_draws, 0);
             assert!(stats.hud_instances > 0);
+            assert!(
+                plan.passes()
+                    .iter()
+                    .any(|p| p.target == TargetRef::VerticalBus)
+            );
+            assert_eq!(
+                plan.passes()
+                    .iter()
+                    .filter(|p| p.target == TargetRef::VerticalOverlay)
+                    .count(),
+                8
+            );
             assert_eq!(stats.uniform_bytes % 256, 0);
             assert_eq!(
                 plan.passes()

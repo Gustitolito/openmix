@@ -674,6 +674,28 @@ pub enum CoreCommand {
     SetIsoRecorder {
         active: bool,
     },
+    SetDualRecordingEnabled {
+        enabled: bool,
+    },
+    SetDualCanvasConfig {
+        config: crate::DualCanvasConfig,
+    },
+    SetDualCanvasEnabled {
+        enabled: bool,
+    },
+    SetDualCanvasProgram {
+        input: Option<InputId>,
+    },
+    SetDualCanvasInputFraming {
+        input: InputId,
+        framing: crate::VerticalFraming,
+    },
+    ClearDualCanvasInputFraming {
+        input: InputId,
+    },
+    SetDualCanvasSafeArea {
+        safe_area: crate::VerticalSafeAreaPreset,
+    },
     SetMultiviewConfig {
         config: crate::MultiviewConfig,
     },

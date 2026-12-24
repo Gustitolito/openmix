@@ -239,6 +239,13 @@ async function test() {
 
   assert.equal(vm.runInContext('snapshotTally(studio)', context), fixture.initialTally);
   assert.equal(fixture.initialTally, '11211');
+  $('vertical-toggle').onclick();
+  assert.equal(sent.shift().function, 'ToggleDualCanvas');
+  $('vertical-safe').value = 'Reels';
+  $('vertical-safe').onchange();
+  const guide = sent.shift();
+  assert.equal(guide.function, 'SetDualCanvasSafeArea');
+  assert.equal(guide.params.Value, 'Reels');
   assert.equal($('preview').textContent, 'Preview');
   assert.equal($('program').textContent, 'Camera');
   const cards = $('inputs').children;

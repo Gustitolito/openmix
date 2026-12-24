@@ -60,6 +60,7 @@ pub(crate) fn fullscreen_surface(
     source: OutputRoutingSource,
 ) -> Option<RegisteredSurface> {
     let target = match source {
+        OutputRoutingSource::VerticalProgram => SurfaceTarget::VerticalProgram,
         OutputRoutingSource::Program => SurfaceTarget::Program(MixId::Main),
         OutputRoutingSource::Preview => SurfaceTarget::Preview(MixId::Main),
         OutputRoutingSource::Multiview => SurfaceTarget::Multiview,

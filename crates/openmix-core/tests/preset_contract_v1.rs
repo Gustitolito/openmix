@@ -67,6 +67,12 @@ fn shipped_eras_round_trip_through_a_live_engine() {
     for (json, toml) in GOLDENS {
         let expected = load_and_round_trip(StudioPreset::load_json_migrated(json).unwrap());
         let canonical_toml = serialize_preset(&expected, PresetFormat::Toml).unwrap();
+        assert!(!canonical_toml.contains("dual_canvas"));
+        assert!(
+            !serialize_preset(&expected, PresetFormat::Json)
+                .unwrap()
+                .contains("dual_canvas")
+        );
         assert_eq!(
             load_and_round_trip(
                 StudioPreset::load_toml_migrated(toml.unwrap_or(&canonical_toml)).unwrap()
@@ -272,10 +278,17 @@ fn multiview_and_iso_bus_overrides_round_trip_without_a_schema_migration() {
     let mut preset = StudioPreset::from_json(MINIMAL_JSON).unwrap();
     let id = preset.inputs[0].id;
     let output = &mut preset.outputs_config;
+    output.dual_canvas.enabled = true;
+    output.dual_canvas.program_input = Some(id);
+    output
+        .dual_canvas
+        .input_framings
+        .insert(id.to_string(), openmix_core::VerticalFraming::default());
+    output.fullscreen_source_1 = openmix_core::OutputRoutingSource::VerticalProgram;
     output.multiview.layout = MultiviewLayout::TopPreviewProgram24;
     output.multiview.show_labels = false;
     output.multiview.cell_overrides = [
-        ("1".into(), Source::Preview),
+        ("1".into(), Source::VerticalProgram),
         ("12".into(), Source::ReplayQuad(ReplayChannel::B)),
         ("26".into(), Source::Input(id)),
     ]

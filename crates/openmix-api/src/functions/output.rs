@@ -18,6 +18,10 @@ pub(super) fn commands(r: &Resolve<'_>) -> Result<Vec<C>, ApiError> {
     let name = r.name;
     let state = &r.snapshot.outputs;
     Ok(vec![match name {
+        "SetDualCanvasEnabled"
+        | "ToggleDualCanvas"
+        | "SetDualCanvasProgram"
+        | "SetDualCanvasSafeArea" => dual_canvas(r)?,
         "SetMultiviewLayout" => {
             let layout = openmix_core::MultiviewLayout::ALL
                 .into_iter()
@@ -77,6 +81,7 @@ pub(super) fn commands(r: &Resolve<'_>) -> Result<Vec<C>, ApiError> {
             let source = match r.value.trim().to_ascii_lowercase().as_str() {
                 "output" => OutputRoutingSource::Program,
                 "preview" => OutputRoutingSource::Preview,
+                "verticalprogram" => OutputRoutingSource::VerticalProgram,
                 "multiview" => OutputRoutingSource::Multiview,
                 "mix2" => OutputRoutingSource::Mix(MixId::Mix2),
                 "mix3" => OutputRoutingSource::Mix(MixId::Mix3),
@@ -85,7 +90,7 @@ pub(super) fn commands(r: &Resolve<'_>) -> Result<Vec<C>, ApiError> {
                 _ => {
                     return Err(ApiError::invalid(
                         "Value",
-                        "expected Output, Preview, Multiview, Mix2, Mix3, Mix4 or Input",
+                        "expected Output, Preview, VerticalProgram, Multiview, Mix2, Mix3, Mix4 or Input",
                     ));
                 }
             };
@@ -110,6 +115,39 @@ pub(super) fn commands(r: &Resolve<'_>) -> Result<Vec<C>, ApiError> {
         },
         _ => unreachable!(),
     }])
+}
+
+fn dual_canvas(r: &Resolve<'_>) -> Result<C, ApiError> {
+    let state = &r.snapshot.outputs;
+    Ok(match r.name {
+        "SetDualCanvasEnabled" => C::SetDualCanvasEnabled {
+            enabled: match r.value.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "on" => true,
+                "false" | "0" | "off" => false,
+                _ => return Err(ApiError::invalid("Value", "expected a boolean")),
+            },
+        },
+        "ToggleDualCanvas" => C::SetDualCanvasEnabled {
+            enabled: !state.dual_canvas.enabled,
+        },
+        "SetDualCanvasProgram" => C::SetDualCanvasProgram {
+            input: if r.params.input.trim().is_empty() {
+                None
+            } else {
+                Some(r.id()?)
+            },
+        },
+        "SetDualCanvasSafeArea" => C::SetDualCanvasSafeArea {
+            safe_area: serde_json::from_value(serde_json::Value::String(r.value.trim().into()))
+                .map_err(|_| {
+                    ApiError::invalid(
+                        "Value",
+                        "expected None, Reels, TikTok, Shorts or Broadcast9x16",
+                    )
+                })?,
+        },
+        _ => unreachable!(),
+    })
 }
 
 fn format(path: &Path) -> Result<PresetFormat, ApiError> {

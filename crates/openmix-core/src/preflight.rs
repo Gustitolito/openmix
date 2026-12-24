@@ -40,6 +40,7 @@ pub enum CheckCode {
     DeviceUnknown,
     AudioBusAvailable,
     AudioBusUnavailable,
+    DualCanvasDisabledForRoute,
     DestinationWritable,
     DestinationInaccessible,
     DiskLow,
@@ -62,7 +63,10 @@ impl CheckCode {
             | C::DestinationWritable
             | C::ToolAvailable
             | C::AudioBusAvailable => Severity::Pass,
-            C::DiskLow | C::MediaTrimStale | C::RundownTargetMissing => Severity::Warning,
+            C::DualCanvasDisabledForRoute
+            | C::DiskLow
+            | C::MediaTrimStale
+            | C::RundownTargetMissing => Severity::Warning,
             C::MediaUnchecked | C::DeviceUnknown | C::DiskUnknown | C::EncoderHeadroomUnknown => {
                 Severity::Unknown
             }
@@ -81,6 +85,7 @@ pub enum CheckTarget {
     TitleImage,
     VideoCapture,
     AudioCapture,
+    ExternalOutput,
     ProgramRecording,
     DualRecording,
     IsoRecording,

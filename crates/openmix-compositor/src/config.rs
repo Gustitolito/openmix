@@ -12,6 +12,7 @@ use crate::multiview::MultiviewConfig;
 /// Static compositor configuration.
 #[derive(Debug, Clone)]
 pub struct CompositorConfig {
+    pub dual_canvas: Option<(u32, u32)>,
     /// Default `1920` (`64..=7680`).
     pub width: u32,
     /// Default `1080` (`64..=4320`).
@@ -42,6 +43,7 @@ pub struct CompositorConfig {
 impl Default for CompositorConfig {
     fn default() -> Self {
         Self {
+            dual_canvas: None,
             width: 1920,
             height: 1080,
             frame_rate: FrameRate::default(),
@@ -64,6 +66,14 @@ impl CompositorConfig {
     pub const WIDTH_RANGE: std::ops::RangeInclusive<u32> = 64..=7680;
     /// Valid canvas height range.
     pub const HEIGHT_RANGE: std::ops::RangeInclusive<u32> = 64..=4320;
+
+    pub(crate) fn readback_extent(&self) -> Option<(u32, u32)> {
+        if self.external_route == OutputRoutingSource::VerticalProgram {
+            self.dual_canvas
+        } else {
+            Some((self.width, self.height))
+        }
+    }
 
     /// True when `mix` is rendered (`Main` always is).
     #[must_use]
@@ -128,6 +138,7 @@ pub struct ReadbackFrame {
 /// Canonical surface key consumed by `openmix-ui`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SurfaceTarget {
+    VerticalProgram,
     Program(MixId),
     Preview(MixId),
     Multiview,
@@ -164,6 +175,7 @@ pub struct OutputView {
 #[derive(Debug, Clone)]
 pub struct CompositorOutputs {
     pub tick_id: u64,
+    pub vertical_program_view: Option<OutputView>,
     pub program_view: OutputView,
     pub preview_view: OutputView,
     pub multiview_view: OutputView,

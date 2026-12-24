@@ -70,6 +70,7 @@ pub(crate) fn fullscreen_inputs(state: &FullscreenState) -> [(u8, Option<InputId
 /// Ring-buffered output surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OutputSlot {
+    VerticalProgram,
     ProgramMain,
     PreviewMain,
     Multiview,
@@ -82,12 +83,13 @@ pub enum OutputSlot {
 
 impl OutputSlot {
     /// Number of output rings.
-    pub const COUNT: usize = 10;
+    pub const COUNT: usize = 11;
 
     /// Dense ring index.
     #[must_use]
     pub const fn index(self) -> usize {
         match self {
+            Self::VerticalProgram => 10,
             Self::ProgramMain => 0,
             Self::PreviewMain => 1,
             Self::Multiview => 2,
@@ -101,6 +103,7 @@ impl OutputSlot {
     #[must_use]
     pub const fn from_index(index: usize) -> Option<Self> {
         match index {
+            10 => Some(Self::VerticalProgram),
             0 => Some(Self::ProgramMain),
             1 => Some(Self::PreviewMain),
             2 => Some(Self::Multiview),
@@ -133,6 +136,8 @@ impl OutputSlot {
 /// Texture sampled by a draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TexRef {
+    VerticalBus,
+    VerticalLayer(usize),
     /// Shared `1x1 (0, 0, 0, 0)`.
     Transparent,
     /// Shared `1x1 (0, 0, 0, 1)`.
@@ -157,6 +162,9 @@ pub enum TexRef {
 /// Render pass color attachment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TargetRef {
+    VerticalBus,
+    VerticalOverlay,
+    VerticalLayer(usize),
     Norm(u32),
     Canvas(u32),
     Thumb(u32),
@@ -313,6 +321,8 @@ struct NodeInfo {
 /// Allocation-free render-graph planner.
 #[derive(Debug)]
 pub struct CompositorPlan {
+    vertical_size: Option<[f32; 2]>,
+    composing_vertical: bool,
     config: PlanConfig,
     stride: usize,
     residency: HashMap<InputId, InputResidency>,
@@ -345,9 +355,11 @@ impl CompositorPlan {
         let nodes = config.max_inputs + 3;
         let records = Self::record_capacity(config.max_inputs);
         Self {
+            vertical_size: None,
+            composing_vertical: false,
             stride,
             residency: HashMap::with_capacity(config.max_inputs * 2),
-            passes: Vec::with_capacity(MAX_PASSES.max(nodes * 3 + 32)),
+            passes: Vec::with_capacity(MAX_PASSES.max(nodes * 3 + 64)),
             draws: Vec::with_capacity(MAX_DRAWS.max(records)),
             arena: Vec::with_capacity(records * stride),
             hud: Vec::with_capacity(HUD_CAPACITY),
@@ -474,6 +486,11 @@ impl CompositorPlan {
         self.hud.clear();
         self.stats = PlanStats::default();
 
+        self.vertical_size = snapshot
+            .outputs
+            .dual_canvas
+            .extent()
+            .map(|(w, h)| [w as f32, h as f32]);
         self.index_nodes(snapshot);
         self.topological_order(snapshot);
         self.compute_tally(snapshot);
@@ -528,13 +545,30 @@ impl CompositorPlan {
                 self.emit_resolve(TargetRef::Fullscreen(index), self.canvas_tex(Some(id)), 0.0);
             }
         }
+        if self.vertical_size.is_some() {
+            self.composing_vertical = true;
+            self.emit_vertical(snapshot, ftb);
+            self.composing_vertical = false;
+        }
         // Phase 6: Multiview + external route.
         self.emit_quad_sources(snapshot);
         self.emit_multiview(snapshot, meters, ftb);
-        self.emit_external(ftb);
-        // Phase 7: optional GPU NV12 readback conversion.
-        if self.config.readback == Some(ReadbackFormat::Nv12) {
-            self.emit_nv12(ftb);
+        // A vertical tap can copy the existing portrait resolve directly.
+        if self.config.external_route == OutputRoutingSource::VerticalProgram {
+            if self.vertical_size.is_some() && self.config.readback == Some(ReadbackFormat::Nv12) {
+                self.composing_vertical = true;
+                self.emit_nv12(if snapshot.outputs.dual_canvas.follow_main_program {
+                    ftb
+                } else {
+                    0.
+                });
+                self.composing_vertical = false;
+            }
+        } else {
+            self.emit_external(ftb);
+            if self.config.readback == Some(ReadbackFormat::Nv12) {
+                self.emit_nv12(ftb);
+            }
         }
 
         self.stats.passes = self.passes.len() as u32;
@@ -683,6 +717,10 @@ impl CompositorPlan {
                 plan.tally_stack.push(node as u16);
             }
         };
+        let config = &snapshot.outputs.dual_canvas;
+        if config.enabled && !config.follow_main_program {
+            push(self, config.program_input);
+        }
         push(self, main.program);
         if let Some(t) = &main.active_transition {
             push(self, t.from);
@@ -785,6 +823,15 @@ impl CompositorPlan {
     }
 
     fn canvas_size(&self) -> [f32; 2] {
+        if self.composing_vertical
+            && let Some(size) = self.vertical_size
+        {
+            return size;
+        }
+        self.main_size()
+    }
+
+    fn main_size(&self) -> [f32; 2] {
         [self.config.width as f32, self.config.height as f32]
     }
 
@@ -809,8 +856,8 @@ impl CompositorPlan {
             fx,
             fx2: [
                 if second.is_some() { 1.0 } else { 0.0 },
-                self.config.width as f32,
-                self.config.height as f32,
+                self.canvas_size()[0],
+                self.canvas_size()[1],
                 0.0,
             ],
         };
@@ -1013,6 +1060,9 @@ impl CompositorPlan {
         dst: [f32; 2],
     ) {
         let canvas = match source {
+            TexRef::VerticalBus | TexRef::Output(OutputSlot::VerticalProgram) => {
+                self.vertical_size.unwrap_or([1., 1.])
+            }
             TexRef::Canvas(_)
             | TexRef::BusProgram(_)
             | TexRef::BusPreview(_)
@@ -1025,7 +1075,12 @@ impl CompositorPlan {
         let uniforms = BlitUniforms {
             params: [ftb, taps, 1.0, 1.0],
             src_rect: [0.0, 0.0, 1.0, 1.0],
-            matrix: [0.2126, 0.0722, 1.0, 0.0],
+            matrix: [
+                0.2126,
+                0.0722,
+                1.0,
+                f32::from(source == TexRef::Output(OutputSlot::VerticalProgram)),
+            ],
             size: [canvas[0], canvas[1], dst[0], dst[1]],
         };
         if let Some(index) = self.push_draw(
@@ -1081,6 +1136,122 @@ impl CompositorPlan {
             return TexRef::Transparent;
         }
         self.canvas_tex(id)
+    }
+
+    /// Sample native footage before the horizontal fit. Synthetic and layered
+    /// inputs already have a composed picture in the shared canvas pool.
+    fn vertical_picture(
+        &self,
+        snapshot: &StudioSnapshot,
+        id: InputId,
+    ) -> Option<(TexRef, Placement)> {
+        let node = self.node_of(id)?;
+        let record = &snapshot.inputs[node];
+        let handle = self.nodes[node].handle?;
+        let (tex, src) = if self.nodes[node].has_norm
+            && record.layers.slots.iter().all(Option::is_none)
+            && !matches!(
+                record.source,
+                InputSourceConfig::Virtual { .. }
+                    | InputSourceConfig::Mix { .. }
+                    | InputSourceConfig::Color { .. }
+                    | InputSourceConfig::TestPattern { .. }
+            )
+            && let ResidentSource::Frames { width, height, .. } = self.residency.get(&id)?.source
+        {
+            (TexRef::Norm(handle), [width as f32, height as f32])
+        } else {
+            (TexRef::Canvas(handle), self.main_size())
+        };
+        let f = snapshot.outputs.dual_canvas.framing_for_input(id);
+        Some((
+            tex,
+            Placement::new(&f.transform, &f.crop, f.fit_mode, src, self.canvas_size()),
+        ))
+    }
+
+    fn vertical_layer(
+        &mut self,
+        snapshot: &StudioSnapshot,
+        id: Option<InputId>,
+        slot: usize,
+    ) -> TexRef {
+        let Some((tex, placement)) = id.and_then(|id| self.vertical_picture(snapshot, id)) else {
+            return TexRef::Transparent;
+        };
+        if !self.begin_pass(TargetRef::VerticalLayer(slot), TRANSPARENT) {
+            return TexRef::Transparent;
+        }
+        self.place(tex, None, &placement, [0.; 4]);
+        self.end_pass();
+        TexRef::VerticalLayer(slot)
+    }
+
+    fn emit_vertical(&mut self, snapshot: &StudioSnapshot, ftb: f32) {
+        let v = &snapshot.outputs.dual_canvas;
+        let main = snapshot.mix(MixId::Main);
+        if let Some(t) = main
+            .active_transition
+            .as_ref()
+            .filter(|_| v.follow_main_program)
+        {
+            let stinger = t
+                .kind
+                .stinger_slot()
+                .map(|slot| snapshot.transitions.stinger(slot));
+            let a = self.vertical_layer(snapshot, t.from, 0);
+            let b = self.vertical_layer(snapshot, t.to, 1);
+            let s = self.vertical_layer(snapshot, stinger.and_then(|cfg| cfg.input_id), 2);
+            let mut options = self.transition_options();
+            if let Some(cfg) = stinger {
+                options.stinger_cut_point = cfg.cut_point;
+            }
+            options.stinger_cut_executed = t.stinger_cut_executed;
+            if self.begin_pass(TargetRef::VerticalBus, OPAQUE_BLACK) {
+                self.emit_transition(
+                    snapshot,
+                    t.kind,
+                    t.progress,
+                    t.from,
+                    t.to,
+                    [a, b, s],
+                    &options,
+                );
+                self.end_pass();
+            }
+        } else if self.begin_pass(TargetRef::VerticalBus, OPAQUE_BLACK) {
+            let id = if v.follow_main_program {
+                main.program
+            } else {
+                v.program_input
+            };
+            if let Some((tex, placement)) = id.and_then(|id| self.vertical_picture(snapshot, id)) {
+                self.place(tex, None, &placement, [0.; 4]);
+            }
+            self.end_pass();
+        }
+        for overlay in &snapshot.overlays {
+            if v.overlay_mask & (1 << overlay.channel.index()) == 0 || !overlay.is_active() {
+                continue;
+            }
+            let envelope = if overlay.state == OverlayState::OnAir {
+                1.
+            } else {
+                overlay.progress.clamp(0., 1.)
+            };
+            // Reuse transition scratch after the bus draw. A separate placement
+            // keeps layout crop/rotation independent from source framing.
+            let source = self.vertical_layer(snapshot, overlay.input, 0);
+            if self.begin_pass(TargetRef::VerticalOverlay, TRANSPARENT) {
+                self.draw_overlay(snapshot, overlay, envelope, true, source);
+                self.end_pass();
+            }
+        }
+        self.emit_resolve(
+            TargetRef::Output(OutputSlot::VerticalProgram),
+            TexRef::VerticalBus,
+            if v.follow_main_program { ftb } else { 0. },
+        );
     }
 
     fn emit_bus(&mut self, snapshot: &StudioSnapshot, mix: MixId, aux_node: Option<usize>) {
@@ -1213,38 +1384,53 @@ impl CompositorPlan {
         if let Some(node) = id.and_then(|id| self.node_of(id)) {
             let record = &snapshot.inputs[node];
             let base_id = record.source.virtual_source().unwrap_or(record.id);
-            let norm = match self.nodes[node].handle {
-                Some(handle) if self.nodes[node].has_norm => TexRef::Norm(handle),
-                _ => TexRef::Transparent,
-            };
-            self.merge_sources[base] = norm;
-            records.push(MergeRecord {
-                id: base_id,
-                rank: 0,
-                placement: self.base_placement(record),
-                source: base as u32,
-            });
-            for (slot, layer) in record.layers.slots.iter().enumerate() {
-                let Some(layer) = layer else { continue };
-                if !layer.visible || layer.opacity <= 0.0 || self.is_suppressed(node, slot as u8) {
-                    continue;
+            if self.composing_vertical {
+                if let Some((tex, placement)) = self.vertical_picture(snapshot, record.id) {
+                    self.merge_sources[base] = tex;
+                    records.push(MergeRecord {
+                        id: base_id,
+                        rank: 0,
+                        placement,
+                        source: base as u32,
+                    });
                 }
-                let key = base + records.len();
-                self.merge_sources[key] = self.canvas_tex(Some(layer.source));
+            } else {
+                let norm = match self.nodes[node].handle {
+                    Some(handle) if self.nodes[node].has_norm => TexRef::Norm(handle),
+                    _ => TexRef::Transparent,
+                };
+                self.merge_sources[base] = norm;
                 records.push(MergeRecord {
-                    id: layer.source,
-                    rank: slot as u8 + 1,
-                    placement: Placement::new(
-                        &layer.transform,
-                        &layer.crop,
-                        AspectFitMode::Letterbox,
-                        canvas,
-                        canvas,
-                    )
-                    .with_border(&layer.border)
-                    .with_opacity(layer.opacity),
-                    source: key as u32,
+                    id: base_id,
+                    rank: 0,
+                    placement: self.base_placement(record),
+                    source: base as u32,
                 });
+                for (slot, layer) in record.layers.slots.iter().enumerate() {
+                    let Some(layer) = layer else { continue };
+                    if !layer.visible
+                        || layer.opacity <= 0.0
+                        || self.is_suppressed(node, slot as u8)
+                    {
+                        continue;
+                    }
+                    let key = base + records.len();
+                    self.merge_sources[key] = self.canvas_tex(Some(layer.source));
+                    records.push(MergeRecord {
+                        id: layer.source,
+                        rank: slot as u8 + 1,
+                        placement: Placement::new(
+                            &layer.transform,
+                            &layer.crop,
+                            AspectFitMode::Letterbox,
+                            canvas,
+                            canvas,
+                        )
+                        .with_border(&layer.border)
+                        .with_opacity(layer.opacity),
+                        source: key as u32,
+                    });
+                }
             }
         }
         if side_b {
@@ -1286,7 +1472,23 @@ impl CompositorPlan {
         envelope: f32,
         program: bool,
     ) {
-        let source = self.canvas_tex(overlay.input);
+        self.draw_overlay(
+            snapshot,
+            overlay,
+            envelope,
+            program,
+            self.canvas_tex(overlay.input),
+        );
+    }
+
+    fn draw_overlay(
+        &mut self,
+        snapshot: &StudioSnapshot,
+        overlay: &OverlayChannelState,
+        envelope: f32,
+        program: bool,
+        source: TexRef,
+    ) {
         if source == TexRef::Transparent || envelope <= 0.0 {
             return;
         }
@@ -1309,14 +1511,14 @@ impl CompositorPlan {
             None
         });
         let e = if program { envelope } else { 1.0 };
-        let mut stinger_media = TexRef::Transparent;
+        let mut stinger_media = None;
         if let Some(slot) = stinger_slot.filter(|_| program) {
             let cfg = snapshot.transitions.stinger(slot);
             if e < cfg.cut_point {
                 placement.opacity = 0.0;
             }
             if e < 1.0 {
-                stinger_media = self.canvas_tex(cfg.input_id);
+                stinger_media = cfg.input_id;
             }
         } else if program {
             match overlay.effect {
@@ -1344,8 +1546,19 @@ impl CompositorPlan {
         if placement.opacity > 0.0 {
             self.place(source, None, &placement, fx);
         }
-        if stinger_media != TexRef::Transparent {
-            self.place(stinger_media, None, &Placement::identity(canvas), [0.0; 4]);
+        if let Some(id) = stinger_media {
+            if self.composing_vertical {
+                if let Some((tex, placement)) = self.vertical_picture(snapshot, id) {
+                    self.place(tex, None, &placement, [0.; 4]);
+                }
+            } else {
+                self.place(
+                    self.canvas_tex(Some(id)),
+                    None,
+                    &Placement::identity(canvas),
+                    [0.; 4],
+                );
+            }
         }
     }
 
@@ -1354,6 +1567,7 @@ impl CompositorPlan {
             OutputRoutingSource::Program | OutputRoutingSource::Mix(MixId::Main) => {
                 (TexRef::BusProgram(MixId::Main), ftb)
             }
+            OutputRoutingSource::VerticalProgram => (TexRef::VerticalBus, ftb),
             OutputRoutingSource::Preview => (TexRef::BusPreview(MixId::Main), 0.0),
             OutputRoutingSource::Multiview => (TexRef::Multiview, 0.0),
             OutputRoutingSource::Mix(mix) => {
@@ -1494,6 +1708,9 @@ impl CompositorPlan {
             MultiviewCellSource::MixPreview(mix) if self.config.mix_enabled(mix) => {
                 TexRef::BusPreview(mix)
             }
+            MultiviewCellSource::VerticalProgram if self.vertical_size.is_some() => {
+                TexRef::Output(OutputSlot::VerticalProgram)
+            }
             MultiviewCellSource::Input(id) => self.canvas_tex(Some(id)),
             MultiviewCellSource::ReplayQuad(channel) => self.residency.get(&channel.quad_surface_id())
                 .filter(|r| matches!(r.source, ResidentSource::Frames { color, .. } if color.format == CompositorPixelFormat::Rgba8))
@@ -1519,7 +1736,11 @@ impl CompositorPlan {
                 self.cell_texture(source)
             };
             if tex != TexRef::Transparent && cell.width() > 0 && cell.height() > 0 {
-                let rect = cell.letterbox(aspect);
+                let rect = cell.letterbox(if source == MultiviewCellSource::VerticalProgram {
+                    self.vertical_size.map_or(aspect, |[w, h]| w / h)
+                } else {
+                    aspect
+                });
                 self.blit(
                     PipelineKind::Blit,
                     tex,
@@ -1620,6 +1841,25 @@ impl CompositorPlan {
             MultiviewCellSource::MixProgram(_) | MultiviewCellSource::MixPreview(_)
         );
 
+        if mv.show_safe_guides
+            && source == MultiviewCellSource::VerticalProgram
+            && let Some([w, h]) = self.vertical_size
+        {
+            let [x, y, r, b] = cell.letterbox(w / h);
+            let (pw, ph) = (r - x, b - y);
+            for &[left, top, right, bottom] in snapshot.outputs.dual_canvas.safe_area.guides() {
+                hud.frame(
+                    [
+                        (x + pw * left).round(),
+                        (y + ph * top).round(),
+                        (r - pw * right).round(),
+                        (b - ph * bottom).round(),
+                    ],
+                    1.,
+                    [0.6; 4],
+                );
+            }
+        }
         // 1. Safe guides over the fitted picture.
         if mv.show_safe_guides && is_monitor {
             let pic = cell.letterbox(aspect);
@@ -1673,6 +1913,9 @@ impl CompositorPlan {
             let max_w = (timer_x - text_x).max(0.0);
             let mut digits = [0_u8; 8];
             match source {
+                MultiviewCellSource::VerticalProgram => {
+                    hud.text(text_x, text_y, scale, &[b"PGM 9:16"], max_w, text_color);
+                }
                 MultiviewCellSource::MixProgram(mix) | MultiviewCellSource::MixPreview(mix) => {
                     let n = write_decimal(mix.index() as u64 + 1, &mut digits);
                     let prefix: &[u8] = if matches!(source, MultiviewCellSource::MixProgram(_)) {

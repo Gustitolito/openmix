@@ -28,6 +28,67 @@ struct ReadbackSlot {
     pts_ns: u64,
 }
 
+/// On-demand native RGBA readback for one additional routed output. The
+/// compositor polls the shared device, so neither scheduling nor draining
+/// waits for a submission. CPU frames remain leased until consumers release them.
+#[derive(Debug)]
+pub struct OutputReadback {
+    ring: ReadbackRing,
+    previous_tick: Option<u64>,
+}
+
+impl OutputReadback {
+    #[must_use]
+    pub fn new(
+        device: &wgpu::Device,
+        view: &crate::OutputView,
+        rate: FrameRate,
+        source: OutputRoutingSource,
+    ) -> Self {
+        Self {
+            ring: ReadbackRing::new(
+                device,
+                ReadbackFormat::Rgba8,
+                view.width,
+                view.height,
+                rate,
+                source,
+            ),
+            previous_tick: None,
+        }
+    }
+
+    pub fn schedule(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &crate::OutputView,
+        tick: u64,
+    ) {
+        if self.previous_tick == Some(tick) {
+            return;
+        }
+        if (self.ring.width, self.ring.height) != (view.width, view.height) {
+            *self = Self::new(device, view, self.ring.frame_rate, self.ring.source);
+        }
+        let pts = crate::deadline_ns(tick, self.ring.frame_rate);
+        let Some(slot) = self.ring.claim(tick, pts, true) else {
+            return;
+        };
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        self.ring
+            .encode_copy(&mut encoder, slot, view.view.texture(), None);
+        queue.submit([encoder.finish()]);
+        self.ring.after_submit();
+        self.previous_tick = Some(tick);
+    }
+
+    pub fn try_pop(&mut self) -> Option<ReadbackFrame> {
+        self.ring.harvest();
+        self.ring.pop()
+    }
+}
+
 /// Staging ring harvested exclusively via non-blocking polls.
 #[derive(Debug)]
 pub struct ReadbackRing {

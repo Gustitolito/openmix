@@ -154,6 +154,40 @@ impl StudioSnapshot {
             Route::Preview => self.depends_on(self.tally_preview_set().into_iter().collect(), id),
             Route::Multiview => self.contains_input(id),
             Route::Program => self.depends_on(self.main_output_roots(), id),
+            Route::VerticalProgram => {
+                let config = &self.outputs.dual_canvas;
+                if !config.enabled {
+                    return false;
+                }
+                let mut roots = Vec::new();
+                if config.follow_main_program {
+                    let main = self.mix(crate::MixId::Main);
+                    roots.extend(main.program);
+                    if let Some(t) = &main.active_transition {
+                        roots.extend(t.from);
+                        roots.extend(t.to);
+                        if let Some(slot) = t.kind.stinger_slot() {
+                            roots.extend(self.transitions.stinger(slot).input_id);
+                        }
+                    }
+                } else {
+                    roots.extend(config.program_input);
+                }
+                for o in &self.overlays {
+                    if o.is_active() && config.overlay_mask & (1 << o.channel.index()) != 0 {
+                        roots.extend(o.input);
+                        roots.extend(o.pending_input);
+                        if let Some(slot) = o
+                            .effect
+                            .stinger_slot()
+                            .or(o.stinger_slot.filter(|_| o.is_stinger))
+                        {
+                            roots.extend(self.transitions.stinger(slot).input_id);
+                        }
+                    }
+                }
+                self.depends_on(roots, id)
+            }
             Route::Mix(mix) => {
                 let bus = self.mix(mix);
                 let mut roots: Vec<_> = bus.program.into_iter().collect();
@@ -164,6 +198,28 @@ impl StudioSnapshot {
                 self.depends_on(roots, id)
             }
         }
+    }
+
+    pub(crate) fn vertical_live(&self) -> bool {
+        let o = &self.outputs;
+        [
+            (o.external.active, o.external.source),
+            (o.fullscreen.active, o.fullscreen.source_1),
+            (o.fullscreen.output_2_active, o.fullscreen.source_2),
+        ]
+        .contains(&(true, Route::VerticalProgram))
+    }
+
+    pub(crate) fn protect_dual_canvas(
+        &self,
+        next: &crate::DualCanvasConfig,
+    ) -> Result<(), crate::CoreError> {
+        if self.outputs.dual_canvas.disrupts(next) && self.vertical_live() {
+            return Err(crate::CoreError::Conflict(
+                "ProtectedOutputs: vertical program is live.".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn depends_on(&self, mut roots: Vec<InputId>, target: InputId) -> bool {

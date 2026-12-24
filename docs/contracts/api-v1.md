@@ -26,7 +26,7 @@ All paths in the HTTP tables are relative to `/api/v1`.
 | `POST /ws-ticket` | Issue a single-use WebSocket ticket. Returns `ticket` and `expires_in_secs` (30). |
 | `GET /ws` | Upgrade to WebSocket. See framing below. |
 
-The `capabilities` array advertises contract support for `switcher`, `overlays`, `extended_overlays`, `audio_mixer`, `recording`, `iso_recording`, `streaming`, `openmix_call`, `fullscreen_outputs`, `web_controller`, `animated_titles`, `live_data_sources`, `instant_replay`, `virtual_camera`, `web_browser`, `ptz`, `media_plugins`, `app_audio`, `multiview_24` and `iso_audio_buses`. Runtime availability of platform backends is reported by their corresponding endpoints.
+The `capabilities` array advertises contract support for `switcher`, `overlays`, `extended_overlays`, `audio_mixer`, `recording`, `iso_recording`, `streaming`, `openmix_call`, `fullscreen_outputs`, `web_controller`, `animated_titles`, `live_data_sources`, `instant_replay`, `virtual_camera`, `web_browser`, `ptz`, `media_plugins`, `app_audio`, `multiview_24`, `iso_audio_buses` and `dual_canvas`. Runtime availability of platform backends is reported by their corresponding endpoints.
 
 Diagnostics returns string fields `app_version` and `api_version`. Its integer fields are `uptime_ms` (monotonic elapsed milliseconds since server startup), `revision`, `clock_us` (studio clock), `input_count`, `ws_clients`, `tcp_clients` and `streaming_active_channels` (connecting, live or reconnecting). `active_program_input` is the Main Program input UUID or null. `recording_active`, `iso_active`, `virtual_camera_active`, `replay_recording` and `replay_playing` are booleans. Replay playback is active when either channel is playing.
 
@@ -101,6 +101,10 @@ The channel response exposes the ephemeral `quad_view` flag, which defaults to f
 | `POST /ptz/{input}/move`, `POST /ptz/{input}/stop`, `POST /ptz/{input}/focus`, `POST /ptz/{input}/home` | Move with `pan`, `tilt` and `zoom`. Focus takes `mode` of `auto`, `manual`, `near`, `far` or `stop`, and optional `speed`. Stop and home take no body. Returns `ok`. |
 | `POST /ptz/{input}/presets/{slot}/save`, `POST /ptz/{input}/presets/{slot}/recall`, `DELETE /ptz/{input}/presets/{slot}` | Save (optional `name`), recall or remove a preset in slot 1 through 16. Actions return `ok`. Removal also returns `revision`. |
 | `POST /browser/{input}/reload`, `POST /browser/{input}/navigate`, `POST /browser/{input}/css`, `POST /browser/{input}/interact` | Reload, change `url`, set `css` or inject a typed mouse/key event. Returns `ok`. Navigation and CSS updates also return `revision`. |
+| `GET /outputs/dual-canvas` | Returns the current `DualCanvasConfig` including defaults. |
+| `POST /outputs/dual-canvas` | Replaces the configuration. Omitted fields use defaults. |
+| `POST /outputs/dual-canvas/framing/{input}` | Sets a `VerticalFraming` for an input selector. |
+| `DELETE /outputs/dual-canvas/framing/{input}` | Clears the override and restores the default fit. |
 | `GET /outputs/multiview` | Returns the current `MultiviewConfig`, including its layout and HUD flags. |
 | `POST /outputs/multiview` | Replaces `MultiviewConfig`. Omitted fields use their defaults. Returns `ok` and `revision`. |
 | `POST /outputs/iso/audio-buses` | Replaces `audio_buses` and `per_input_audio_buses`. Omitted collections default to empty. Returns `ok` and `revision`. Changing the selection during active ISO recording returns 409 with `CoreConflict`. |
@@ -221,3 +225,16 @@ Per-input activators take a one-based slot. They include `Input` and `InputPrevi
 Within v1.x, existing routes, accepted payloads, field types, enum tags, status semantics, function names and framing stay compatible. Minor releases may add endpoints, capabilities, optional fields and opt-in messages. Clients should ignore unknown response fields, capabilities and optional message types. Bug fixes may restore documented behavior. Deprecations are announced in release notes with a replacement and migration guidance. Removal or another incompatible wire change requires a new major contract.
 
 Presets written by v0.1.0 through v0.6.1 already used metadata format `openmix-preset` and schema version `1`. Additions to schema v1 must have defaults and use a TOML-safe representation, such as keyed maps for sparse slots. A breaking structural change requires a new preset schema version and a registered deterministic migration from the preceding version. Loaders reject version 0 and versions above the supported maximum. [Preset schema](preset-v1.schema.json)
+
+## Dual canvas
+
+The `dual_canvas` capability adds `VerticalProgram` to video routes and multiview cells. The default canvas is disabled, follows Main Program and uses 1080×1920 with Cover framing. Width and height must be even and within 64–4320 and 64–7680 respectively. The low eight bits of `overlay_mask` opt channels 1–8 in individually. Guides appear only on monitors. See the [preset schema](preset-v1.schema.json) for the configuration and framing fields.
+
+Canvas mutations return `ok`, `revision` and `events`. Disabling or resizing a live routed canvas returns HTTP 409 `CoreConflict`. Framing and guide changes remain available while live.
+
+| Function | Parameters |
+| --- | --- |
+| `SetDualCanvasEnabled` | Boolean `Value` |
+| `ToggleDualCanvas` | None |
+| `SetDualCanvasProgram` | `Input` selector or empty to clear the independent selection. Set `follow_main_program` to false to use it. |
+| `SetDualCanvasSafeArea` | `Value` of `None`, `Reels`, `TikTok`, `Shorts` or `Broadcast9x16` |

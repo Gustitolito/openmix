@@ -247,10 +247,19 @@ impl StudioSnapshot {
         self.expand_visible_layers(self.main_output_roots())
     }
 
+    fn program_roots(&self) -> Vec<InputId> {
+        let mut roots = self.main_output_roots();
+        let config = &self.outputs.dual_canvas;
+        if config.enabled && !config.follow_main_program {
+            roots.extend(config.program_input);
+        }
+        roots
+    }
+
     /// Inputs whose tally is `Program`.
     #[must_use]
     pub fn tally_program_set(&self) -> BTreeSet<InputId> {
-        let roots = self.main_output_roots();
+        let roots = self.program_roots();
         if self.production.tally_includes_layers {
             self.expand_visible_layers(roots)
         } else {
@@ -328,7 +337,7 @@ impl StudioSnapshot {
     /// on an active overlay, or inside a visible layer of any of those.
     #[must_use]
     pub fn is_visible_on_any_output(&self, id: InputId) -> bool {
-        let mut roots = self.main_output_roots();
+        let mut roots = self.program_roots();
         for mix in &self.mixes[1..] {
             roots.extend(mix.program);
             if let Some(transition) = &mix.active_transition {

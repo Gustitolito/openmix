@@ -46,7 +46,7 @@ pub use crate::format::{
     AlphaMode, ChromaSiting, ColorMatrix, ColorRange, CompositorFrameView, CompositorPixelFormat,
     VideoPlaneRef,
 };
-pub use crate::gpu::{AdapterSummary, CompositorContext};
+pub use crate::gpu::{AdapterSummary, CompositorContext, OutputReadback};
 pub use crate::multiview::{MultiviewCellSource, MultiviewConfig, MultiviewLayout};
 pub use crate::plan::CompositorPlan;
 pub use crate::uniforms::{

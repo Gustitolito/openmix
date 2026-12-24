@@ -465,6 +465,26 @@ export function getPresetDefinitions(state) {
 		),
 	]
 
+	if (state.hasCapability('dual_canvas')) {
+		outputIds.push(addPreset('dual_canvas_toggle', simplePreset(
+			'Toggle vertical canvas', { text: '9:16\n$(openmix:dual_canvas_safe_area)' },
+			[{ actionId: 'dual_canvas_toggle', options: {} }],
+			[{ feedbackId: 'dual_canvas_enabled', options: {}, style: { bgcolor: COLORS.GREEN } }],
+		)))
+		for (const guide of ['None', 'Reels', 'TikTok', 'Shorts', 'Broadcast9x16']) {
+			outputIds.push(addPreset('dual_canvas_' + guide, simplePreset(
+				'Vertical safe area ' + guide, { text: '9:16\n' + guide },
+				[{ actionId: 'dual_canvas_safe_area', options: { guide } }],
+			)))
+		}
+		for (const input of rackInputs) {
+			outputIds.push(addPreset('dual_canvas_program_' + input.slot, simplePreset(
+				'Vertical program ' + input.title, { text: '9:16 ' + input.slot + '\n' + input.title },
+				[{ actionId: 'dual_canvas_program', options: { input: input.id } }],
+			)))
+		}
+	}
+
 	structure.push({
 		id: 'outputs',
 		name: 'Outputs & ISO/Safety',

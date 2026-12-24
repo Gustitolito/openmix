@@ -340,6 +340,15 @@ impl StudioEngine {
     /// Removes an input and atomically clears every reference to it.
     fn remove_input(&mut self, id: InputId, tx: &mut Tx) -> Result<(), CoreError> {
         let index = self.require_input(id)?;
+        if self.state.vertical_live()
+            && self
+                .state
+                .input_feeds_route(id, crate::OutputRoutingSource::VerticalProgram)
+        {
+            return Err(CoreError::Conflict(
+                "ProtectedOutputs: input feeds vertical program.".into(),
+            ));
+        }
         if self.state.has_protected_output() && self.state.input_feeds_output(id) {
             return Err(CoreError::ProtectedInput);
         }
@@ -392,6 +401,12 @@ impl StudioEngine {
             .is_some()
         {
             tx.event(StudioEventKind::IsoAudioBusesUpdated);
+        }
+        let vertical = &mut outputs.dual_canvas;
+        let removed = vertical.input_framings.remove(&id.to_string()).is_some();
+        if removed || vertical.program_input == Some(id) {
+            vertical.program_input = vertical.program_input.filter(|&input| input != id);
+            tx.event(StudioEventKind::DualCanvasUpdated);
         }
         let overrides = &mut outputs.multiview.cell_overrides;
         let old_len = overrides.len();

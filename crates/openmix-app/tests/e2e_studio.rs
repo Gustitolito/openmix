@@ -149,6 +149,81 @@ async fn e2e_01_headless_boot_renders_live_video_and_audio_meters() {
     finish(studio).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_vertical_recording_rejects_disruptive_changes_over_http() {
+    if openmix_video::FfmpegCliBackend::probe().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = studio_config();
+    config.outputs.recording.directory = dir.path().to_owned();
+    config.outputs.recording.video_source = openmix_core::OutputRoutingSource::VerticalProgram;
+    config.outputs.recording.video.encoder = openmix_video::EncoderPreference::Software;
+    let studio = boot_with(config).await;
+    let addr = studio.http_addr().unwrap();
+    let post = async |body: &str, code| {
+        http_request(
+            addr,
+            "POST",
+            "/api/v1/outputs/dual-canvas",
+            "Content-Type: application/json\r\n",
+            body,
+            code,
+        )
+        .await
+    };
+    post(r#"{"enabled":true,"width":90,"height":160}"#, 200).await;
+    http(addr, "/api/?Function=StartRecording").await;
+    until(|| studio.store().load_snapshot().outputs.recording.active).await;
+    for body in [
+        r#"{"enabled":false}"#,
+        r#"{"enabled":true,"width":96,"height":160}"#,
+    ] {
+        assert!(post(body, 409).await.contains("CoreConflict"));
+    }
+    post(
+        r#"{"enabled":true,"width":90,"height":160,"safe_area":"TikTok"}"#,
+        200,
+    )
+    .await;
+    until(|| {
+        studio
+            .backend()
+            .surface_handles()
+            .iter()
+            .any(|h| h.target == SurfaceTarget::VerticalProgram && (h.width, h.height) == (90, 160))
+    })
+    .await;
+    // Surface publication precedes asynchronous encoder startup. Wait for
+    // the first muxed bytes, then let the sink finalize before shutdown.
+    let file = timeout(WAIT, async {
+        loop {
+            if let Some(entry) = std::fs::read_dir(dir.path())
+                .unwrap()
+                .flatten()
+                .find(|entry| {
+                    entry
+                        .metadata()
+                        .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+                })
+            {
+                break entry.path();
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("no vertical recording data written");
+    http(addr, "/api/?Function=StopRecording").await;
+    until(|| !studio.backend().session_guard().is_protected()).await;
+    finish(studio).await;
+    let meta = openmix_video::FfmpegCliBackend::probe()
+        .unwrap()
+        .probe_media(file.to_str().unwrap())
+        .unwrap();
+    assert_eq!((meta.width, meta.height), (90, 160));
+}
+
 async fn http(addr: SocketAddr, path: &str) -> String {
     http_request(addr, "GET", path, "", "", 200).await
 }

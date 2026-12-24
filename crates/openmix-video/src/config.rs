@@ -172,9 +172,9 @@ pub struct VideoEncodeSettings {
     pub encoder: EncoderPreference, // default AutoHw
     pub codec: VideoCodec,          // default H264
     pub h264_profile: H264Profile,  // default High
-    /// Target output width (`None` => inherit `ProductionSettings::width`).
+    /// Target output width (`None` => inherit the incoming route width).
     pub width: Option<u32>,
-    /// Target output height (`None` => inherit `ProductionSettings::height`).
+    /// Target output height (`None` => inherit the incoming route height).
     pub height: Option<u32>,
     /// Target output frame rate (`None` => inherit `ProductionSettings::frame_rate`).
     pub fps: Option<FrameRate>,

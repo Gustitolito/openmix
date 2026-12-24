@@ -1297,6 +1297,7 @@ fn reserve_path(config: &RecordingConfig) -> Result<PathBuf, VideoError> {
     let date = timestamp.format("%Y-%m-%d").to_string();
     let time = timestamp.format("%H-%M-%S").to_string();
     let mix = match config.video_source {
+        OutputRoutingSource::VerticalProgram => "VerticalProgram".to_owned(),
         OutputRoutingSource::Mix(mix) => format!("Mix{}", mix.index() + 1),
         _ => "Program".to_owned(),
     };

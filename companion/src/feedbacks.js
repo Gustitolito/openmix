@@ -478,6 +478,14 @@ export function getFeedbackDefinitions(state) {
 		},
 	}
 
+	if (state.hasCapability('dual_canvas')) {
+		feedbacks.dual_canvas_enabled = {
+			type: 'boolean', name: 'Vertical canvas enabled', options: [],
+			defaultStyle: { bgcolor: COLORS.GREEN, color: COLORS.WHITE },
+			callback: () => state.outputs.dualCanvas.enabled,
+		}
+	}
+
 	if (state.supportsRundown()) {
 		const cueChoices = state.getRundownCueChoices()
 		feedbacks.rundown_state = {

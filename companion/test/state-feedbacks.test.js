@@ -24,7 +24,8 @@ async function waitUntil(predicate, timeoutMs = 1500) {
 }
 
 test('full state seeding, TCP tally/activator updates, HTTP reconciliation, feedbacks, presets, and variables', async (t) => {
-	const studio = new MockOpenMixStudio()
+	const studio = new MockOpenMixStudio({ capabilities: [...createBaseCapabilities(), 'dual_canvas'] })
+	studio.snapshot.outputs.dual_canvas = { enabled: true, safe_area: 'Reels', program_input: INPUT_1_ID }
 	await studio.start()
 	t.after(() => studio.stop())
 
@@ -43,6 +44,13 @@ test('full state seeding, TCP tally/activator updates, HTTP reconciliation, feed
 	})
 
 	assert.equal(host.currentStatus, STATUS.Ok)
+	assert.equal(host.evalFeedback('dual_canvas_enabled', {}), true)
+	assert.equal(host.variableValues.dual_canvas_safe_area, 'Reels')
+	assert.equal(host.variableValues.dual_canvas_program, INPUT_1_ID)
+	for (const id of ['dual_canvas_toggle', 'dual_canvas_safe_area', 'dual_canvas_program']) {
+		assert.ok(host.actions[id])
+	}
+	assert.equal(host.presets.dual_canvas_Reels.steps[0].down[0].options.guide, 'Reels')
 
 	// Main & Mix 2 tally (by UUID and by 1-based slot)
 	assert.equal(host.evalFeedback('input_tally', { mix: '0', input: INPUT_1_ID, state: 'program' }), true)

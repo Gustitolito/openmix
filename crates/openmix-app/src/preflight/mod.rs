@@ -477,6 +477,8 @@ fn find_matches(
 pub(crate) fn inputs_changed(previous: &StudioSnapshot, next: &StudioSnapshot) -> bool {
     previous.production != next.production
         || previous.replay.config != next.replay.config
+        || previous.outputs.dual_canvas.enabled != next.outputs.dual_canvas.enabled
+        || previous.outputs.external.source != next.outputs.external.source
         || previous.outputs.recording.dual_record != next.outputs.recording.dual_record
         || previous.outputs.iso_recorder.audio_buses != next.outputs.iso_recorder.audio_buses
         || previous.outputs.iso_recorder.per_input_audio_buses

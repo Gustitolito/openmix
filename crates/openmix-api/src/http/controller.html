@@ -40,6 +40,9 @@ button[aria-pressed="true"] { border-color: var(--amber); background: #473618; c
 .status[data-state="live"] { background: var(--green); }
 .status[data-state="retry"] { background: #503711; color: #ffd47c; }
 .outputs { flex-basis: 100%; }
+.vertical-controls { min-width: 0; flex-wrap: wrap; }
+.vertical-controls select { min-width: 0; max-width: 100%; }
+#vertical-toggle[aria-pressed="true"] { background: var(--green); }
 .outputs button { flex: 1 0 auto; font-weight: 700; font-size: .83rem; }
 .outputs button[aria-pressed="true"], #ftb[aria-pressed="true"], #replay-record[aria-pressed="true"] {
   border-color: var(--red); background: #572223; color: #fff0ee;
@@ -225,6 +228,17 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
     </select>
     <button type="button" id="lock"></button>
     <div class="outputs row" id="outputs"></div>
+    <div class="vertical-controls row">
+      <button class="status" type="button" id="vertical-toggle" aria-pressed="false" disabled>9:16</button>
+      <label for="vertical-safe" data-text="verticalSafeArea"></label>
+      <select id="vertical-safe" disabled>
+        <option value="None" data-text="panelNone"></option>
+        <option value="Reels" data-text="verticalReels"></option>
+        <option value="TikTok" data-text="verticalTikTok"></option>
+        <option value="Shorts" data-text="verticalShorts"></option>
+        <option value="Broadcast9x16" data-text="verticalBroadcast"></option>
+      </select>
+    </div>
   </div>
 </header>
 <main id="controller" data-view="switcher">
@@ -529,7 +543,16 @@ function renderStatus() {
   $('connection').dataset.state = connection;
   $('lock').textContent = t(enabled ? 'lock' : 'connect');
 }
+$('vertical-toggle').onclick = () => run('ToggleDualCanvas');
+$('vertical-safe').onchange = () => run('SetDualCanvasSafeArea', { Value: $('vertical-safe').value }, requestRefresh);
 function renderOutputs() {
+  const vertical = studio?.outputs?.dual_canvas;
+  const toggle = $('vertical-toggle');
+  toggle.disabled = $('vertical-safe').disabled = !online();
+  pressed(toggle, Boolean(vertical?.enabled));
+  label(toggle, t('verticalProgram'));
+  toggle.textContent = '9:16 ' + t(vertical?.enabled ? 'verticalOn' : 'verticalOff');
+  $('vertical-safe').value = vertical?.safe_area ?? 'None';
   for (const { control, active } of transports) {
     control.disabled = !online();
     pressed(control, Boolean(studio && active(studio.outputs)));
@@ -1297,6 +1320,8 @@ function snapshotTally(snapshot) {
   const program = new Set();
   const preview = new Set([main.preview]);
   const roots = [main.program, main.active_transition?.from, main.active_transition?.to];
+  const vertical = snapshot.outputs?.dual_canvas;
+  if (vertical?.enabled && !vertical.follow_main_program) roots.push(vertical.program_input);
   const rack = new Map(snapshot.inputs.map((record) => [record.id, record]));
   for (const overlay of snapshot.overlays) {
     if (overlay.state === 'Previewing') preview.add(overlay.input);
@@ -1408,6 +1433,7 @@ function applyEvent(event, frameRevision, hasRundown = false) {
       }
       break;
     }
+    case 'DualCanvasUpdated': case 'ConfigHistoryApplied':
     case 'PtzConfigUpdated':
     case 'InputAdded': case 'InputRemoved': case 'InputReordered': case 'InputUpdated':
     case 'ProductionSettingsChanged': case 'PresetLoaded': case 'StudioReset': case 'PresetDirtyChanged':
@@ -1669,6 +1695,7 @@ function localize() {
   $('login-error').textContent = loginProblem ? t(loginProblem) : '';
   $('login-error').hidden = !loginProblem;
   renderStatus();
+  renderOutputs();
   renderSwitcher();
   renderTitles();
   renderSources();
