@@ -103,6 +103,7 @@ impl StudioApp {
                 .device_or_target_name
                 .clone_from(&snapshot.outputs.external.virtual_camera_name);
         }
+        self.output_base = Some(config.clone());
         self.dual_record_draft = None;
         config
     }
@@ -112,57 +113,96 @@ impl StudioApp {
         snapshot: &StudioSnapshot,
         config: &OutputSinkConfig,
     ) -> bool {
-        if snapshot.outputs.external.active
-            && self.backend.output_config().is_some_and(|current| {
-                external_config_disruptive(&current.external, &config.external)
-            })
-        {
-            self.notice(crate::backend::UiNotice::ExternalOutputConflict);
-            return false;
-        }
-        if config.external.backend == ExternalOutputBackendKind::VirtualCamera
-            && !valid_camera_name(&config.external.device_or_target_name)
-        {
-            self.notice(crate::backend::UiNotice::FileIoError(
-                tr(Message::DlgInvalidCameraName).into(),
-            ));
-            return false;
-        }
-        let mut config = config.clone();
-        if config.external.backend == ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Omt)
-        {
-            config.external.device_or_target_name =
-                config.external.device_or_target_name.trim().to_owned();
-            if let Err(reason) =
-                openmix_video::omt::validate_sink_target(&config.external.device_or_target_name)
+        let base = self.output_base.clone().unwrap_or_default();
+        let external_changed = config.external != base.external;
+        let mut external_to_apply = None;
+        if external_changed {
+            let mut next_external = config.external.clone();
+            if snapshot.outputs.external.active
+                && let Some(current) = self.backend.output_config()
             {
-                self.notice(crate::backend::UiNotice::FileIoError(reason));
+                let live_target =
+                    effective_external_target(&current.external, &snapshot.outputs.external);
+                if external_config_disruptive(&current.external, live_target, &next_external) {
+                    self.push_toast(
+                        crate::backend::ToastNotice::ExternalOutputConflict,
+                        crate::backend::ToastSeverity::Warning,
+                    );
+                    return false;
+                }
+                next_external
+                    .device_or_target_name
+                    .clone_from(&current.external.device_or_target_name);
+            }
+            if next_external.backend == ExternalOutputBackendKind::VirtualCamera
+                && !valid_camera_name(&next_external.device_or_target_name)
+            {
+                self.push_toast(
+                    crate::backend::ToastNotice::InvalidCameraName,
+                    crate::backend::ToastSeverity::Warning,
+                );
+                return false;
+            }
+            if next_external.backend
+                == ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Omt)
+            {
+                if !snapshot.outputs.external.active {
+                    let trimmed = next_external.device_or_target_name.trim().to_owned();
+                    next_external.device_or_target_name = trimmed;
+                }
+                if let Err(reason) =
+                    openmix_video::omt::validate_sink_target(&next_external.device_or_target_name)
+                {
+                    self.push_toast(
+                        crate::backend::ToastNotice::InvalidOmtTarget(reason),
+                        crate::backend::ToastSeverity::Warning,
+                    );
+                    return false;
+                }
+            }
+            external_to_apply = Some(next_external);
+        }
+
+        if let Some(external) = external_to_apply
+            && !self.video(VideoCommand::UpdateExternalOutputConfig { config: external })
+        {
+            return false;
+        }
+        for (index, (profile, initial)) in
+            config.streams.iter().zip(base.streams.iter()).enumerate()
+        {
+            if profile != initial
+                && !self.video(VideoCommand::UpdateStreamProfile {
+                    channel: u8::try_from(index + 1).unwrap_or(1),
+                    profile: profile.clone(),
+                })
+            {
                 return false;
             }
         }
-        let camera = config.external.backend == ExternalOutputBackendKind::VirtualCamera;
-        let sync_route = camera || config.external.video_source != snapshot.outputs.external.source;
-        self.video(VideoCommand::UpdateOutputConfig {
-            config: config.clone(),
-        }) && self
-            .dual_record_draft
+        if config.iso_recorder != base.iso_recorder
+            && !self.video(VideoCommand::UpdateIsoRecorderConfig {
+                config: config.iso_recorder.clone(),
+            })
+        {
+            return false;
+        }
+        if config.dual_recording != base.dual_recording {
+            let mut merged = self.backend.output_config().unwrap_or_default();
+            merged.recording.clone_from(&config.recording);
+            merged.dual_recording.clone_from(&config.dual_recording);
+            if !self.video(VideoCommand::UpdateOutputConfig { config: merged }) {
+                return false;
+            }
+        } else if config.recording != base.recording
+            && !self.video(VideoCommand::UpdateRecordingConfig {
+                config: config.recording.clone(),
+            })
+        {
+            return false;
+        }
+        self.dual_record_draft
             .is_none_or(|enabled| self.core(CoreCommand::SetDualRecordingEnabled { enabled }))
-            && (!sync_route
-                || self.core(CoreCommand::SetExternalOutputSource {
-                    source: config.external.video_source,
-                }))
-            && (!camera
-                || self.core(CoreCommand::SetVirtualCameraName {
-                    name: config.external.device_or_target_name.clone(),
-                }))
-    }
-
-    fn apply_camera_route(&mut self, external: &openmix_video::ExternalOutputConfig) -> bool {
-        self.core(CoreCommand::SetExternalOutputSource {
-            source: external.video_source,
-        }) && self.core(CoreCommand::SetVirtualCameraName {
-            name: external.device_or_target_name.clone(),
-        })
     }
 
     #[allow(
@@ -719,12 +759,9 @@ impl StudioApp {
                 egui::Button::new(tr(Message::DlgStartVirtualCamera)),
             )
             .clicked()
-            && self.video(VideoCommand::UpdateExternalOutputConfig {
-                config: external.clone(),
-            })
-            && self.apply_camera_route(external)
+            && let Err(error) = self.backend.start_virtual_camera(external.clone())
         {
-            self.core(CoreCommand::SetExternalOutput { active: true });
+            self.notice(crate::backend::UiNotice::DispatchFailed(error));
         }
         #[cfg(windows)]
         self.virtual_camera_driver(ui);
@@ -888,12 +925,24 @@ impl StudioApp {
     }
 }
 
+fn effective_external_target<'a>(
+    config: &'a openmix_video::ExternalOutputConfig,
+    state: &'a openmix_core::ExternalOutputState,
+) -> &'a str {
+    if config.backend == ExternalOutputBackendKind::VirtualCamera {
+        &state.virtual_camera_name
+    } else {
+        &config.device_or_target_name
+    }
+}
+
 fn external_config_disruptive(
     current: &openmix_video::ExternalOutputConfig,
+    live_target: &str,
     next: &openmix_video::ExternalOutputConfig,
 ) -> bool {
     current.backend != next.backend
-        || current.device_or_target_name.trim() != next.device_or_target_name.trim()
+        || live_target.trim() != next.device_or_target_name.trim()
         || current.pixel_format != next.pixel_format
 }
 

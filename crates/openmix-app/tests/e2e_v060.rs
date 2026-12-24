@@ -224,7 +224,7 @@ async fn omt_live_reconfiguration(
     url: &str,
     receiver: &openmix_video::omt::OmtReceiver,
 ) {
-    use openmix_ui::UiNotice;
+    use openmix_core::OutputRoutingSource;
     use openmix_video::{ExternalOutputBackendKind, PixelFormat, VideoCommand, omt::OmtReceiver};
     const EXTERNAL: &str = "/api/v1/outputs/external";
     let mut staging = Vec::new();
@@ -264,7 +264,7 @@ async fn omt_live_reconfiguration(
     }
     // Desktop UI video commands attempting disruptive live edits must also be rejected cleanly.
     let backend = studio.backend();
-    let _ = backend.poll_notices();
+    let _ = backend.take_external_output_conflict();
     let base_output = backend.output_config().expect("output config");
     let mut bad_port = base_output.clone();
     bad_port.external.device_or_target_name = "omt://127.0.0.1:0/HijackPort".into();
@@ -280,13 +280,39 @@ async fn omt_live_reconfiguration(
         VideoCommand::UpdateExternalOutputConfig { config: bad_format },
     ] {
         backend.dispatch_video(cmd).expect("queue video command");
-        until(|| {
-            backend
-                .poll_notices()
-                .contains(&UiNotice::ExternalOutputConflict)
-        })
-        .await;
+        until(|| backend.take_external_output_conflict()).await;
     }
+    // Atomic Virtual Camera start from Desktop UI must also conflict cleanly while OMT is live.
+    let mut vc_start = base_output.external.clone();
+    vc_start.backend = ExternalOutputBackendKind::VirtualCamera;
+    vc_start.device_or_target_name = "Hijack VC".into();
+    backend
+        .start_virtual_camera(vc_start)
+        .expect("queue start_virtual_camera");
+    until(|| backend.take_external_output_conflict()).await;
+
+    // Non-disruptive Desktop live route change (even with padded whitespace on target) must
+    // preserve the exact live target string and atomically sync openmix-core external.source.
+    let mut live_route = base_output.external.clone();
+    live_route.device_or_target_name =
+        format!("  {}  ", base_output.external.device_or_target_name);
+    live_route.video_source = OutputRoutingSource::Preview;
+    backend
+        .dispatch_video(VideoCommand::UpdateExternalOutputConfig { config: live_route })
+        .expect("queue live route change");
+    until(|| {
+        studio.store().load_snapshot().outputs.external.source == OutputRoutingSource::Preview
+    })
+    .await;
+    assert_eq!(
+        backend
+            .output_config()
+            .unwrap()
+            .external
+            .device_or_target_name,
+        base_output.external.device_or_target_name,
+    );
+
     let status = json_request(addr, "GET", EXTERNAL, None, 200).await;
     assert_eq!(status["active"], true, "{status}");
     assert_eq!(status["backend"], "omt");

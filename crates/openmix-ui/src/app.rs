@@ -85,6 +85,7 @@ pub struct StudioApp {
     pub(crate) call_cue: String,
     pub(crate) call_copied: Option<(InputId, f64)>,
     pub(crate) output: Option<OutputSinkConfig>,
+    pub(crate) output_base: Option<OutputSinkConfig>,
     pub(crate) dual_record_draft: Option<bool>,
     pub(crate) shortcuts: ShortcutDraft,
     pub(crate) preflight_panel: crate::dialogs::preflight::PreflightPanel,
@@ -138,6 +139,7 @@ impl StudioApp {
             call_cue: String::new(),
             call_copied: None,
             output: None,
+            output_base: None,
             dual_record_draft: None,
             shortcuts: ShortcutDraft::default(),
             preflight_panel: crate::dialogs::preflight::PreflightPanel::default(),
@@ -308,6 +310,7 @@ impl StudioApp {
     fn clear_closed_dialogs(&mut self) {
         if !matches!(self.state.open_modal, Some(ActiveModal::OutputSettings(_))) {
             self.output = None;
+            self.output_base = None;
         }
         if self.state.open_modal != Some(ActiveModal::DataSources) {
             self.data = None;
@@ -675,6 +678,7 @@ impl StudioApp {
                     self.saving_path = None;
                     self.dialogs.clear();
                     self.output = None;
+                    self.output_base = None;
                     self.preset_name = Some(tr(Message::RecoveryName).to_owned());
                 }
                 ToastSeverity::Info
@@ -690,11 +694,18 @@ impl StudioApp {
             }
             UiNotice::RecoveryWarning
             | UiNotice::ConfigHistoryConflict
-            | UiNotice::ExternalOutputConflict
             | UiNotice::DispatchFailed(_) => ToastSeverity::Warning,
             UiNotice::FileIoError(_) | UiNotice::ReplayExportFailed { .. } => ToastSeverity::Error,
             UiNotice::ReplayExportFinished { .. } => ToastSeverity::Info,
         };
+        self.push_toast(crate::backend::ToastNotice::Public(notice), severity);
+    }
+
+    pub(crate) fn push_toast(
+        &mut self,
+        notice: crate::backend::ToastNotice,
+        severity: ToastSeverity,
+    ) {
         let text = with_locale(self.locale(), self.language.pseudo, || notice_text(&notice));
         if let Some(last) = self.state.toasts.last_mut()
             && last.text == text
@@ -714,6 +725,21 @@ impl StudioApp {
         });
     }
 
+    fn poll_external_output_warnings(&mut self) {
+        if self.backend.take_external_output_conflict() {
+            self.push_toast(
+                crate::backend::ToastNotice::ExternalOutputConflict,
+                ToastSeverity::Warning,
+            );
+        }
+        if let Some(detail) = self.backend.take_invalid_omt_target() {
+            self.push_toast(
+                crate::backend::ToastNotice::InvalidOmtTarget(detail),
+                ToastSeverity::Warning,
+            );
+        }
+    }
+
     fn poll(&mut self, ctx: &Context, snapshot: &StudioSnapshot) {
         for event in self.backend.poll_events() {
             #[cfg(feature = "desktop")]
@@ -724,12 +750,14 @@ impl StudioApp {
                 StudioEventKind::StudioReset => {
                     self.cancel_guard();
                     self.output = None;
+                    self.output_base = None;
                     self.state.active_preset_path = None;
                     self.preset_name = None;
                 }
                 StudioEventKind::PresetLoaded { name } => {
                     self.cancel_guard();
                     self.output = None;
+                    self.output_base = None;
                     self.preset_name = Some(name);
                     self.state.active_preset_path = None;
                 }
@@ -788,6 +816,7 @@ impl StudioApp {
                 }
             }
         }
+        self.poll_external_output_warnings();
         for result in self.backend.poll_file_dialog_results() {
             if self.dialogs.remove(&result.request_id).as_ref() != Some(&result.kind) {
                 continue;
@@ -1249,10 +1278,21 @@ impl StudioApp {
     }
 }
 
-fn notice_text(notice: &UiNotice) -> String {
+fn notice_text(notice: &crate::backend::ToastNotice) -> String {
+    let notice = match notice {
+        crate::backend::ToastNotice::Public(notice) => notice,
+        crate::backend::ToastNotice::ExternalOutputConflict => {
+            return tr(Message::DlgExternalActiveGuard).to_owned();
+        }
+        crate::backend::ToastNotice::InvalidCameraName => {
+            return tr(Message::DlgInvalidCameraName).to_owned();
+        }
+        crate::backend::ToastNotice::InvalidOmtTarget(detail) => {
+            return format(Message::DlgInvalidOmtTarget, &[("detail", detail)]);
+        }
+    };
     match notice {
         UiNotice::ConfigHistoryConflict => tr(Message::DesktopHistoryConflict).to_owned(),
-        UiNotice::ExternalOutputConflict => tr(Message::DlgExternalActiveGuard).to_owned(),
         UiNotice::GuardFailed(failure) => {
             use crate::GuardFailure as F;
             tr(match failure {

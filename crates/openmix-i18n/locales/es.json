@@ -379,6 +379,7 @@
   "dlgInvalidBrowserUrl": "URL de navegador no válida o prohibida",
   "dlgInvalidCameraName": "Nombre de cámara virtual no válido",
   "dlgInvalidCsvDelimiter": "se esperaba un único separador de columnas ASCII",
+  "dlgInvalidOmtTarget": "Objetivo OMT no válido: {detail}",
   "dlgInvalidParameter": "parámetro '{field}' fuera de rango: {detail}",
   "dlgIsoAudioBuses": "Buses de audio ISO",
   "dlgIsoAudioBusesActive": "Detén la grabación ISO para cambiar los buses de audio.",

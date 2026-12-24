@@ -31,7 +31,6 @@ pub struct TelemetrySnapshot {
 pub enum UiNotice {
     GuardFailed(GuardFailure),
     ConfigHistoryConflict,
-    ExternalOutputConflict,
     SessionFailed(String),
     SessionClosed,
     SessionOpened(std::path::PathBuf),
@@ -183,6 +182,26 @@ pub trait UiBackend: Send + Sync + std::fmt::Debug {
     fn dispatch_core(&self, cmd: CoreCommand) -> Result<(), UiDispatchError>;
     fn dispatch_audio(&self, cmd: AudioCommand) -> Result<(), UiDispatchError>;
     fn dispatch_video(&self, cmd: VideoCommand) -> Result<(), UiDispatchError>;
+    /// Atomically applies virtual camera settings and starts the output.
+    fn start_virtual_camera(
+        &self,
+        config: openmix_video::ExternalOutputConfig,
+    ) -> Result<(), UiDispatchError> {
+        let source = config.video_source;
+        let name = config.device_or_target_name.clone();
+        self.dispatch_video(VideoCommand::UpdateExternalOutputConfig { config })?;
+        self.dispatch_core(CoreCommand::SetExternalOutputSource { source })?;
+        self.dispatch_core(CoreCommand::SetVirtualCameraName { name })?;
+        self.dispatch_core(CoreCommand::SetExternalOutput { active: true })
+    }
+    /// Returns true once when the control actor rejected a disruptive live external-output edit.
+    fn take_external_output_conflict(&self) -> bool {
+        false
+    }
+    /// Returns an OMT target validation detail once when the control actor rejected an edit.
+    fn take_invalid_omt_target(&self) -> Option<String> {
+        None
+    }
     /// Queue preset I/O on a background worker and eventually publish the resulting core event or notice.
     fn open_preset(&self, path: &std::path::Path) -> Result<(), UiNotice>;
     /// Queue save and report completion with `UiNotice::PresetSaved` after `MarkPresetSaved`.
@@ -370,9 +389,17 @@ pub enum ToastSeverity {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ToastNotice {
+    Public(UiNotice),
+    ExternalOutputConflict,
+    InvalidCameraName,
+    InvalidOmtTarget(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToastMessage {
     /// Original notification, retained so visible notices can change language in place.
-    pub(crate) notice: UiNotice,
+    pub(crate) notice: ToastNotice,
     pub severity: ToastSeverity,
     pub text: String,
     pub remaining_ms: u32,

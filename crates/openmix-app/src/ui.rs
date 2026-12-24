@@ -1,6 +1,10 @@
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
 };
 
 use arc_swap::ArcSwap;
@@ -49,6 +53,8 @@ pub struct AppUiBackend {
     shortcut_ids: Mutex<Vec<Uuid>>,
     events: Mutex<broadcast::Receiver<StudioEvent>>,
     notices: Mutex<Vec<UiNotice>>,
+    external_output_conflict: AtomicBool,
+    invalid_omt_target: Mutex<Option<String>>,
     context: Mutex<Option<egui::Context>>,
     dialogs: Mutex<Vec<Dialog>>,
     initial_call_server: Option<CallServerConfig>,
@@ -80,6 +86,8 @@ impl AppUiBackend {
             applications: Arc::default(),
             refreshing_applications: Arc::default(),
             notices: Mutex::default(),
+            external_output_conflict: AtomicBool::new(false),
+            invalid_omt_target: Mutex::default(),
             shortcut_ids: Mutex::default(),
             context: Mutex::default(),
             dialogs: Mutex::default(),
@@ -88,6 +96,16 @@ impl AppUiBackend {
 
     pub(crate) fn notice(&self, notice: UiNotice) {
         self.notices.lock().push(notice);
+        self.repaint();
+    }
+
+    pub(crate) fn external_output_conflict(&self) {
+        self.external_output_conflict.store(true, Ordering::Release);
+        self.repaint();
+    }
+
+    pub(crate) fn invalid_omt_target(&self, reason: String) {
+        *self.invalid_omt_target.lock() = Some(reason);
         self.repaint();
     }
 
@@ -238,6 +256,37 @@ impl UiBackend for AppUiBackend {
 
     fn dispatch_video(&self, command: VideoCommand) -> Result<(), UiDispatchError> {
         self.send(Request::Video(Box::new(command)))
+    }
+
+    fn start_virtual_camera(
+        &self,
+        config: openmix_video::ExternalOutputConfig,
+    ) -> Result<(), UiDispatchError> {
+        use openmix_api::{VirtualCameraConfig, VirtualCameraPixelFormat};
+        use openmix_video::PixelFormat;
+        let pixel_format = match config.pixel_format {
+            PixelFormat::Nv12 => Some(VirtualCameraPixelFormat::Nv12),
+            PixelFormat::Yuy2 => Some(VirtualCameraPixelFormat::Yuy2),
+            PixelFormat::Bgra8 => Some(VirtualCameraPixelFormat::Bgra8),
+            _ => None,
+        };
+        self.send(Request::VirtualCamera(
+            VirtualCameraConfig {
+                active: Some(true),
+                source: Some(config.video_source),
+                name: Some(config.device_or_target_name),
+                pixel_format,
+            },
+            None,
+        ))
+    }
+
+    fn take_external_output_conflict(&self) -> bool {
+        self.external_output_conflict.swap(false, Ordering::AcqRel)
+    }
+
+    fn take_invalid_omt_target(&self) -> Option<String> {
+        self.invalid_omt_target.lock().take()
     }
 
     fn open_preset(&self, path: &Path) -> Result<(), UiNotice> {

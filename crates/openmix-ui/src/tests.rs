@@ -2885,10 +2885,12 @@ fn external_output_live_guard_blocks_disruptive_changes_and_allows_live_routing(
         "Conflict toast must display the localized active-output warning"
     );
 
-    // Restoring the live target while changing only the non-disruptive video route succeeds.
+    // Restoring the live target (even with padded whitespace) while changing only the
+    // non-disruptive video route succeeds, preserves the exact live target, and dispatches
+    // one atomic UpdateExternalOutputConfig command for the control actor to sync.
     {
         let draft = &mut h.app.output.as_mut().expect("output draft").external;
-        draft.device_or_target_name = "omt://127.0.0.1:6400/QA-Live".into();
+        draft.device_or_target_name = "  omt://127.0.0.1:6400/QA-Live  ".into();
         draft.video_source = OutputRoutingSource::Program;
     }
     h.idle();
@@ -2899,14 +2901,55 @@ fn external_output_live_guard_blocks_disruptive_changes_and_allows_live_routing(
     assert_eq!(video_cmds.len(), 1);
     assert!(matches!(
         &video_cmds[0].1,
-        VideoCommand::UpdateOutputConfig { config }
-            if config.external.device_or_target_name == "omt://127.0.0.1:6400/QA-Live"
-                && config.external.video_source == OutputRoutingSource::Program
+        VideoCommand::UpdateExternalOutputConfig { config }
+            if config.device_or_target_name == "omt://127.0.0.1:6400/QA-Live"
+                && config.video_source == OutputRoutingSource::Program
     ));
     assert!(
-        h.take().contains(&CoreCommand::SetExternalOutputSource {
-            source: OutputRoutingSource::Program,
-        }),
-        "Applying an OMT video route change must sync openmix-core external source"
+        h.take().is_empty(),
+        "External route sync must be owned atomically by the control actor"
     );
+}
+
+#[test]
+fn unrelated_recording_save_preserves_live_external_route_and_custom_virtual_camera_name() {
+    use openmix_i18n::{Locale, Message};
+    use openmix_video::ExternalOutputBackendKind;
+
+    let mut h = Harness::new(1);
+    {
+        let mut cfg = h.backend.output_config.lock().unwrap();
+        cfg.external.backend = ExternalOutputBackendKind::VirtualCamera;
+        cfg.external.device_or_target_name = "OpenMix Virtual Camera".into();
+        cfg.external.video_source = OutputRoutingSource::Program;
+    }
+    {
+        let mut snapshot = h.backend.snapshot.lock().unwrap();
+        snapshot.outputs.external.active = true;
+        snapshot.outputs.external.source = OutputRoutingSource::Program;
+        snapshot.outputs.external.virtual_camera_name = "API Custom Camera".into();
+    }
+    h.app.state.open_modal = Some(ActiveModal::OutputSettings(OutputSettingsTab::Recording));
+    h.idle();
+    // Simulate a live API route change while the Recording tab is open.
+    h.backend
+        .output_config
+        .lock()
+        .unwrap()
+        .external
+        .video_source = OutputRoutingSource::Preview;
+    h.backend.snapshot.lock().unwrap().outputs.external.source = OutputRoutingSource::Preview;
+    h.app.output.as_mut().unwrap().recording.directory = PathBuf::from("updated-rec");
+    h.idle();
+    h.click_text(Locale::En.text(Message::DlgApplyOutputSettings));
+    h.idle();
+
+    assert_eq!(h.app.state.open_modal, None);
+    let video_cmds = std::mem::take(&mut *h.backend.video_commands.lock().unwrap());
+    assert_eq!(video_cmds.len(), 1);
+    assert!(matches!(
+        &video_cmds[0].1,
+        VideoCommand::UpdateRecordingConfig { config }
+            if config.directory.as_os_str() == "updated-rec"
+    ));
 }

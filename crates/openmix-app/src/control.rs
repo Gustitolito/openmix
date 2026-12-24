@@ -42,7 +42,10 @@ use safety::{OutputGuard, Replacement, SessionWork};
 
 #[derive(Debug)]
 pub(crate) enum Request {
-    VirtualCamera(VirtualCameraConfig, oneshot::Sender<Result<(), ApiError>>),
+    VirtualCamera(
+        VirtualCameraConfig,
+        Option<oneshot::Sender<Result<(), ApiError>>>,
+    ),
     ExternalOutput(ExternalOutputRequest, oneshot::Sender<Result<(), ApiError>>),
     Core(Box<CoreCommand>, Option<oneshot::Sender<DispatchResult>>),
     Audio(AudioCommand),
@@ -262,7 +265,7 @@ impl CommandSink for Gateway {
     ) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async move {
             let (reply, receive) = oneshot::channel();
-            self.send(Request::VirtualCamera(config, reply))?;
+            self.send(Request::VirtualCamera(config, Some(reply)))?;
             tokio::time::timeout(Duration::from_secs(2), receive)
                 .await
                 .map_err(|_| ApiDispatchError::Timeout)?
@@ -619,8 +622,19 @@ impl Actor {
                 self.handle_ui_video_command(*command);
             }
             Request::VirtualCamera(config, reply) => {
-                if !reply.is_closed() {
-                    let _ = reply.send(self.configure_virtual_camera(config));
+                if reply.as_ref().is_some_and(oneshot::Sender::is_closed) {
+                    return;
+                }
+                let result = self.configure_virtual_camera(config);
+                if let Some(reply) = reply {
+                    let _ = reply.send(result);
+                } else if let Err(error) = result {
+                    match error {
+                        ApiError::Dispatch(ApiDispatchError::Core(
+                            openmix_core::CoreError::Conflict(_),
+                        )) => self.ui.external_output_conflict(),
+                        other => self.ui.notice(UiNotice::FileIoError(other.to_string())),
+                    }
                 }
             }
             Request::ExternalOutput(request, reply) => {
@@ -705,27 +719,53 @@ impl Actor {
         {
             return Ok(());
         }
-        // The camera endpoint must never silently tear down a live OMT, SDI or NDI output.
-        if self.engine.state().outputs.external.active
-            && external.backend != camera
-            && config.active != Some(false)
-        {
-            return Err(ApiError::Dispatch(ApiDispatchError::Core(
-                openmix_core::CoreError::Conflict(
-                    "stop the external output before switching to the virtual camera".into(),
-                ),
-            )));
+        // The camera endpoint must never silently tear down a live output.
+        if self.engine.state().outputs.external.active && config.active != Some(false) {
+            let live_name = self
+                .engine
+                .state()
+                .outputs
+                .external
+                .virtual_camera_name
+                .trim();
+            let name_changed = config
+                .name
+                .as_deref()
+                .is_some_and(|name| name.trim() != live_name);
+            let format_changed = config.pixel_format.is_some_and(|format| {
+                openmix_video::PixelFormat::from(format) != external.pixel_format
+            });
+            if external.backend != camera || name_changed || format_changed {
+                return Err(ApiError::Dispatch(ApiDispatchError::Core(
+                    openmix_core::CoreError::Conflict(
+                        "stop the external output before switching or reconfiguring the virtual camera"
+                            .into(),
+                    ),
+                )));
+            }
         }
         external.backend = camera;
         if let Some(format) = config.pixel_format {
             external.pixel_format = format.into();
+        }
+        if let Some(source) = config.source {
+            external.video_source = source;
+        }
+        let next_name =
+            if self.engine.state().outputs.external.active && config.active != Some(false) {
+                None
+            } else {
+                config.name
+            };
+        if let Some(name) = &next_name {
+            external.device_or_target_name.clone_from(name);
         }
         self.dispatch_video(VideoCommand::UpdateExternalOutputConfig { config: external })
             .map_err(|_| ApiDispatchError::Closed)?;
         if let Some(source) = config.source {
             self.apply(CoreCommand::SetExternalOutputSource { source })?;
         }
-        if let Some(name) = config.name {
+        if let Some(name) = next_name {
             self.apply(CoreCommand::SetVirtualCameraName { name })?;
         }
         if let Some(active) = config.active {
@@ -811,7 +851,9 @@ impl Actor {
         Ok(())
     }
 
-    fn handle_ui_video_command(&self, mut command: VideoCommand) {
+    fn handle_ui_video_command(&mut self, mut command: VideoCommand) {
+        let mut sync_external = None;
+        let is_external_only = matches!(command, VideoCommand::UpdateExternalOutputConfig { .. });
         let proposed_external = match &mut command {
             VideoCommand::UpdateOutputConfig { config } => Some(&mut config.external),
             VideoCommand::UpdateExternalOutputConfig { config } => Some(config),
@@ -819,32 +861,75 @@ impl Actor {
         };
         if let Some(external) = proposed_external {
             let previous = self.gateway.outputs.load_full();
-            // Match the HTTP API live-output guard so Desktop edits never silently tear down
-            // an active OMT, NDI, SDI, or Virtual Camera output.
-            if self.engine.state().outputs.external.active
-                && external_config_disruptive(&previous.external, external)
-            {
-                self.ui.notice(UiNotice::ExternalOutputConflict);
-                return;
-            }
-            if external.backend
-                == openmix_video::ExternalOutputBackendKind::NetworkPlugin(
-                    openmix_core::StreamProtocol::Omt,
-                )
-            {
-                external.device_or_target_name = external.device_or_target_name.trim().to_owned();
-                if let Err(reason) =
-                    openmix_video::omt::validate_sink_target(&external.device_or_target_name)
-                {
-                    self.ui.notice(UiNotice::FileIoError(format!(
-                        "invalid OMT target: {reason}"
-                    )));
+            let external_state = &self.engine.state().outputs.external;
+            let active = external_state.active;
+            if is_external_only || *external != previous.external {
+                let live_target = effective_external_target(&previous.external, external_state);
+                // Match the HTTP API live-output guard so Desktop edits never silently tear down
+                // an active OMT, NDI, SDI, or Virtual Camera output.
+                if active && external_config_disruptive(&previous.external, live_target, external) {
+                    self.ui.external_output_conflict();
                     return;
                 }
+                if let openmix_core::OutputRoutingSource::Input(id) = external.video_source
+                    && self.engine.state().input_by_id(id).is_none()
+                {
+                    tracing::debug!(%id, "External output route references missing input");
+                    return;
+                }
+                if external.backend == openmix_video::ExternalOutputBackendKind::VirtualCamera
+                    && (external.device_or_target_name.trim().is_empty()
+                        || external.device_or_target_name.chars().any(char::is_control))
+                {
+                    tracing::debug!("Rejected invalid virtual camera name");
+                    return;
+                }
+                if external.backend
+                    == openmix_video::ExternalOutputBackendKind::NetworkPlugin(
+                        openmix_core::StreamProtocol::Omt,
+                    )
+                {
+                    let trimmed = external.device_or_target_name.trim();
+                    if let Err(reason) = openmix_video::omt::validate_sink_target(trimmed) {
+                        self.ui.invalid_omt_target(reason);
+                        return;
+                    }
+                    if !active {
+                        external.device_or_target_name = trimmed.to_owned();
+                    }
+                }
+                if active {
+                    // Preserve the exact active target string on whitespace-equivalent edits so
+                    // openmix-video never observes a spurious rename on NDI, SDI, or Virtual Camera.
+                    external
+                        .device_or_target_name
+                        .clone_from(&previous.external.device_or_target_name);
+                }
+                sync_external = Some(external.clone());
             }
         }
         if let Err(error) = self.dispatch_video(command) {
             self.ui.notice(UiNotice::FileIoError(error.to_string()));
+            return;
+        }
+        if let Some(external) = sync_external {
+            if external.video_source != self.engine.state().outputs.external.source
+                && let Err(error) = self.apply(CoreCommand::SetExternalOutputSource {
+                    source: external.video_source,
+                })
+            {
+                tracing::debug!(%error, "External output route sync rejected");
+            }
+            if !self.engine.state().outputs.external.active
+                && external.backend == openmix_video::ExternalOutputBackendKind::VirtualCamera
+                && external.device_or_target_name
+                    != self.engine.state().outputs.external.virtual_camera_name
+                && let Err(error) = self.apply(CoreCommand::SetVirtualCameraName {
+                    name: external.device_or_target_name,
+                })
+            {
+                tracing::debug!(%error, "Virtual camera name sync rejected");
+            }
         }
     }
 
@@ -875,12 +960,24 @@ impl Actor {
     }
 }
 
+fn effective_external_target<'a>(
+    config: &'a openmix_video::ExternalOutputConfig,
+    state: &'a openmix_core::ExternalOutputState,
+) -> &'a str {
+    if config.backend == openmix_video::ExternalOutputBackendKind::VirtualCamera {
+        &state.virtual_camera_name
+    } else {
+        &config.device_or_target_name
+    }
+}
+
 fn external_config_disruptive(
     current: &openmix_video::ExternalOutputConfig,
+    live_target: &str,
     next: &openmix_video::ExternalOutputConfig,
 ) -> bool {
     current.backend != next.backend
-        || current.device_or_target_name.trim() != next.device_or_target_name.trim()
+        || live_target.trim() != next.device_or_target_name.trim()
         || current.pixel_format != next.pixel_format
 }
 
