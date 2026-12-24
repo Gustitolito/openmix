@@ -1355,235 +1355,6 @@ fn read_audio(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::HwAccelProbe;
-    use std::{io::Write, net::TcpStream};
-
-    #[test]
-    fn full_file_loop_wraps_without_respawn_and_finishes_when_disabled() {
-        let Some(backend) = crate::tests::ffmpeg() else {
-            return;
-        };
-        let fixture = crate::tests::Fixture::new();
-        let path = fixture.path().join("loop.mp4");
-        capture(
-            backend
-                .ffmpeg()
-                .args([
-                    "-v",
-                    "error",
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "testsrc2=s=64x64:r=25",
-                    "-frames:v",
-                    "10",
-                    "-c:v",
-                    "mpeg4",
-                    "-threads:v",
-                    "1",
-                ])
-                .arg(&path),
-            Duration::from_secs(5),
-            &AtomicBool::new(false),
-        )
-        .expect("create loop fixture");
-        let mut source = MediaFileSource::open(
-            InputId::new(),
-            path.to_str().unwrap(),
-            backend,
-            Arc::new(FrameBufferPool::default()),
-        )
-        .unwrap();
-        source.control(SourceControl::SetLoop(true)).unwrap();
-        source.control(SourceControl::Play).unwrap();
-        let poll = |source: &mut MediaFileSource, dt_us| {
-            source.poll_frame(ClockTick {
-                tick_index: 0,
-                pts: crate::synthetic::ZERO_PTS,
-                dt_us,
-                missed_ticks: 0,
-            })
-        };
-        poll(&mut source, 0);
-        let session = source.session.as_ref().unwrap();
-        assert!(session.native_loop);
-        let pid = session.child.id();
-        assert_eq!(source.telemetry().duration_ms, 400);
-
-        for index in 0..20 {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while poll(&mut source, 0).is_none_or(|frame| frame.sequence != index) {
-                assert!(
-                    Instant::now() < deadline,
-                    "decoder stalled at frame {index}"
-                );
-                thread::sleep(Duration::from_millis(2));
-            }
-            assert_eq!(source.session.as_ref().unwrap().child.id(), pid);
-            assert_eq!(source.telemetry().position_ms, (index % 10) * 40);
-            if index == 12 {
-                source.control(SourceControl::SetLoop(false)).unwrap();
-                assert_eq!(source.telemetry().position_ms, 80);
-            }
-            poll(&mut source, 40_000);
-        }
-        assert_eq!(source.telemetry().state, InputState::Completed);
-        assert_eq!(source.telemetry().position_ms, 400);
-        assert!(source.session.is_none());
-
-        source.control(SourceControl::SetLoop(true)).unwrap();
-        source.control(SourceControl::Restart).unwrap();
-        poll(&mut source, 0);
-        assert!(source.session.as_ref().unwrap().native_loop);
-        source
-            .control(SourceControl::SetMarkPoints {
-                mark_in_ms: Some(0),
-                mark_out_ms: Some(200),
-            })
-            .unwrap();
-        assert!(source.session.is_none());
-        poll(&mut source, 0);
-        assert!(!source.session.as_ref().unwrap().native_loop);
-    }
-
-    #[test]
-    fn skip_segments_disable_native_loop_without_marks() {
-        let Some(backend) = crate::tests::ffmpeg() else {
-            return;
-        };
-        let fixture = crate::tests::Fixture::new();
-        let path = fixture.path().join("skip-loop.mp4");
-        capture(
-            backend
-                .ffmpeg()
-                .args([
-                    "-v",
-                    "error",
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "testsrc2=s=64x64:r=25",
-                    "-frames:v",
-                    "10",
-                    "-c:v",
-                    "mpeg4",
-                    "-threads:v",
-                    "1",
-                ])
-                .arg(&path),
-            Duration::from_secs(5),
-            &AtomicBool::new(false),
-        )
-        .expect("create skip-loop fixture");
-        let mut source = MediaFileSource::open(
-            InputId::new(),
-            path.to_str().unwrap(),
-            backend,
-            Arc::new(FrameBufferPool::default()),
-        )
-        .unwrap();
-        let poll = |source: &mut MediaFileSource| {
-            source.poll_frame(ClockTick {
-                tick_index: 0,
-                pts: crate::synthetic::ZERO_PTS,
-                dt_us: 0,
-                missed_ticks: 0,
-            })
-        };
-        source.control(SourceControl::SetLoop(true)).unwrap();
-        source.control(SourceControl::Play).unwrap();
-        poll(&mut source);
-        assert!(source.session.as_ref().unwrap().native_loop);
-        source
-            .control(SourceControl::SetTrim {
-                mark_in_ms: None,
-                mark_out_ms: None,
-                skip_segments: vec![openmix_core::SkipSegment {
-                    start_ms: 120,
-                    end_ms: 240,
-                    label: None,
-                }],
-            })
-            .unwrap();
-        assert!(source.session.is_none());
-        poll(&mut source);
-        assert!(!source.session.as_ref().unwrap().native_loop);
-    }
-
-    #[test]
-    fn audio_span_ramps_start_and_end_at_zero_without_step_clicks() {
-        const FRAMES: usize = 2_400; // 50 ms at 48 kHz
-        let mut samples = vec![0.8_f32; FRAMES * 2];
-        apply_span_ramps(&mut samples, 2, 0, true, Some(2_400));
-        assert!(samples[0].abs() <= 1e-6 && samples[1].abs() <= 1e-6);
-        assert!(
-            samples[samples.len() - 2].abs() <= 1e-6 && samples[samples.len() - 1].abs() <= 1e-6
-        );
-        assert!((samples[1_200 * 2] - 0.8).abs() <= 1e-5);
-        for pair in samples.as_chunks::<2>().0.windows(2) {
-            assert!((pair[1][0] - pair[0][0]).abs() < 0.01);
-        }
-
-        // Short span (< 2 * AUDIO_RAMP_FRAMES) still stays click-free and zero-bounded.
-        let mut short = vec![0.8_f32; 200 * 2];
-        apply_span_ramps(&mut short, 2, 0, true, Some(200));
-        assert!(short[0].abs() <= 1e-6);
-        assert!(short[short.len() - 2].abs() <= 1e-6);
-        assert!((short[99 * 2] - 0.8).abs() <= 1e-5);
-    }
-
-    #[test]
-    fn backend_clones_reuse_verified_encoders() {
-        let Ok(backend) = FfmpegCliBackend::probe() else {
-            return;
-        };
-        let kind = EncoderPreference::Software;
-        let codec = VideoCodec::H264;
-        let cancel = AtomicBool::new(false);
-        let mut clone = backend.clone();
-        let selected = HwAccelProbe::new(backend)
-            .verify_encoder(kind, codec, &cancel)
-            .expect("FFmpeg software H.264 encoder");
-        clone.ffmpeg =
-            std::env::temp_dir().join(format!("openmix-unavailable-ffmpeg-{}", InputId::new()));
-        let probe = HwAccelProbe::new(clone);
-        assert_eq!(probe.verify_encoder(kind, codec, &cancel), Some(selected));
-        cancel.store(true, Ordering::Relaxed);
-        assert_eq!(probe.verify_encoder(kind, codec, &cancel), None);
-    }
-
-    #[test]
-    fn pcm_reader_survives_delayed_loopback_writes() {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let mut sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let queue = MediaQueue::new(4, QueuePolicy::FileBackpressure);
-        let cancel = AtomicBool::new(false);
-        let first = [0.25_f32; 240];
-        let second = [-0.5_f32; 125];
-        let first_bytes = first.map(f32::to_le_bytes);
-        let second_bytes = second.map(f32::to_le_bytes);
-        sender.write_all(first_bytes.as_flattened()).unwrap();
-        thread::scope(|scope| {
-            let reader = scope.spawn(|| read_audio(&listener, &queue, &cancel, 1));
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while queue.is_empty() && !reader.is_finished() && Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(4));
-            }
-            thread::sleep(Duration::from_millis(40));
-            let transfer = sender.write_all(second_bytes.as_flattened());
-            drop(sender);
-            reader.join().unwrap();
-            transfer.unwrap();
-            assert_eq!(queue.pop().as_deref(), Some(first.as_slice()));
-            assert_eq!(queue.pop().as_deref(), Some(second.as_slice()));
-            assert!(queue.is_empty());
-        });
-    }
-}
-
 impl VideoSource for MediaFileSource {
     fn id(&self) -> InputId {
         self.id
@@ -2193,4 +1964,233 @@ fn compare_live_clock(
     }
     .to_micros();
     sync.compare(video_us, audio_us, period)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HwAccelProbe;
+    use std::{io::Write, net::TcpStream};
+
+    #[test]
+    fn full_file_loop_wraps_without_respawn_and_finishes_when_disabled() {
+        let Some(backend) = crate::tests::ffmpeg() else {
+            return;
+        };
+        let fixture = crate::tests::Fixture::new();
+        let path = fixture.path().join("loop.mp4");
+        capture(
+            backend
+                .ffmpeg()
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=s=64x64:r=25",
+                    "-frames:v",
+                    "10",
+                    "-c:v",
+                    "mpeg4",
+                    "-threads:v",
+                    "1",
+                ])
+                .arg(&path),
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+        )
+        .expect("create loop fixture");
+        let mut source = MediaFileSource::open(
+            InputId::new(),
+            path.to_str().unwrap(),
+            backend,
+            Arc::new(FrameBufferPool::default()),
+        )
+        .unwrap();
+        source.control(SourceControl::SetLoop(true)).unwrap();
+        source.control(SourceControl::Play).unwrap();
+        let poll = |source: &mut MediaFileSource, dt_us| {
+            source.poll_frame(ClockTick {
+                tick_index: 0,
+                pts: crate::synthetic::ZERO_PTS,
+                dt_us,
+                missed_ticks: 0,
+            })
+        };
+        poll(&mut source, 0);
+        let session = source.session.as_ref().unwrap();
+        assert!(session.native_loop);
+        let pid = session.child.id();
+        assert_eq!(source.telemetry().duration_ms, 400);
+
+        for index in 0..20 {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while poll(&mut source, 0).is_none_or(|frame| frame.sequence != index) {
+                assert!(
+                    Instant::now() < deadline,
+                    "decoder stalled at frame {index}"
+                );
+                thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(source.session.as_ref().unwrap().child.id(), pid);
+            assert_eq!(source.telemetry().position_ms, (index % 10) * 40);
+            if index == 12 {
+                source.control(SourceControl::SetLoop(false)).unwrap();
+                assert_eq!(source.telemetry().position_ms, 80);
+            }
+            poll(&mut source, 40_000);
+        }
+        assert_eq!(source.telemetry().state, InputState::Completed);
+        assert_eq!(source.telemetry().position_ms, 400);
+        assert!(source.session.is_none());
+
+        source.control(SourceControl::SetLoop(true)).unwrap();
+        source.control(SourceControl::Restart).unwrap();
+        poll(&mut source, 0);
+        assert!(source.session.as_ref().unwrap().native_loop);
+        source
+            .control(SourceControl::SetMarkPoints {
+                mark_in_ms: Some(0),
+                mark_out_ms: Some(200),
+            })
+            .unwrap();
+        assert!(source.session.is_none());
+        poll(&mut source, 0);
+        assert!(!source.session.as_ref().unwrap().native_loop);
+    }
+
+    #[test]
+    fn skip_segments_disable_native_loop_without_marks() {
+        let Some(backend) = crate::tests::ffmpeg() else {
+            return;
+        };
+        let fixture = crate::tests::Fixture::new();
+        let path = fixture.path().join("skip-loop.mp4");
+        capture(
+            backend
+                .ffmpeg()
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=s=64x64:r=25",
+                    "-frames:v",
+                    "10",
+                    "-c:v",
+                    "mpeg4",
+                    "-threads:v",
+                    "1",
+                ])
+                .arg(&path),
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+        )
+        .expect("create skip-loop fixture");
+        let mut source = MediaFileSource::open(
+            InputId::new(),
+            path.to_str().unwrap(),
+            backend,
+            Arc::new(FrameBufferPool::default()),
+        )
+        .unwrap();
+        let poll = |source: &mut MediaFileSource| {
+            source.poll_frame(ClockTick {
+                tick_index: 0,
+                pts: crate::synthetic::ZERO_PTS,
+                dt_us: 0,
+                missed_ticks: 0,
+            })
+        };
+        source.control(SourceControl::SetLoop(true)).unwrap();
+        source.control(SourceControl::Play).unwrap();
+        poll(&mut source);
+        assert!(source.session.as_ref().unwrap().native_loop);
+        source
+            .control(SourceControl::SetTrim {
+                mark_in_ms: None,
+                mark_out_ms: None,
+                skip_segments: vec![openmix_core::SkipSegment {
+                    start_ms: 120,
+                    end_ms: 240,
+                    label: None,
+                }],
+            })
+            .unwrap();
+        assert!(source.session.is_none());
+        poll(&mut source);
+        assert!(!source.session.as_ref().unwrap().native_loop);
+    }
+
+    #[test]
+    fn audio_span_ramps_start_and_end_at_zero_without_step_clicks() {
+        const FRAMES: usize = 2_400; // 50 ms at 48 kHz
+        let mut samples = vec![0.8_f32; FRAMES * 2];
+        apply_span_ramps(&mut samples, 2, 0, true, Some(2_400));
+        assert!(samples[0].abs() <= 1e-6 && samples[1].abs() <= 1e-6);
+        assert!(
+            samples[samples.len() - 2].abs() <= 1e-6 && samples[samples.len() - 1].abs() <= 1e-6
+        );
+        assert!((samples[1_200 * 2] - 0.8).abs() <= 1e-5);
+        for pair in samples.as_chunks::<2>().0.windows(2) {
+            assert!((pair[1][0] - pair[0][0]).abs() < 0.01);
+        }
+
+        // Short span (< 2 * AUDIO_RAMP_FRAMES) still stays click-free and zero-bounded.
+        let mut short = vec![0.8_f32; 200 * 2];
+        apply_span_ramps(&mut short, 2, 0, true, Some(200));
+        assert!(short[0].abs() <= 1e-6);
+        assert!(short[short.len() - 2].abs() <= 1e-6);
+        assert!((short[99 * 2] - 0.8).abs() <= 1e-5);
+    }
+
+    #[test]
+    fn backend_clones_reuse_verified_encoders() {
+        let Ok(backend) = FfmpegCliBackend::probe() else {
+            return;
+        };
+        let kind = EncoderPreference::Software;
+        let codec = VideoCodec::H264;
+        let cancel = AtomicBool::new(false);
+        let mut clone = backend.clone();
+        let selected = HwAccelProbe::new(backend)
+            .verify_encoder(kind, codec, &cancel)
+            .expect("FFmpeg software H.264 encoder");
+        clone.ffmpeg =
+            std::env::temp_dir().join(format!("openmix-unavailable-ffmpeg-{}", InputId::new()));
+        let probe = HwAccelProbe::new(clone);
+        assert_eq!(probe.verify_encoder(kind, codec, &cancel), Some(selected));
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(probe.verify_encoder(kind, codec, &cancel), None);
+    }
+
+    #[test]
+    fn pcm_reader_survives_delayed_loopback_writes() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let queue = MediaQueue::new(4, QueuePolicy::FileBackpressure);
+        let cancel = AtomicBool::new(false);
+        let first = [0.25_f32; 240];
+        let second = [-0.5_f32; 125];
+        let first_bytes = first.map(f32::to_le_bytes);
+        let second_bytes = second.map(f32::to_le_bytes);
+        sender.write_all(first_bytes.as_flattened()).unwrap();
+        thread::scope(|scope| {
+            let reader = scope.spawn(|| read_audio(&listener, &queue, &cancel, 1));
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while queue.is_empty() && !reader.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(4));
+            }
+            thread::sleep(Duration::from_millis(40));
+            let transfer = sender.write_all(second_bytes.as_flattened());
+            drop(sender);
+            reader.join().unwrap();
+            transfer.unwrap();
+            assert_eq!(queue.pop().as_deref(), Some(first.as_slice()));
+            assert_eq!(queue.pop().as_deref(), Some(second.as_slice()));
+            assert!(queue.is_empty());
+        });
+    }
 }
