@@ -83,7 +83,7 @@ impl StudioApp {
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             if ui.button(tr(Message::DlgApplyOutputSettings)).clicked()
-                && self.apply_output_settings(&config)
+                && self.apply_output_settings(snapshot, &config)
             {
                 self.state.open_modal = None;
             }
@@ -96,8 +96,8 @@ impl StudioApp {
 
     fn output_settings_config(&mut self, snapshot: &StudioSnapshot) -> OutputSinkConfig {
         let mut config = self.backend.output_config().unwrap_or_default();
+        config.external.video_source = snapshot.outputs.external.source;
         if config.external.backend == ExternalOutputBackendKind::VirtualCamera {
-            config.external.video_source = snapshot.outputs.external.source;
             config
                 .external
                 .device_or_target_name
@@ -107,7 +107,19 @@ impl StudioApp {
         config
     }
 
-    fn apply_output_settings(&mut self, config: &OutputSinkConfig) -> bool {
+    fn apply_output_settings(
+        &mut self,
+        snapshot: &StudioSnapshot,
+        config: &OutputSinkConfig,
+    ) -> bool {
+        if snapshot.outputs.external.active
+            && self.backend.output_config().is_some_and(|current| {
+                external_config_disruptive(&current.external, &config.external)
+            })
+        {
+            self.notice(crate::backend::UiNotice::ExternalOutputConflict);
+            return false;
+        }
         if config.external.backend == ExternalOutputBackendKind::VirtualCamera
             && !valid_camera_name(&config.external.device_or_target_name)
         {
@@ -116,13 +128,33 @@ impl StudioApp {
             ));
             return false;
         }
+        let mut config = config.clone();
+        if config.external.backend == ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Omt)
+        {
+            config.external.device_or_target_name =
+                config.external.device_or_target_name.trim().to_owned();
+            if let Err(reason) =
+                openmix_video::omt::validate_sink_target(&config.external.device_or_target_name)
+            {
+                self.notice(crate::backend::UiNotice::FileIoError(reason));
+                return false;
+            }
+        }
+        let camera = config.external.backend == ExternalOutputBackendKind::VirtualCamera;
+        let sync_route = camera || config.external.video_source != snapshot.outputs.external.source;
         self.video(VideoCommand::UpdateOutputConfig {
             config: config.clone(),
         }) && self
             .dual_record_draft
             .is_none_or(|enabled| self.core(CoreCommand::SetDualRecordingEnabled { enabled }))
-            && (config.external.backend != ExternalOutputBackendKind::VirtualCamera
-                || self.apply_camera_route(&config.external))
+            && (!sync_route
+                || self.core(CoreCommand::SetExternalOutputSource {
+                    source: config.external.video_source,
+                }))
+            && (!camera
+                || self.core(CoreCommand::SetVirtualCameraName {
+                    name: config.external.device_or_target_name.clone(),
+                }))
     }
 
     fn apply_camera_route(&mut self, external: &openmix_video::ExternalOutputConfig) -> bool {
@@ -658,29 +690,32 @@ impl StudioApp {
             snapshot,
             &mut external.video_source,
         );
-        text(
-            ui,
-            tr(Message::DlgFriendlyName),
-            &mut external.device_or_target_name,
-        );
-        combo(Message::DlgCameraPixelFormat)
-            .selected_text(camera_pixel_label(external.pixel_format))
-            .show_ui(ui, |ui| {
-                for format in [PixelFormat::Nv12, PixelFormat::Yuy2, PixelFormat::Bgra8] {
-                    ui.selectable_value(
-                        &mut external.pixel_format,
-                        format,
-                        camera_pixel_label(format),
-                    );
-                }
-            });
+        let live_locked = snapshot.outputs.external.active;
+        ui.add_enabled_ui(!live_locked, |ui| {
+            text(
+                ui,
+                tr(Message::DlgFriendlyName),
+                &mut external.device_or_target_name,
+            );
+            combo(Message::DlgCameraPixelFormat)
+                .selected_text(camera_pixel_label(external.pixel_format))
+                .show_ui(ui, |ui| {
+                    for format in [PixelFormat::Nv12, PixelFormat::Yuy2, PixelFormat::Bgra8] {
+                        ui.selectable_value(
+                            &mut external.pixel_format,
+                            format,
+                            camera_pixel_label(format),
+                        );
+                    }
+                });
+        });
         if active {
             if ui.button(tr(Message::DlgStopVirtualCamera)).clicked() {
                 self.core(CoreCommand::SetExternalOutput { active: false });
             }
         } else if ui
             .add_enabled(
-                valid_camera_name(&external.device_or_target_name),
+                !live_locked && valid_camera_name(&external.device_or_target_name),
                 egui::Button::new(tr(Message::DlgStartVirtualCamera)),
             )
             .clicked()
@@ -730,77 +765,33 @@ impl StudioApp {
 
     fn external(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, config: &mut OutputSinkConfig) {
         let external = &mut config.external;
-        choose(
-            ui,
-            Message::DlgExternalSink,
-            &mut external.backend,
-            &[
-                ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Omt),
-                ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Ndi),
-                ExternalOutputBackendKind::VirtualCamera,
-                ExternalOutputBackendKind::HardwareSdiPlugin,
-                ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Custom),
-                ExternalOutputBackendKind::NullMemorySink,
-            ],
-            external_backend_name,
-        );
+        let live_locked = snapshot.outputs.external.active;
+        if live_locked {
+            ui.colored_label(
+                crate::palette::STATUS_WARN,
+                tr(Message::DlgExternalActiveGuard),
+            );
+        }
+        ui.add_enabled_ui(!live_locked, |ui| {
+            choose(
+                ui,
+                Message::DlgExternalSink,
+                &mut external.backend,
+                &[
+                    ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Omt),
+                    ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Ndi),
+                    ExternalOutputBackendKind::VirtualCamera,
+                    ExternalOutputBackendKind::HardwareSdiPlugin,
+                    ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Custom),
+                    ExternalOutputBackendKind::NullMemorySink,
+                ],
+                external_backend_name,
+            );
+        });
         if external.backend == ExternalOutputBackendKind::VirtualCamera {
             self.virtual_camera_panel(ui, snapshot, external);
         } else {
-            let omt =
-                external.backend == ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Omt);
-            let state = &snapshot.outputs.external;
-            let applied = self
-                .backend
-                .output_config()
-                .is_some_and(|current| current.external.backend == external.backend);
-            if applied && state.active && !state.active_backend.is_empty() {
-                ui.label(translate(
-                    Message::DlgExternalRunning,
-                    &[("address", &state.active_backend)],
-                ));
-            }
-            if let Some(error) = state
-                .last_error
-                .as_ref()
-                .filter(|_| applied && state.active)
-            {
-                ui.label(translate(Message::DlgExternalError, &[("detail", error)]));
-            }
-            text(
-                ui,
-                tr(Message::DlgDeviceOrTarget),
-                &mut external.device_or_target_name,
-            );
-            if omt {
-                ui.weak(tr(Message::DlgOmtTargetHint));
-            }
-            route_choice(
-                ui,
-                tr(Message::DlgExternalVideoSource),
-                snapshot,
-                &mut external.video_source,
-            );
-            choose(
-                ui,
-                Message::DlgExternalAudioBus,
-                &mut external.audio_bus,
-                &AudioBusId::ALL,
-                audio_bus_name,
-            );
-            choose(
-                ui,
-                Message::DlgPixelFormat,
-                &mut external.pixel_format,
-                &[
-                    PixelFormat::Nv12,
-                    PixelFormat::Uyvy,
-                    PixelFormat::Rgba8,
-                    PixelFormat::Bgra8,
-                ],
-                |format| format!("{format:?}"),
-            );
-            ui.weak(tr(Message::DlgPixelFormatAlphaHint));
+            self.external_plugin_panel(ui, snapshot, external, live_locked);
         }
         let fullscreen = &snapshot.outputs.fullscreen;
         for (output_index, active) in [(1, fullscreen.active), (2, fullscreen.output_2_active)] {
@@ -829,6 +820,81 @@ impl StudioApp {
             });
         }
     }
+
+    fn external_plugin_panel(
+        &self,
+        ui: &mut Ui,
+        snapshot: &StudioSnapshot,
+        external: &mut openmix_video::ExternalOutputConfig,
+        live_locked: bool,
+    ) {
+        let omt = external.backend == ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Omt);
+        let state = &snapshot.outputs.external;
+        let applied = self
+            .backend
+            .output_config()
+            .is_some_and(|current| current.external.backend == external.backend);
+        if applied && state.active && !state.active_backend.is_empty() {
+            ui.label(translate(
+                Message::DlgExternalRunning,
+                &[("address", &state.active_backend)],
+            ));
+        }
+        if let Some(error) = state
+            .last_error
+            .as_ref()
+            .filter(|_| applied && state.active)
+        {
+            ui.label(translate(Message::DlgExternalError, &[("detail", error)]));
+        }
+        ui.add_enabled_ui(!live_locked, |ui| {
+            text(
+                ui,
+                tr(Message::DlgDeviceOrTarget),
+                &mut external.device_or_target_name,
+            );
+            if omt {
+                ui.weak(tr(Message::DlgOmtTargetHint));
+            }
+        });
+        route_choice(
+            ui,
+            tr(Message::DlgExternalVideoSource),
+            snapshot,
+            &mut external.video_source,
+        );
+        choose(
+            ui,
+            Message::DlgExternalAudioBus,
+            &mut external.audio_bus,
+            &AudioBusId::ALL,
+            audio_bus_name,
+        );
+        ui.add_enabled_ui(!live_locked, |ui| {
+            choose(
+                ui,
+                Message::DlgPixelFormat,
+                &mut external.pixel_format,
+                &[
+                    PixelFormat::Nv12,
+                    PixelFormat::Uyvy,
+                    PixelFormat::Rgba8,
+                    PixelFormat::Bgra8,
+                ],
+                |format| format!("{format:?}"),
+            );
+            ui.weak(tr(Message::DlgPixelFormatAlphaHint));
+        });
+    }
+}
+
+fn external_config_disruptive(
+    current: &openmix_video::ExternalOutputConfig,
+    next: &openmix_video::ExternalOutputConfig,
+) -> bool {
+    current.backend != next.backend
+        || current.device_or_target_name.trim() != next.device_or_target_name.trim()
+        || current.pixel_format != next.pixel_format
 }
 
 fn valid_camera_name(name: &str) -> bool {

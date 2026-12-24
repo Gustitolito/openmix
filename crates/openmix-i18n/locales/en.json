@@ -345,6 +345,7 @@
   "dlgEnterNameAndUrl": "Enter a name and URL.",
   "dlgErrorStatusDetail": "ERROR: {detail}",
   "dlgExcludeTargetProcess": "Exclude target process tree",
+  "dlgExternalActiveGuard": "Stop External Output before changing the sink, target, or pixel format.",
   "dlgExternalAudioBus": "External audio bus",
   "dlgExternalError": "Output error: {detail}",
   "dlgExternalFullscreen": "External / Fullscreen",

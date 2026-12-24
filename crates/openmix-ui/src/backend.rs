@@ -31,6 +31,7 @@ pub struct TelemetrySnapshot {
 pub enum UiNotice {
     GuardFailed(GuardFailure),
     ConfigHistoryConflict,
+    ExternalOutputConflict,
     SessionFailed(String),
     SessionClosed,
     SessionOpened(std::path::PathBuf),

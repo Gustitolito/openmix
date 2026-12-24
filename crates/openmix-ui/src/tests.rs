@@ -2824,3 +2824,89 @@ fn recovery_waits_for_confirmation_and_forgets_the_previous_save_target_only_on_
         FileDialogKind::SavePresetAs
     );
 }
+
+#[test]
+fn external_output_live_guard_blocks_disruptive_changes_and_allows_live_routing() {
+    use openmix_i18n::{Locale, Message};
+    use openmix_video::{ExternalOutputBackendKind, PixelFormat};
+
+    let mut h = Harness::new(1);
+    {
+        let mut cfg = h.backend.output_config.lock().unwrap();
+        cfg.external.backend = ExternalOutputBackendKind::NetworkPlugin(StreamProtocol::Omt);
+        cfg.external.device_or_target_name = "omt://127.0.0.1:6400/QA-Live".into();
+        cfg.external.video_source = OutputRoutingSource::VerticalProgram;
+        cfg.external.pixel_format = PixelFormat::Bgra8;
+    }
+    {
+        let mut snapshot = h.backend.snapshot.lock().unwrap();
+        snapshot.outputs.external.active = true;
+        snapshot.outputs.external.source = OutputRoutingSource::VerticalProgram;
+        snapshot.outputs.external.active_backend = "omt://127.0.0.1:6400/QA-Live".into();
+    }
+    h.app.state.open_modal = Some(ActiveModal::OutputSettings(
+        OutputSettingsTab::ExternalFullscreen,
+    ));
+    h.idle();
+
+    let guard_text = Locale::En.text(Message::DlgExternalActiveGuard);
+    assert!(
+        h.texts().iter().any(|(text, _)| text == guard_text),
+        "Active external output guard banner must be visible"
+    );
+
+    // Simulate a stale draft modifying target port/name while EXT is already active.
+    h.app
+        .output
+        .as_mut()
+        .expect("output draft")
+        .external
+        .device_or_target_name = "omt://127.0.0.1:6401/Conflict".into();
+    h.idle();
+    h.click_text(Locale::En.text(Message::DlgApplyOutputSettings));
+    h.idle();
+    assert_eq!(
+        h.app.state.open_modal,
+        Some(ActiveModal::OutputSettings(
+            OutputSettingsTab::ExternalFullscreen
+        )),
+        "Conflicting apply must keep Output Settings open"
+    );
+    assert!(
+        h.backend.video_commands.lock().unwrap().is_empty(),
+        "Conflicting apply must not dispatch UpdateOutputConfig"
+    );
+    assert!(
+        h.texts()
+            .iter()
+            .filter(|(text, _)| text == guard_text)
+            .count()
+            >= 2,
+        "Conflict toast must display the localized active-output warning"
+    );
+
+    // Restoring the live target while changing only the non-disruptive video route succeeds.
+    {
+        let draft = &mut h.app.output.as_mut().expect("output draft").external;
+        draft.device_or_target_name = "omt://127.0.0.1:6400/QA-Live".into();
+        draft.video_source = OutputRoutingSource::Program;
+    }
+    h.idle();
+    h.click_text(Locale::En.text(Message::DlgApplyOutputSettings));
+    h.idle();
+    assert_eq!(h.app.state.open_modal, None);
+    let video_cmds = std::mem::take(&mut *h.backend.video_commands.lock().unwrap());
+    assert_eq!(video_cmds.len(), 1);
+    assert!(matches!(
+        &video_cmds[0].1,
+        VideoCommand::UpdateOutputConfig { config }
+            if config.external.device_or_target_name == "omt://127.0.0.1:6400/QA-Live"
+                && config.external.video_source == OutputRoutingSource::Program
+    ));
+    assert!(
+        h.take().contains(&CoreCommand::SetExternalOutputSource {
+            source: OutputRoutingSource::Program,
+        }),
+        "Applying an OMT video route change must sync openmix-core external source"
+    );
+}

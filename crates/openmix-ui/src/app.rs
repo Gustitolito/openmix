@@ -690,6 +690,7 @@ impl StudioApp {
             }
             UiNotice::RecoveryWarning
             | UiNotice::ConfigHistoryConflict
+            | UiNotice::ExternalOutputConflict
             | UiNotice::DispatchFailed(_) => ToastSeverity::Warning,
             UiNotice::FileIoError(_) | UiNotice::ReplayExportFailed { .. } => ToastSeverity::Error,
             UiNotice::ReplayExportFinished { .. } => ToastSeverity::Info,
@@ -1251,6 +1252,7 @@ impl StudioApp {
 fn notice_text(notice: &UiNotice) -> String {
     match notice {
         UiNotice::ConfigHistoryConflict => tr(Message::DesktopHistoryConflict).to_owned(),
+        UiNotice::ExternalOutputConflict => tr(Message::DlgExternalActiveGuard).to_owned(),
         UiNotice::GuardFailed(failure) => {
             use crate::GuardFailure as F;
             tr(match failure {

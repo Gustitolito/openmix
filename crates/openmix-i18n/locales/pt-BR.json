@@ -345,6 +345,7 @@
   "dlgEnterNameAndUrl": "Informe um nome e uma URL.",
   "dlgErrorStatusDetail": "ERRO: {detail}",
   "dlgExcludeTargetProcess": "Excluir árvore do processo alvo",
+  "dlgExternalActiveGuard": "Pare a saída externa antes de alterar o destino, alvo ou formato de pixel.",
   "dlgExternalAudioBus": "Bus de áudio externo",
   "dlgExternalError": "Erro na saída: {detail}",
   "dlgExternalFullscreen": "Externo / Tela cheia",

@@ -616,9 +616,7 @@ impl Actor {
                 }
             }
             Request::Video(command) => {
-                if let Err(error) = self.dispatch_video(*command) {
-                    self.ui.notice(UiNotice::FileIoError(error.to_string()));
-                }
+                self.handle_ui_video_command(*command);
             }
             Request::VirtualCamera(config, reply) => {
                 if !reply.is_closed() {
@@ -813,6 +811,43 @@ impl Actor {
         Ok(())
     }
 
+    fn handle_ui_video_command(&self, mut command: VideoCommand) {
+        let proposed_external = match &mut command {
+            VideoCommand::UpdateOutputConfig { config } => Some(&mut config.external),
+            VideoCommand::UpdateExternalOutputConfig { config } => Some(config),
+            _ => None,
+        };
+        if let Some(external) = proposed_external {
+            let previous = self.gateway.outputs.load_full();
+            // Match the HTTP API live-output guard so Desktop edits never silently tear down
+            // an active OMT, NDI, SDI, or Virtual Camera output.
+            if self.engine.state().outputs.external.active
+                && external_config_disruptive(&previous.external, external)
+            {
+                self.ui.notice(UiNotice::ExternalOutputConflict);
+                return;
+            }
+            if external.backend
+                == openmix_video::ExternalOutputBackendKind::NetworkPlugin(
+                    openmix_core::StreamProtocol::Omt,
+                )
+            {
+                external.device_or_target_name = external.device_or_target_name.trim().to_owned();
+                if let Err(reason) =
+                    openmix_video::omt::validate_sink_target(&external.device_or_target_name)
+                {
+                    self.ui.notice(UiNotice::FileIoError(format!(
+                        "invalid OMT target: {reason}"
+                    )));
+                    return;
+                }
+            }
+        }
+        if let Err(error) = self.dispatch_video(command) {
+            self.ui.notice(UiNotice::FileIoError(error.to_string()));
+        }
+    }
+
     fn dispatch_video(&self, command: VideoCommand) -> Result<(), VideoError> {
         let previous = self.gateway.outputs.load_full();
         let mut config = (*previous).clone();
@@ -838,6 +873,15 @@ impl Actor {
         }
         Ok(())
     }
+}
+
+fn external_config_disruptive(
+    current: &openmix_video::ExternalOutputConfig,
+    next: &openmix_video::ExternalOutputConfig,
+) -> bool {
+    current.backend != next.backend
+        || current.device_or_target_name.trim() != next.device_or_target_name.trim()
+        || current.pixel_format != next.pixel_format
 }
 
 pub(crate) fn initial_state(

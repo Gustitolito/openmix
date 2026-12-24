@@ -134,7 +134,7 @@ async fn virtual_camera(studio: &StudioRuntime, addr: SocketAddr) {
     request(addr, "GET", STREAM, None, true, 409).await;
 }
 
-async fn omt_output(addr: SocketAddr) {
+async fn omt_output(studio: &StudioRuntime, addr: SocketAddr) {
     use openmix_video::omt::{Codec, OmtReceiver, OmtUrl};
     const EXTERNAL: &str = "/api/v1/outputs/external";
     let status = json_request(
@@ -211,7 +211,7 @@ async fn omt_output(addr: SocketAddr) {
     ] {
         json_request(addr, "POST", EXTERNAL, Some(bad), 400).await;
     }
-    omt_live_reconfiguration(addr, &url, &receiver).await;
+    omt_live_reconfiguration(studio, addr, &url, &receiver).await;
     let stopped = json_request(addr, "POST", EXTERNAL, Some(json!({"active": false})), 200).await;
     assert_eq!(stopped["active"], false);
     drop(receiver);
@@ -219,11 +219,13 @@ async fn omt_output(addr: SocketAddr) {
 
 /// A rejected or conflicting request must leave the running OMT output and its frames intact.
 async fn omt_live_reconfiguration(
+    studio: &StudioRuntime,
     addr: SocketAddr,
     url: &str,
     receiver: &openmix_video::omt::OmtReceiver,
 ) {
-    use openmix_video::omt::OmtReceiver;
+    use openmix_ui::UiNotice;
+    use openmix_video::{ExternalOutputBackendKind, PixelFormat, VideoCommand, omt::OmtReceiver};
     const EXTERNAL: &str = "/api/v1/outputs/external";
     let mut staging = Vec::new();
     let flowing = async |receiver: &OmtReceiver, staging: &mut Vec<u8>| {
@@ -259,6 +261,31 @@ async fn omt_live_reconfiguration(
         )
         .await;
         assert_eq!(error["code"], "CoreConflict", "{error}");
+    }
+    // Desktop UI video commands attempting disruptive live edits must also be rejected cleanly.
+    let backend = studio.backend();
+    let _ = backend.poll_notices();
+    let base_output = backend.output_config().expect("output config");
+    let mut bad_port = base_output.clone();
+    bad_port.external.device_or_target_name = "omt://127.0.0.1:0/HijackPort".into();
+    let mut bad_backend = base_output.external.clone();
+    bad_backend.backend = ExternalOutputBackendKind::VirtualCamera;
+    let mut bad_format = base_output.external.clone();
+    bad_format.pixel_format = PixelFormat::Nv12;
+    for cmd in [
+        VideoCommand::UpdateOutputConfig { config: bad_port },
+        VideoCommand::UpdateExternalOutputConfig {
+            config: bad_backend,
+        },
+        VideoCommand::UpdateExternalOutputConfig { config: bad_format },
+    ] {
+        backend.dispatch_video(cmd).expect("queue video command");
+        until(|| {
+            backend
+                .poll_notices()
+                .contains(&UiNotice::ExternalOutputConflict)
+        })
+        .await;
     }
     let status = json_request(addr, "GET", EXTERNAL, None, 200).await;
     assert_eq!(status["active"], true, "{status}");
@@ -456,7 +483,7 @@ async fn wave_four_controls_run_through_the_headless_studio() {
     .unwrap();
     let addr = studio.http_addr().unwrap();
     virtual_camera(&studio, addr).await;
-    omt_output(addr).await;
+    omt_output(&studio, addr).await;
     ptz(&studio, addr).await;
     assert!(
         json_request(addr, "POST", "/api/v1/ptz/discover", None, 200)
