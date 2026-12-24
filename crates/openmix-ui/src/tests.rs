@@ -3046,3 +3046,39 @@ fn vcam_start_confirmation_correlates_by_id_across_conflicts_and_subsequent_api_
     assert!(h.app.pending_vcam_start.is_none());
     assert_eq!(h.app.output_base.as_ref().unwrap().external, initial_base);
 }
+
+#[test]
+fn reload_clears_pending_vcam_start_so_delayed_confirmation_is_ignored() {
+    use openmix_i18n::{Locale, Message};
+
+    let mut h = Harness::new(1);
+    h.app.state.open_modal = Some(ActiveModal::OutputSettings(
+        OutputSettingsTab::ExternalFullscreen,
+    ));
+    h.idle();
+    h.app
+        .output
+        .as_mut()
+        .unwrap()
+        .external
+        .device_or_target_name = "Before Reload".into();
+    h.idle();
+    h.click_text(Locale::En.text(Message::DlgStartVirtualCamera));
+    h.idle();
+    let (reload_id, delayed_cfg) = h
+        .app
+        .pending_vcam_start
+        .clone()
+        .expect("pending start before reload");
+    h.click_text(Locale::En.text(Message::DlgReload));
+    h.idle();
+    assert!(h.app.pending_vcam_start.is_none());
+    let reloaded_base = h.app.output_base.as_ref().unwrap().external.clone();
+    h.backend
+        .vcam_start_outcomes
+        .lock()
+        .unwrap()
+        .push((reload_id, Some(delayed_cfg)));
+    h.idle();
+    assert_eq!(h.app.output_base.as_ref().unwrap().external, reloaded_base);
+}

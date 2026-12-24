@@ -784,6 +784,7 @@ impl Actor {
             }
         }
         external.backend = camera;
+        external.video_source = self.engine.state().outputs.external.source;
         if let Some(format) = config.pixel_format {
             external.pixel_format = format.into();
         }
@@ -833,6 +834,8 @@ impl Actor {
         }
         let previous = self.gateway.outputs.load().external.clone();
         let mut external = previous.clone();
+        // Always start from the authoritative core route so omitted video_source preserves Undo/Redo.
+        external.video_source = self.engine.state().outputs.external.source;
         if let Some(backend) = request.backend {
             external.backend = backend.kind();
         }

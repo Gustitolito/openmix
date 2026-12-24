@@ -343,6 +343,32 @@ async fn omt_desktop_live_guard(studio: &StudioRuntime) {
         studio.store().load_snapshot().outputs.external.source,
         OutputRoutingSource::Preview
     );
+
+    // After Undo restores Program on openmix-core, an audio-only update must keep Program
+    // instead of re-applying the stale pre-Undo gateway video_source.
+    let prior_source = studio.store().load_snapshot().outputs.external.source;
+    assert_eq!(prior_source, OutputRoutingSource::Preview);
+    backend
+        .dispatch_core(CoreCommand::SetExternalOutputSource {
+            source: OutputRoutingSource::Program,
+        })
+        .expect("queue core route change");
+    until(|| {
+        studio.store().load_snapshot().outputs.external.source == OutputRoutingSource::Program
+    })
+    .await;
+    backend
+        .update_external_output_live_routing(None, Some(AudioBusId::BusB))
+        .expect("queue audio-only after core route change");
+    until(|| backend.output_config().unwrap().external.audio_bus == AudioBusId::BusB).await;
+    assert_eq!(
+        studio.store().load_snapshot().outputs.external.source,
+        OutputRoutingSource::Program
+    );
+    assert_eq!(
+        backend.output_config().unwrap().external.video_source,
+        OutputRoutingSource::Program
+    );
 }
 
 async fn ptz(studio: &StudioRuntime, addr: SocketAddr) {

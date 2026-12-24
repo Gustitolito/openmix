@@ -113,6 +113,7 @@ impl StudioApp {
                 .clone_from(&snapshot.outputs.external.virtual_camera_name);
         }
         self.output_base = Some(config.clone());
+        self.pending_vcam_start = None;
         self.dual_record_draft = None;
         config
     }
