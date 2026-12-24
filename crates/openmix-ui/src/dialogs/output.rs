@@ -284,13 +284,18 @@ impl StudioApp {
                                 })
                                 .clicked()
                             {
-                                if !active
-                                    && !self.video(VideoCommand::UpdateStreamProfile {
+                                if !active {
+                                    if !self.video(VideoCommand::UpdateStreamProfile {
                                         channel: channel.channel,
                                         profile: profile.clone(),
-                                    })
-                                {
-                                    return;
+                                    }) {
+                                        return;
+                                    }
+                                    if let Some(base) = &mut self.output_base
+                                        && let Some(saved) = base.streams.get_mut(index)
+                                    {
+                                        saved.clone_from(profile);
+                                    }
                                 }
                                 self.core(CoreCommand::SetStreaming {
                                     channel: Some(channel.channel),

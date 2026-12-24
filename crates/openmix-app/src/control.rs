@@ -903,20 +903,12 @@ impl Actor {
             let external_state = &self.engine.state().outputs.external;
             let active = external_state.active;
             if is_external_only || *external != previous.external {
-                let live_target = effective_external_target(&previous.external, external_state);
                 // Live routing updates arrive through Request::ExternalOutput with field-level
-                // Options; a full external config snapshot received while active is stale and
+                // Options; any VideoCommand mutating external config while active is stale and
                 // must never tear down or overwrite live routing.
                 if active {
-                    if is_external_only
-                        || external_config_disruptive(&previous.external, live_target, external)
-                    {
-                        self.ui.external_output_conflict();
-                        return;
-                    }
-                    // Preserve the exact active target string on whitespace-equivalent edits so
-                    // openmix-video never observes a spurious rename on NDI, SDI, or Virtual Camera.
-                    live_target.clone_into(&mut external.device_or_target_name);
+                    self.ui.external_output_conflict();
+                    return;
                 }
                 if let openmix_core::OutputRoutingSource::Input(id) = external.video_source
                     && self.engine.state().input_by_id(id).is_none()
@@ -941,9 +933,7 @@ impl Actor {
                         self.ui.invalid_omt_target(reason);
                         return;
                     }
-                    if !active {
-                        external.device_or_target_name = trimmed.to_owned();
-                    }
+                    external.device_or_target_name = trimmed.to_owned();
                 }
                 sync_external = Some(external.clone());
             }
@@ -1009,16 +999,6 @@ fn effective_external_target<'a>(
     } else {
         &config.device_or_target_name
     }
-}
-
-fn external_config_disruptive(
-    current: &openmix_video::ExternalOutputConfig,
-    live_target: &str,
-    next: &openmix_video::ExternalOutputConfig,
-) -> bool {
-    current.backend != next.backend
-        || live_target.trim() != next.device_or_target_name.trim()
-        || current.pixel_format != next.pixel_format
 }
 
 pub(crate) fn initial_state(

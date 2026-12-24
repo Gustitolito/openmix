@@ -749,7 +749,7 @@ impl StudioApp {
     }
 
     fn sync_confirmed_external_draft(&mut self) {
-        let Some(started) = self.pending_vcam_start.take() else {
+        let Some(started) = self.pending_vcam_start.as_ref() else {
             return;
         };
         let Some(current) = self.backend.output_config() else {
@@ -766,6 +766,13 @@ impl StudioApp {
         confirmed
             .device_or_target_name
             .clone_from(&fresh.outputs.external.virtual_camera_name);
+        if confirmed.device_or_target_name != started.device_or_target_name
+            || confirmed.video_source != started.video_source
+            || confirmed.pixel_format != started.pixel_format
+        {
+            return;
+        }
+        let started = self.pending_vcam_start.take().expect("checked above");
         if let Some(base) = &mut self.output_base {
             base.external.clone_from(&confirmed);
         }
