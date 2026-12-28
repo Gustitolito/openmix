@@ -10,6 +10,31 @@ use crate::app::StudioApp;
 use crate::backend::FileDialogKind;
 use crate::i18n::tr;
 
+fn valid_config(config: &CaptionConfig, snapshot: &StudioSnapshot) -> bool {
+    config
+        .validate(|id| {
+            snapshot
+                .inputs
+                .iter()
+                .any(|input| input.id == id)
+                .then_some(())
+                .ok_or(openmix_core::CoreError::InputNotFound(id))
+        })
+        .is_ok()
+}
+
+#[test]
+fn rejects_missing_caption_input() {
+    let snapshot =
+        openmix_core::StudioEngine::new(openmix_core::ProductionSettings::default()).snapshot();
+    let config = CaptionConfig {
+        audio_source: CaptionAudioSource::Input(openmix_core::InputId::new()),
+        ..Default::default()
+    };
+    assert!(!valid_config(&config, &snapshot));
+    assert!(valid_config(&CaptionConfig::default(), &snapshot));
+}
+
 impl StudioApp {
     pub(crate) fn captions_panel(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot) {
         self.caption_composer(ui, snapshot);
@@ -31,7 +56,7 @@ impl StudioApp {
             egui::Slider::new(&mut config.clear_after_ms, 0..=60_000)
                 .text(tr(M::CaptionsAutoClear)),
         );
-        let valid = config.validate(|_| Ok(())).is_ok();
+        let valid = valid_config(config, snapshot);
         if !valid {
             ui.label(tr(M::CaptionsInvalid));
         }

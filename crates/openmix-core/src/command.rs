@@ -42,7 +42,7 @@ pub enum CoreCommand {
     },
     ClearCaptions,
     ReportCaptionRuntimeStatus {
-        stt_status: crate::CaptionSttStatus,
+        stt_status: Option<crate::CaptionSttStatus>,
         cea608_packets_emitted: Option<u64>,
     },
     SetExternalOutputSource {

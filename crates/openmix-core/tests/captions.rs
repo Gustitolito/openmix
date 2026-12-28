@@ -44,7 +44,7 @@ fn interim_rollup_clear_and_expiry() {
     apply(
         &mut e,
         C::ReportCaptionRuntimeStatus {
-            stt_status: CaptionSttStatus::Error("http://secret@host".into()),
+            stt_status: Some(CaptionSttStatus::Error("http://secret@host".into())),
             cea608_packets_emitted: Some(9),
         },
     );
@@ -53,6 +53,49 @@ fn interim_rollup_clear_and_expiry() {
         !serde_json::to_string(&e.snapshot())
             .unwrap()
             .contains("secret")
+    );
+}
+#[test]
+fn independent_telemetry_and_empty_style_edits() {
+    let mut studio = engine();
+    let mut config = CaptionConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    config.style.font_size_px += 1;
+    let before = studio.snapshot().captions.runtime.revision;
+    apply(
+        &mut studio,
+        C::SetCaptionConfig {
+            config: config.clone(),
+        },
+    );
+    assert_eq!(studio.snapshot().captions.runtime.revision, before);
+    apply(&mut studio, cue("draft", false));
+    let before = studio.snapshot().captions.runtime.revision;
+    config.style.font_size_px += 1;
+    apply(&mut studio, C::SetCaptionConfig { config });
+    assert!(studio.snapshot().captions.runtime.revision > before);
+    for (stt_status, cea608_packets_emitted) in [
+        (Some(CaptionSttStatus::Listening), None),
+        (None, Some(42)),
+        (Some(CaptionSttStatus::Transcribing), None),
+    ] {
+        apply(
+            &mut studio,
+            C::ReportCaptionRuntimeStatus {
+                stt_status,
+                cea608_packets_emitted,
+            },
+        );
+        let runtime = studio.snapshot().captions.runtime;
+        if cea608_packets_emitted.is_some() {
+            assert_eq!(runtime.stt_status, CaptionSttStatus::Listening);
+        }
+    }
+    assert_eq!(
+        studio.snapshot().captions.runtime.cea608_packets_emitted,
+        42
     );
 }
 #[test]

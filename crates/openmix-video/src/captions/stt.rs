@@ -138,7 +138,26 @@ fn wav(samples: &[i16]) -> Vec<u8> {
     out.extend(samples.iter().flat_map(|x| x.to_le_bytes()));
     out
 }
-async fn http(c: &CaptionConfig, audio: &[u8]) -> Option<String> {
+fn http_client() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(
+            "localhost",
+            &["127.0.0.1:0".parse().ok()?, "[::1]:0".parse().ok()?],
+        )
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(10))
+        .build()
+        .ok()
+}
+
+async fn http(
+    client: &reqwest::Client,
+    c: &CaptionConfig,
+    audio: &[u8],
+    cancel: &CancellationToken,
+) -> Option<String> {
     let url = c.endpoint()?;
     let boundary = uuid::Uuid::new_v4().simple().to_string();
     let mut body = Vec::new();
@@ -155,14 +174,9 @@ async fn http(c: &CaptionConfig, audio: &[u8]) -> Option<String> {
     write!(body,"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"chunk.wav\"\r\nContent-Type: audio/wav\r\n\r\n").ok()?;
     body.extend(audio);
     write!(body, "\r\n--{boundary}--\r\n").ok()?;
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve("localhost", "127.0.0.1:0".parse().ok()?)
-        .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(10))
-        .build()
-        .ok()?;
+    if cancel.is_cancelled() {
+        return None;
+    }
     let mut response = client
         .post(url)
         .header(
@@ -193,7 +207,7 @@ async fn http(c: &CaptionConfig, audio: &[u8]) -> Option<String> {
 
 async fn command(c: &CaptionConfig, audio: &[u8], cancel: &CancellationToken) -> Option<String> {
     let path = Path::new(&c.stt_command_path);
-    if !executable(path) {
+    if cancel.is_cancelled() || !executable(path) {
         return None;
     }
     let mut wav = tempfile::Builder::new().suffix(".wav").tempfile().ok()?;
@@ -208,6 +222,9 @@ async fn command(c: &CaptionConfig, audio: &[u8], cancel: &CancellationToken) ->
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
+    if cancel.is_cancelled() {
+        return None;
+    }
     let mut child = cmd
         .arg("-l")
         .arg(&c.language)
@@ -219,17 +236,32 @@ async fn command(c: &CaptionConfig, audio: &[u8], cancel: &CancellationToken) ->
         .stdout(output.try_clone().ok()?)
         .spawn()
         .ok()?;
+    wait_command(&mut child, &output, cancel).await?;
+    output.rewind().ok()?;
+    let mut text = String::new();
+    output.take(65_536).read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+async fn wait_command(
+    child: &mut std::process::Child,
+    output: &std::fs::File,
+    cancel: &CancellationToken,
+) -> Option<()> {
     let start = std::time::Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(exit)) if exit.success() => break,
+            Ok(Some(exit)) if exit.success() && !cancel.is_cancelled() => return Some(()),
             Ok(Some(_)) => return None,
             Ok(None)
                 if !cancel.is_cancelled()
                     && start.elapsed() < Duration::from_secs(15)
                     && output.metadata().is_ok_and(|m| m.len() < 65_536) =>
             {
-                tokio::time::sleep(Duration::from_millis(25)).await;
+                tokio::select! {
+                    () = cancel.cancelled() => {},
+                    () = tokio::time::sleep(Duration::from_millis(25)) => {},
+                }
             }
             _ => {
                 let _ = child.kill();
@@ -238,10 +270,6 @@ async fn command(c: &CaptionConfig, audio: &[u8], cancel: &CancellationToken) ->
             }
         }
     }
-    output.rewind().ok()?;
-    let mut text = String::new();
-    output.take(65_536).read_to_string(&mut text).ok()?;
-    Some(text)
 }
 
 // A layout edit must not discard speech in progress or restart the audio tap.
@@ -262,15 +290,22 @@ fn same_capture(a: &CaptionConfig, b: &CaptionConfig) -> bool {
 #[derive(Default)]
 pub(crate) struct Worker {
     current: Option<(CaptionConfig, u64, CancellationToken)>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Drop for Worker {
     fn drop(&mut self) {
-        if let Some((_, _, token)) = self.current.take() {
-            token.cancel();
-        }
+        self.stop();
     }
 }
 impl Worker {
+    fn stop(&mut self) {
+        if let Some((_, _, token)) = self.current.take() {
+            token.cancel();
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
     pub(crate) fn sync(
         &mut self,
         s: &StudioSnapshot,
@@ -286,9 +321,7 @@ impl Worker {
         {
             return;
         }
-        if let Some((_, _, token)) = self.current.take() {
-            token.cancel();
-        }
+        self.stop();
         let (Some(audio), Some(sender)) = (audio, sender) else {
             return;
         };
@@ -317,7 +350,9 @@ impl Worker {
                     );
                 }
             });
-        if started.is_err() {
+        if let Ok(thread) = started {
+            self.thread = Some(thread);
+        } else {
             let _ = feedback
                 .try_send_core_in_session(session, status(Status::Error("STT unavailable".into())));
         }
@@ -325,9 +360,13 @@ impl Worker {
 }
 fn status(stt_status: Status) -> CoreCommand {
     CoreCommand::ReportCaptionRuntimeStatus {
-        stt_status,
+        stt_status: Some(stt_status),
         cea608_packets_emitted: None,
     }
+}
+
+fn retry_delay(failures: u32) -> Duration {
+    Duration::from_millis((500_u64 << failures.min(4)).min(5000))
 }
 
 async fn run(
@@ -369,16 +408,31 @@ async fn run(
         }
     };
     let transcribe = async {
+        let client = if c.source_mode == CaptionSourceMode::LocalHttpStt {
+            let Some(client) = http_client() else {
+                unavailable();
+                return;
+            };
+            Some(client)
+        } else {
+            None
+        };
+        let mut failures = 0;
         send(status(Status::Listening));
         loop {
             let chunk = tokio::select! {()=cancel.cancelled()=>return,Some(chunk)=rx.recv()=>chunk};
             send(status(Status::Transcribing));
-            let result = if c.source_mode == CaptionSourceMode::LocalHttpStt {
-                tokio::select! {()=cancel.cancelled()=>return,r=http(&c,&chunk)=>r}
+            let result = if let Some(client) = &client {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return,
+                    result = http(client, &c, &chunk, &cancel) => result,
+                }
             } else {
                 command(&c, &chunk, &cancel).await
             };
             if let Some(text) = result {
+                failures = 0;
                 if !text.trim().is_empty() {
                     send(CoreCommand::PushCaptionText {
                         text: text.trim().into(),
@@ -389,6 +443,11 @@ async fn run(
                 send(status(Status::Listening));
             } else {
                 unavailable();
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    () = tokio::time::sleep(retry_delay(failures)) => {},
+                }
+                failures = failures.saturating_add(1);
             }
         }
     };
@@ -447,6 +506,97 @@ mod tests {
             Ok(())
         }
     }
+    #[test]
+    fn resync_cancels_and_joins_command_before_returning() {
+        if std::env::var_os("OPENMIX_STT_WAIT_CHILD").is_some() {
+            std::thread::sleep(Duration::from_secs(10));
+            return;
+        }
+        let wav = tempfile::NamedTempFile::new().unwrap();
+        let path = wav.path().to_owned();
+        let cancel = CancellationToken::new();
+        let mut worker = Worker {
+            current: Some((
+                CaptionConfig {
+                    enabled: true,
+                    ..Default::default()
+                },
+                1,
+                cancel.clone(),
+            )),
+            thread: None,
+        };
+        let (ready, started) = std::sync::mpsc::channel();
+        let (done, reaped) = std::sync::mpsc::channel();
+        worker.thread = Some(std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .arg("resync_cancels_and_joins_command_before_returning")
+                .env("OPENMIX_STT_WAIT_CHILD", "1")
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            ready.send(()).unwrap();
+            let result = runtime.block_on(wait_command(&mut child, wav.as_file(), &cancel));
+            done.send(result.is_none() && child.try_wait().unwrap().is_some())
+                .unwrap();
+        }));
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        let snapshot =
+            openmix_core::StudioEngine::new(openmix_core::ProductionSettings::default()).snapshot();
+        worker.sync(&snapshot, None, None);
+        assert!(reaped.try_recv().unwrap());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn retries_are_bounded() {
+        assert_eq!(
+            [0, 1, 2, 3, 4, u32::MAX].map(|count| retry_delay(count).as_millis()),
+            [500, 1000, 2000, 4000, 5000, 5000]
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_worker_interrupts_stalled_localhost_request_and_joins() {
+        let Ok(listener) = tokio::net::TcpListener::bind("[::1]:0").await else {
+            return;
+        };
+        let mut snapshot =
+            openmix_core::StudioEngine::new(openmix_core::ProductionSettings::default()).snapshot();
+        snapshot.captions.config = CaptionConfig {
+            enabled: true,
+            source_mode: CaptionSourceMode::LocalHttpStt,
+            stt_endpoint_url: format!(
+                "http://localhost:{}/inference",
+                listener.local_addr().unwrap().port()
+            ),
+            silence_flush_ms: 200,
+            ..Default::default()
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut worker = Worker::default();
+        worker.sync(
+            &snapshot,
+            Some(&(Arc::new(Speech(0)) as Arc<dyn AudioBridgeFactory>)),
+            Some(&(Arc::new(Feedback(tx)) as Arc<dyn CoreCommandSender>)),
+        );
+        let (_socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let start = std::time::Instant::now();
+        drop(worker);
+        assert!(rx.is_closed());
+        assert!(start.elapsed() < Duration::from_secs(2));
+        while let Ok(cmd) = rx.try_recv() {
+            assert!(!matches!(cmd, CoreCommand::PushCaptionText { .. }));
+        }
+    }
+
     #[tokio::test]
     async fn speech_to_loopback_multipart_to_final_cue() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

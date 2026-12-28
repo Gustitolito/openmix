@@ -49,7 +49,7 @@ impl StudioEngine {
                 mut stt_status,
                 cea608_packets_emitted,
             } => {
-                if let CaptionSttStatus::Error(ref mut msg) = stt_status {
+                if let Some(CaptionSttStatus::Error(ref mut msg)) = stt_status {
                     *msg = if msg.contains("://") || msg.contains('@') || msg.contains('?') {
                         "STT unavailable".into()
                     } else {
@@ -58,9 +58,15 @@ impl StudioEngine {
                 }
                 let r = &mut self.state.captions.runtime;
                 let count = cea608_packets_emitted.unwrap_or(r.cea608_packets_emitted);
-                if count != r.cea608_packets_emitted || stt_status != r.stt_status {
+                if count != r.cea608_packets_emitted
+                    || stt_status
+                        .as_ref()
+                        .is_some_and(|status| status != &r.stt_status)
+                {
                     r.cea608_packets_emitted = count;
-                    r.stt_status = stt_status;
+                    if let Some(status) = stt_status {
+                        r.stt_status = status;
+                    }
                     tx.event(Event::CaptionsUpdated);
                 }
                 return Ok(Dispatch::Handled);

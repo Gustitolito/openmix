@@ -141,6 +141,7 @@ pub(crate) struct EncoderWorker {
     thread: Option<JoinHandle<Result<(), VideoError>>>,
     cancel: Arc<AtomicBool>,
     closed_at: Arc<Mutex<Option<Instant>>>,
+    remux_at: Arc<std::sync::OnceLock<Instant>>,
     pub encoded: Arc<AtomicU64>,
     pub dropped: u64,
     pub active: Arc<Mutex<Option<EncoderPreference>>>,
@@ -174,10 +175,12 @@ impl EncoderWorker {
             target,
             cancel: cancel.clone(),
             closed_at: closed_at.clone(),
+            remux_at: Arc::default(),
             encoded: encoded.clone(),
             active: active.clone(),
             process: process.clone(),
         };
+        let remux_at = job.remux_at.clone();
         let thread = thread::spawn(move || job.run(&video, recv));
         Self {
             input: Some(input),
@@ -185,6 +188,7 @@ impl EncoderWorker {
             thread: Some(thread),
             cancel,
             closed_at,
+            remux_at,
             encoded,
             dropped: 0,
             active,
@@ -261,8 +265,13 @@ impl EncoderWorker {
         let Some(worker) = self.thread.take() else {
             return Ok(());
         };
-        let deadline = self.closed_at.lock().expect("encoder input closed") + timeout;
+        let closed = self.closed_at.lock().expect("encoder input closed");
         while !worker.is_finished() {
+            let deadline = if timeout == GRACEFUL_DRAIN_TIMEOUT {
+                self.remux_at.get().copied().unwrap_or(closed).max(closed) + timeout
+            } else {
+                closed + timeout
+            };
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() || shutdown.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
                 self.abort();
@@ -287,6 +296,7 @@ struct EncodeJob {
     target: EncodeTarget,
     cancel: Arc<AtomicBool>,
     closed_at: Arc<Mutex<Option<Instant>>>,
+    remux_at: Arc<std::sync::OnceLock<Instant>>,
     encoded: Arc<AtomicU64>,
     active: Arc<Mutex<Option<EncoderPreference>>>,
     process: Arc<Mutex<Option<Child>>>,
@@ -349,7 +359,7 @@ impl EncodeJob {
             .map_err(|_| encoder_error("ffmpeg executable could not start"))?;
         let stdin = child.stdin.take().expect("piped video");
         let mut stdout = child.stdout.take();
-        let remux = if let Some((feed, mut cmd)) = remux {
+        let mut remux = if let Some((feed, mut cmd)) = remux {
             let Ok(process) = cmd.spawn() else {
                 kill_child(&mut child);
                 return Err(encoder_error("caption remuxer failed to start"));
@@ -361,11 +371,18 @@ impl EncodeJob {
         let stderr = child.stderr.take();
         *self.process.lock() = Some(child);
         thread::scope(|scope| {
+            let remux_stderr = remux
+                .as_mut()
+                .and_then(|(_, process, _)| process.stderr.take())
+                .map(|err| scope.spawn(move || stderr_tail(err)));
             let mux = remux.map(|(feed, mut process, out)| {
                 let mut pipe = process.stdin.take().expect("remux stdin");
                 let transfer = scope.spawn(move || {
                     let mut input = TsCaptionInjector::new(BufReader::new(out), feed);
-                    std::io::copy(&mut input, &mut pipe)
+                    let result = std::io::copy(&mut input, &mut pipe);
+                    drop(pipe);
+                    self.remux_at.get_or_init(Instant::now);
+                    result
                 });
                 scope.spawn(move || {
                     let result = self.watch_remux(&mut process);
@@ -382,22 +399,7 @@ impl EncodeJob {
                 }
                 _ => None,
             };
-            let stderr_task = stderr.map(|mut err| {
-                scope.spawn(move || {
-                    let mut buf = Vec::new();
-                    let mut chunk = [0u8; 512];
-                    while let Ok(n) = err.read(&mut chunk) {
-                        if n == 0 {
-                            break;
-                        }
-                        if buf.len() < 1024 {
-                            let take = n.min(1024 - buf.len());
-                            buf.extend_from_slice(&chunk[..take]);
-                        }
-                    }
-                    String::from_utf8_lossy(&buf).trim().to_owned()
-                })
-            });
+            let stderr_task = stderr.map(|err| scope.spawn(move || stderr_tail(err)));
             let pcm = listeners
                 .into_iter()
                 .zip(audio)
@@ -422,12 +424,13 @@ impl EncodeJob {
             if let Some(task) = output {
                 let _ = task.join();
             }
-            if let Some(task) = stderr_task
-                && let Ok(detail) = task.join()
-                && !detail.is_empty()
-                && let Err(VideoError::EncoderInitFailed { reason }) = &mut result
-            {
-                *reason = format!("{reason}: {detail}");
+            for task in [stderr_task, remux_stderr].into_iter().flatten() {
+                if let Ok(detail) = task.join()
+                    && !detail.is_empty()
+                    && let Err(VideoError::EncoderInitFailed { reason }) = &mut result
+                {
+                    *reason = format!("{reason}: {detail}");
+                }
             }
             result
         })
@@ -478,10 +481,10 @@ impl EncodeJob {
                 Ok(Some(_)) => return Err(encoder_error("caption remuxer failed")),
                 Ok(None)
                     if !self.cancel.load(Ordering::Relaxed)
-                        && !self
-                            .closed_at
-                            .lock()
-                            .is_some_and(|t| t.elapsed() >= GRACEFUL_DRAIN_TIMEOUT) =>
+                        && self
+                            .remux_at
+                            .get()
+                            .is_none_or(|time| time.elapsed() < GRACEFUL_DRAIN_TIMEOUT) =>
                 {
                     thread::sleep(Duration::from_millis(4));
                 }
@@ -689,16 +692,16 @@ impl EncodeJob {
             "-nostdin",
             "-y",
             "-probesize",
-            "32768",
+            "262144",
             "-analyzeduration",
-            "1",
+            "100000",
             "-f",
             "mpegts",
             "-i",
             "pipe:0",
         ])
         .stdin(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
         Self::audio_inputs(&mut cmd, listeners)?;
         cmd.args(["-c:v", "copy"]);
         audio_encoding(&mut cmd, &self.options);
@@ -984,10 +987,20 @@ fn recording_and_streaming_build_lgpl_encoder_commands() {
                 },
                 cancel: Arc::default(),
                 closed_at: Arc::default(),
+                remux_at: Arc::default(),
                 encoded: Arc::default(),
                 active: Arc::default(),
                 process: Arc::default(),
             };
+            if !streaming {
+                let remux = job.remux_command(encoder, &[]).unwrap();
+                let args: Vec<_> = remux.get_args().collect();
+                assert!(args.windows(2).any(|pair| pair == ["-probesize", "262144"]));
+                assert!(
+                    args.windows(2)
+                        .any(|pair| pair == ["-analyzeduration", "100000"])
+                );
+            }
             let command = job
                 .command((1920, 1080, PixelFormat::Rgba8), (kind, encoder), &[])
                 .unwrap();
@@ -1094,10 +1107,20 @@ fn recording_audio_socket_waits_for_loopback_data() {
 
 #[test]
 fn graceful_recording_drain_outlasts_shutdown_budget() {
-    let drain = |timeout, shutdown, expect_cancel| {
+    let drain = |timeout, shutdown, expect_cancel, remux: bool| {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
-        let closed_at = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+        let closed_at = Instant::now()
+            .checked_sub(if remux {
+                GRACEFUL_DRAIN_TIMEOUT
+            } else {
+                Duration::from_secs(5)
+            })
+            .unwrap();
+        let remux_at = Arc::new(std::sync::OnceLock::new());
+        if remux {
+            remux_at.set(Instant::now()).unwrap();
+        }
         let mut encoder = EncoderWorker {
             input: None,
             audio: Vec::new(),
@@ -1117,6 +1140,7 @@ fn graceful_recording_drain_outlasts_shutdown_budget() {
             })),
             cancel,
             closed_at: Arc::new(Mutex::new(Some(closed_at))),
+            remux_at,
             encoded: Arc::default(),
             dropped: 0,
             active: Arc::default(),
@@ -1124,10 +1148,32 @@ fn graceful_recording_drain_outlasts_shutdown_budget() {
         };
         encoder.finish_with_timeout(timeout, shutdown)
     };
-    assert!(drain(GRACEFUL_DRAIN_TIMEOUT, None, false).is_ok());
-    assert!(drain(SHUTDOWN_DRAIN_TIMEOUT, None, true).is_err());
+    assert!(drain(GRACEFUL_DRAIN_TIMEOUT, None, false, false).is_ok());
+    assert!(drain(GRACEFUL_DRAIN_TIMEOUT, None, false, true).is_ok());
+    assert!(drain(SHUTDOWN_DRAIN_TIMEOUT, None, true, true).is_err());
     let shutdown = AtomicBool::new(true);
-    assert!(drain(GRACEFUL_DRAIN_TIMEOUT, Some(&shutdown), true).is_err());
+    assert!(drain(GRACEFUL_DRAIN_TIMEOUT, Some(&shutdown), true, false).is_err());
+}
+
+fn stderr_tail(mut stderr: impl Read) -> String {
+    let mut tail = Vec::with_capacity(1024);
+    let mut chunk = [0; 512];
+    while let Ok(size) = stderr.read(&mut chunk) {
+        if size == 0 {
+            break;
+        }
+        tail.drain(..(tail.len() + size).saturating_sub(1024));
+        tail.extend_from_slice(&chunk[..size]);
+    }
+    String::from_utf8_lossy(&tail).trim().to_owned()
+}
+
+#[test]
+fn remux_diagnostics_preserve_bounded_tail() {
+    let log = format!("{}trailer failed\n", "x".repeat(8192));
+    let detail = stderr_tail(log.as_bytes());
+    assert_eq!(detail.len(), 1023);
+    assert!(detail.ends_with("trailer failed"));
 }
 
 fn encoder_error(reason: &str) -> VideoError {

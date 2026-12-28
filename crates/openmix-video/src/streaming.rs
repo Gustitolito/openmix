@@ -688,6 +688,7 @@ pub struct StreamSinkManager {
     channels: [Option<StreamWorker>; 3],
     caption_config: Option<crate::captions::ts_inject::CaptionFeedConfig>,
     caption_feeds: Vec<(EncoderGroupKey, crate::captions::ts_inject::CaptionFeed)>,
+    retired_packets: u64,
 }
 
 impl StreamSinkManager {
@@ -708,6 +709,7 @@ impl StreamSinkManager {
             channels: [None, None, None],
             caption_config: None,
             caption_feeds: Vec::new(),
+            retired_packets: 0,
         }
     }
 
@@ -723,11 +725,22 @@ impl StreamSinkManager {
         self.caption_config = config;
     }
 
-    pub(crate) fn caption_packets(&self) -> u64 {
-        self.caption_feeds
-            .iter()
-            .map(|(_, feed)| feed.lock().take_packets())
-            .sum()
+    fn retire_feed(&mut self, key: &EncoderGroupKey) {
+        if let Some(index) = self.caption_feeds.iter().position(|(old, _)| old == key) {
+            let (_, feed) = self.caption_feeds.swap_remove(index);
+            self.retired_packets = self
+                .retired_packets
+                .saturating_add(feed.lock().take_packets());
+        }
+    }
+
+    pub(crate) fn caption_packets(&mut self) -> u64 {
+        std::mem::take(&mut self.retired_packets).saturating_add(
+            self.caption_feeds
+                .iter()
+                .map(|(_, feed)| feed.lock().take_packets())
+                .sum(),
+        )
     }
     pub(crate) fn push_caption_cue(&mut self, text: &str) {
         for (_, feed) in &self.caption_feeds {
@@ -798,7 +811,7 @@ impl StreamSinkManager {
             audio_bitrate: key.audio_bitrate_kbps,
             events: self.events.clone(),
         };
-        self.caption_feeds.retain(|(old, _)| old != key);
+        self.retire_feed(key);
         let captions = self
             .caption_config
             .filter(|_| {
@@ -838,7 +851,8 @@ impl StreamSinkManager {
             && let Some(mut group) = self.groups.remove(&worker.key)
         {
             group.encoder.abort();
-            self.caption_feeds.retain(|(key, _)| key != &worker.key);
+            drop(group);
+            self.retire_feed(&worker.key);
         }
         Ok(())
     }
@@ -881,6 +895,7 @@ impl StreamSinkManager {
         {
             let mut old = self.groups.remove(key).expect("group exists");
             old.encoder.abort();
+            drop(old);
             let encoder = self.make_encoder(key);
             self.groups.insert(
                 key.clone(),

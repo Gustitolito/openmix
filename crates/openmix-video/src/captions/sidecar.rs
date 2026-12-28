@@ -75,16 +75,19 @@ impl SidecarWriter {
     pub fn write_cue(&mut self, elapsed_ms: u64, end_ms: u64, text: &str) -> io::Result<()> {
         let start = elapsed_ms.max(self.last_start_ms);
         let end = end_ms.max(start.saturating_add(1));
-        self.last_start_ms = start;
         let clean: String = text
             .chars()
             .filter(|c| !c.is_control() || *c == '\n')
             .collect();
-        // Keep operator text literal in subtitle players that support inline markup.
         let clean = clean
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;");
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if clean.is_empty() {
+            return Ok(());
+        }
+        self.last_start_ms = start;
         match self.format {
             SidecarFormat::WebVtt => writeln!(
                 self.file,
@@ -92,6 +95,9 @@ impl SidecarWriter {
                 timestamp(start, true),
                 timestamp(end, true),
                 clean
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
             )?,
             SidecarFormat::SubRip => {
                 writeln!(
@@ -160,6 +166,26 @@ impl RecordingSidecars {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cue_blocks_escape_only_vtt() {
+        let dir = tempfile::tempdir().unwrap();
+        for (format, expected) in [
+            (SidecarFormat::SubRip, "Q&A <live>"),
+            (SidecarFormat::WebVtt, "Q&amp;A &lt;live&gt;"),
+        ] {
+            let (mut writer, path) =
+                SidecarWriter::create(&dir.path().join("show.mov"), format).unwrap();
+            writer
+                .write_cue(0, 10, "\nQ&A <live>\r\n\n  \nnext\n")
+                .unwrap();
+            writer.write_cue(10, 20, "\n \n").unwrap();
+            assert!(
+                std::fs::read_to_string(path)
+                    .unwrap()
+                    .ends_with(&format!("\n{expected}\nnext\n\n"))
+            );
+        }
+    }
     #[test]
     fn recording_split_restarts_clock_and_preserves_previous_file() {
         use openmix_core::CaptionSidecarFormat::WebVtt;

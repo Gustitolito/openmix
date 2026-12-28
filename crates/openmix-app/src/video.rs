@@ -351,18 +351,36 @@ struct CaptionResult {
 /// One pending snapshot and one completed result bound memory during bursts.
 /// Clears take effect immediately, including while an old cue is still rendering.
 struct CaptionWorker {
-    requests: std::sync::mpsc::SyncSender<(CaptionKey, Arc<openmix_core::StudioSnapshot>)>,
+    requests: Option<std::sync::mpsc::SyncSender<(CaptionKey, Arc<openmix_core::StudioSnapshot>)>>,
+    thread: Option<std::thread::JoinHandle<()>>,
     finished: Arc<ArcSwapOption<CaptionResult>>,
     requested: Option<CaptionKey>,
     resident: bool,
 }
+impl Drop for CaptionWorker {
+    fn drop(&mut self) {
+        self.requests.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[test]
+fn raster_thread_releases_output_before_drop_returns() {
+    let worker = CaptionWorker::new();
+    let output = Arc::downgrade(&worker.finished);
+    drop(worker);
+    assert!(output.upgrade().is_none());
+}
+
 impl CaptionWorker {
     fn new() -> Self {
         let (requests, rx) =
             std::sync::mpsc::sync_channel::<(CaptionKey, Arc<openmix_core::StudioSnapshot>)>(1);
         let finished = Arc::new(ArcSwapOption::empty());
         let output = finished.clone();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("caption-raster".into())
             .spawn(move || {
                 let mut main = CaptionRasterizer::default();
@@ -399,7 +417,8 @@ impl CaptionWorker {
             })
             .expect("caption raster thread");
         Self {
-            requests,
+            requests: Some(requests),
+            thread: Some(thread),
             finished,
             requested: None,
             resident: false,
@@ -436,7 +455,12 @@ impl CaptionWorker {
             self.requested = None;
             return Ok(());
         }
-        if self.requested != Some(key) && self.requests.try_send((key, s.clone())).is_ok() {
+        if self.requested != Some(key)
+            && self
+                .requests
+                .as_ref()
+                .is_some_and(|requests| requests.try_send((key, s.clone())).is_ok())
+        {
             self.requested = Some(key);
         }
         if self.finished.load().is_some()

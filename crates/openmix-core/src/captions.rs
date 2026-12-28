@@ -288,7 +288,9 @@ impl CaptionState {
         if !self.config.enabled {
             self.clear();
             self.runtime.stt_status = CaptionSttStatus::Idle;
-        } else if changed {
+        } else if changed
+            && (!self.runtime.active_lines.is_empty() || !self.runtime.interim_text.is_empty())
+        {
             self.reflow();
         }
     }

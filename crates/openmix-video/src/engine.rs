@@ -938,6 +938,84 @@ struct ActiveExternal {
     sink: Box<dyn VideoSink>,
 }
 
+#[derive(Default)]
+struct PacketTelemetry {
+    total: u64,
+    reported: u64,
+    last: Option<Instant>,
+    last_packet: Option<Instant>,
+}
+
+impl PacketTelemetry {
+    fn update(
+        &mut self,
+        count: u64,
+        stopped: bool,
+        now: Instant,
+        send: impl FnOnce(CoreCommand) -> bool,
+    ) {
+        self.total = self.total.saturating_add(count);
+        if count > 0 {
+            self.last_packet = Some(now);
+        }
+        let idle = self
+            .last_packet
+            .is_some_and(|last| now.duration_since(last) >= Duration::from_millis(100));
+        if self.total == self.reported
+            || (!stopped
+                && !idle
+                && self
+                    .last
+                    .is_some_and(|last| now.duration_since(last) < Duration::from_secs(1)))
+        {
+            return;
+        }
+        if send(CoreCommand::ReportCaptionRuntimeStatus {
+            stt_status: None,
+            cea608_packets_emitted: Some(self.total),
+        }) {
+            self.reported = self.total;
+            self.last = Some(now);
+        }
+    }
+}
+
+#[test]
+fn packet_reports_throttle_flush_and_retry() {
+    let mut packets = PacketTelemetry::default();
+    let start = Instant::now();
+    let mut totals = Vec::new();
+    let mut send = |cmd| {
+        let CoreCommand::ReportCaptionRuntimeStatus {
+            stt_status: None,
+            cea608_packets_emitted: Some(total),
+        } = cmd
+        else {
+            panic!("unexpected status")
+        };
+        totals.push(total);
+        true
+    };
+    for frame in 0..60 {
+        packets.update(
+            1,
+            false,
+            start + Duration::from_millis(frame * 17),
+            &mut send,
+        );
+    }
+    let now = start + Duration::from_millis(1010);
+    packets.update(2, false, now, &mut send);
+    packets.update(0, false, now, &mut send);
+    assert_eq!(packets.reported, 60);
+    let now = now + Duration::from_millis(100);
+    packets.update(0, false, now, &mut send);
+    assert_eq!(packets.reported, 62);
+    packets.update(3, true, now, |_| false);
+    packets.update(0, true, now, &mut send);
+    assert_eq!(totals, [1, 60, 62, 65]);
+}
+
 fn caption_feed_config(
     snapshot: &StudioSnapshot,
 ) -> Option<crate::captions::ts_inject::CaptionFeedConfig> {
@@ -1032,7 +1110,7 @@ struct Coordinator {
     caption_config: Option<crate::captions::ts_inject::CaptionFeedConfig>,
     last_caption_feed_cue: u64,
     last_caption_feed_revision: u64,
-    caption_packets: u64,
+    caption_packets: PacketTelemetry,
 }
 
 struct DeviceDiscovery {
@@ -1135,7 +1213,7 @@ impl Coordinator {
             caption_config,
             last_caption_feed_cue: 0,
             last_caption_feed_revision: 0,
-            caption_packets: 0,
+            caption_packets: PacketTelemetry::default(),
         }
     }
 
@@ -1464,7 +1542,7 @@ impl Coordinator {
         let new_session = self.session_revision != snapshot.session_revision;
         if new_session {
             self.last_caption_feed_cue = 0;
-            self.caption_packets = 0;
+            self.caption_packets = PacketTelemetry::default();
             self.last_caption_feed_revision = 0;
             self.streams.clear_caption_cues();
             if let Some(sink) = &self.compositor {
@@ -1770,6 +1848,7 @@ impl Coordinator {
                 && (!state.status.is_active() || running != state.start_revision)
             {
                 self.stop_failed |= self.streams.stop(channel).is_err();
+                self.report_caption_packets(true);
             }
             if state.status.is_active() && !self.streams.is_active(channel) {
                 let mut profile = self.config.streams[index].clone();
@@ -2236,7 +2315,7 @@ impl Coordinator {
         }
     }
 
-    fn report_caption_packets(&mut self) {
+    fn report_caption_packets(&mut self, stopped: bool) {
         let count = self.streams.caption_packets()
             + self
                 .recording
@@ -2245,19 +2324,14 @@ impl Coordinator {
                 .filter_map(|rec| rec.caption_feed.as_ref())
                 .map(|feed| feed.lock().take_packets())
                 .sum::<u64>();
-        self.caption_packets = self.caption_packets.saturating_add(count);
-        if let (Some(snapshot), Some(sender)) = (&self.active_snapshot, &self.core) {
-            let runtime = &snapshot.captions.runtime;
-            if self.caption_packets > runtime.cea608_packets_emitted {
-                let _ = sender.try_send_core_in_session(
-                    self.session_revision,
-                    CoreCommand::ReportCaptionRuntimeStatus {
-                        stt_status: runtime.stt_status.clone(),
-                        cea608_packets_emitted: Some(self.caption_packets),
-                    },
-                );
-            }
-        }
+        self.caption_packets
+            .update(count, stopped, Instant::now(), |cmd| {
+                self.core.as_ref().is_some_and(|sender| {
+                    sender
+                        .try_send_core_in_session(self.session_revision, cmd)
+                        .is_ok()
+                })
+            });
     }
 
     fn route_frames(&mut self, steps: u64, selected_isos: &[InputId]) {
@@ -2389,7 +2463,7 @@ impl Coordinator {
     }
 
     fn publish(&mut self, shared: &EngineShared) {
-        self.report_caption_packets();
+        self.report_caption_packets(false);
         if self.external.is_none() && self.external_requested {
             self.flush_external_failure();
         }
@@ -2437,9 +2511,11 @@ impl Coordinator {
         for recording in self.recording.iter_mut().flatten() {
             recording.sink.begin_stop();
         }
-        for mut recording in std::mem::take(&mut self.recording).into_iter().flatten() {
+        for recording in self.recording.iter_mut().flatten() {
             self.stop_failed |= recording.sink.finish_with_timeout(timeout).is_err();
         }
+        self.report_caption_packets(true);
+        self.recording = Default::default();
     }
 
     fn stop_iso(&mut self, timeout: Duration) {
