@@ -236,6 +236,9 @@ impl UiBackend for AppUiBackend {
     fn meters(&self) -> Arc<AudioMeterFrame> {
         self.gateway.meters()
     }
+    fn auto_switch_runtime(&self) -> Arc<openmix_core::AutoSwitchRuntimeState> {
+        self.gateway.auto_switch.load_full()
+    }
     fn telemetry(&self) -> TelemetrySnapshot {
         **self.video.telemetry.load()
     }

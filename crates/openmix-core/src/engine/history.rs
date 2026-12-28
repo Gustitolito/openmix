@@ -124,6 +124,8 @@ impl CoreCommand {
             SetCallReturnAudio { .. },
             SetCallVideoPreset { .. },
             SetCallRelayOnly { .. },
+            SetAutoSwitchConfig { .. },
+            SetAutoSwitchEnabled { .. },
         )
     }
 }
@@ -245,7 +247,12 @@ impl StudioEngine {
             tx.event(StudioEventKind::DualCanvasUpdated);
         }
         let replay_changed = self.state.replay.config != candidate.replay.config;
+        let auto_changed = self.state.auto_switch.config != candidate.auto_switch.config;
+        let auto_was_enabled = self.state.auto_switch.config.enabled;
         self.state = candidate;
+        if auto_changed {
+            self.reconcile_auto_switch(auto_was_enabled, tx);
+        }
         self.timers
             .playback
             .retain(|id, _| self.state.contains_input(*id));
@@ -293,6 +300,15 @@ fn restore(state: &StudioSnapshot, from: &StudioPreset, to: &StudioPreset) -> St
     let mut next = state.clone();
     patch!(next, from, to; production, transitions, audio, dynamic_slots, data_bindings);
     patch!(next.replay, from.replay, to.replay; config);
+    if from.auto_switch != to.auto_switch {
+        // A manual-override Disarm is not part of history: keep the live arm
+        // state unless the edit itself changed it.
+        let armed = next.auto_switch.config.enabled;
+        next.auto_switch.config.clone_from(&to.auto_switch);
+        if from.auto_switch.enabled == to.auto_switch.enabled {
+            next.auto_switch.config.enabled = armed;
+        }
+    }
     restore_rundown(&mut next.rundown, &from.rundown, &to.rundown);
     restore_inputs(&mut next, state, from, to);
     restore_routes(&mut next, from, to);

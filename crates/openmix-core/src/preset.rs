@@ -229,6 +229,11 @@ pub struct StudioPreset {
         skip_serializing_if = "crate::rundown::RundownDefinition::is_default"
     )]
     pub rundown: crate::RundownDefinition,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::auto_switch::AutoSwitchConfig::is_default"
+    )]
+    pub auto_switch: crate::AutoSwitchConfig,
 }
 
 impl StudioPreset {
@@ -320,6 +325,7 @@ impl StudioPreset {
                 fullscreen_monitor_2: outputs.fullscreen.monitor_2,
             },
             rundown: (*snapshot.rundown.definition).clone(),
+            auto_switch: snapshot.auto_switch.config.clone(),
         }
     }
 
@@ -567,6 +573,25 @@ fn visit_floats(preset: &mut StudioPreset, f: &mut FloatVisitor<'_>) -> Result<(
         f("gain_db", &mut bus.gain_db)?;
         visit_dsp(&mut bus.dsp, f)?;
     }
+    let auto = &mut preset.auto_switch;
+    f(
+        "auto_switch.activation_threshold_db",
+        &mut auto.activation_threshold_db,
+    )?;
+    f(
+        "auto_switch.release_hysteresis_db",
+        &mut auto.release_hysteresis_db,
+    )?;
+    f(
+        "auto_switch.dominance_margin_db",
+        &mut auto.dominance_margin_db,
+    )?;
+    for rule in &mut auto.speakers {
+        f("auto_switch.speakers.weight_db", &mut rule.weight_db)?;
+        if let Some(db) = &mut rule.threshold_override_db {
+            f("auto_switch.speakers.threshold_override_db", db)?;
+        }
+    }
     f("headphones.volume", &mut preset.audio.headphones.volume)
 }
 
@@ -739,6 +764,7 @@ fn check_input_refs(preset: &StudioPreset, ids: &BTreeSet<InputId>) -> Result<()
     let outputs = &preset.outputs_config;
     outputs.dual_canvas.validate(|id| check_ref(ids, id))?;
     outputs.multiview.validate(|id| check_ref(ids, id))?;
+    preset.auto_switch.validate(|id| check_ref(ids, id))?;
     for id in crate::validate_iso_audio_buses(&outputs.audio_buses, &outputs.per_input_audio_buses)?
     {
         check_ref(ids, id)?;
@@ -932,6 +958,7 @@ pub(crate) fn build_state(mut preset: StudioPreset) -> Result<StudioSnapshot, Co
     outputs.fullscreen.monitor_1 = config.fullscreen_monitor_1;
     outputs.fullscreen.monitor_2 = config.fullscreen_monitor_2;
     state.outputs = outputs;
+    state.auto_switch.config = preset.auto_switch;
     state.rundown = crate::RundownState::from_definition(preset.rundown);
     crate::RundownState::refresh_health(&mut state);
     Ok(state)

@@ -802,6 +802,16 @@ pub enum CoreCommand {
         definition: crate::RundownDefinition,
     },
 
+    // --- Voice-Activity Auto-Switching ---
+    SetAutoSwitchConfig {
+        config: crate::AutoSwitchConfig,
+    },
+    SetAutoSwitchEnabled {
+        enabled: bool,
+    },
+    /// Cancels a manual-override hold immediately (ephemeral, not undoable).
+    ClearAutoSwitchOverride,
+
     // --- Presets & Session Lifecycle ---
     LoadPreset {
         preset: Box<StudioPreset>,

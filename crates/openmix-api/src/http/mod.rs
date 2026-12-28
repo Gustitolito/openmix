@@ -1,4 +1,5 @@
 //! Compatibility HTTP endpoints and native v1 REST.
+mod auto_switch;
 pub(crate) mod browser;
 mod calls;
 mod controller;
@@ -89,6 +90,7 @@ pub(crate) fn router(state: &Arc<ServerState>) -> Result<Router, ApiError> {
         .route("/api/v1/ws-ticket", post(controller::issue_ticket))
         .merge(trim::routes())
         .merge(rundown::routes())
+        .merge(auto_switch::routes())
         .merge(replay::routes())
         .merge(ecosystem::routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), authorize))
@@ -470,7 +472,7 @@ async fn version() -> Json<Value> {
             "streaming", "openmix_call", "fullscreen_outputs", "web_controller",
             "animated_titles", "live_data_sources", "instant_replay", "virtual_camera",
             "web_browser", "ptz", "media_plugins", "app_audio", "media_trim", "media_cues", "rundown", "multiview_24", "iso_audio_buses", "replay_quad_view", "config_history", "dual_canvas",
-            "omt_transport", "reference_plugins",
+            "omt_transport", "reference_plugins", "voice_auto_switch",
         ],
     }))
 }

@@ -179,6 +179,15 @@ fn sanitize(preset: &mut StudioPreset) {
     preset
         .data_bindings
         .retain(|b| !sensitive(&b.field_name) && !sensitive(&b.selector));
+    sanitize_auto_switch(preset);
+}
+
+// A recovered studio must never cut cameras without explicit operator action.
+fn sanitize_auto_switch(preset: &mut StudioPreset) {
+    preset.auto_switch.enabled = false;
+    for rule in &mut preset.auto_switch.speakers {
+        scrub(&mut rule.label);
+    }
 }
 
 pub fn encode(snapshot: &StudioSnapshot) -> Option<String> {

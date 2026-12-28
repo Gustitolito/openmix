@@ -207,6 +207,9 @@ impl ApiDispatcher {
                 Category::Preset => vec![preset_command(entry.name)],
                 Category::Dynamic => vec![context.dynamic()?],
                 Category::Automation if entry.name == "ClearPendingTriggers" => Vec::new(),
+                Category::Automation if entry.name.contains("AutoSwitch") => {
+                    vec![auto_switch_command(entry.name, value, &snapshot)?]
+                }
                 Category::Automation => vec![rundown_command(entry.name, value)?],
             };
             for command in commands {
@@ -458,6 +461,28 @@ fn rundown_command(name: &str, value: &str) -> Result<CoreCommand, ApiError> {
     })
 }
 
+fn auto_switch_command(
+    name: &str,
+    value: &str,
+    snapshot: &openmix_core::StudioSnapshot,
+) -> Result<CoreCommand, ApiError> {
+    use openmix_core::CoreCommand as C;
+    Ok(match name {
+        "SetAutoSwitchEnabled" => C::SetAutoSwitchEnabled {
+            enabled: match value.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "on" => true,
+                "false" | "0" | "off" => false,
+                _ => return Err(ApiError::invalid("Value", "expected a boolean")),
+            },
+        },
+        "ToggleAutoSwitch" => C::SetAutoSwitchEnabled {
+            enabled: !snapshot.auto_switch.config.enabled,
+        },
+        "ResumeAutoSwitch" => C::ClearAutoSwitchOverride,
+        _ => return Err(ApiError::invalid("Function", "unknown auto-switch action")),
+    })
+}
+
 fn preset_command(name: &str) -> CoreCommand {
     match name {
         "UndoConfig" => CoreCommand::Undo,
@@ -469,6 +494,7 @@ fn preset_command(name: &str) -> CoreCommand {
 fn single_target(category: Category, name: &str) -> bool {
     name.contains("DualCanvas")
         || name.starts_with("Rundown")
+        || name.contains("AutoSwitch")
         || matches!(
             name,
             "JumpToCue" | "NextCue" | "PreviousCue" | "UndoConfig" | "RedoConfig"

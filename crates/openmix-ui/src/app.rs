@@ -20,7 +20,8 @@ use crate::backend::{
 };
 use crate::dialogs::ptz::PtzHoldState;
 use crate::dialogs::{
-    AddInputDraft, BrowserDraft, DataDraft, PtzDraft, ReplayDraft, ShortcutDraft, TitleDraft,
+    AddInputDraft, AutoSwitchDraft, BrowserDraft, DataDraft, PtzDraft, ReplayDraft, ShortcutDraft,
+    TitleDraft,
 };
 use crate::fullscreen::{FullscreenViewportState, MonitorDescriptor};
 use crate::i18n::{Language, format, shortcut_hint, tr, with_locale};
@@ -75,6 +76,7 @@ pub struct StudioApp {
     pub(crate) ptz: Option<PtzDraft>,
     pub(crate) ptz_held: Option<PtzHoldState>,
     pub(crate) browser: Option<BrowserDraft>,
+    pub(crate) auto_switch_draft: Option<AutoSwitchDraft>,
     browser_preview: Option<InputId>,
     pub(crate) data: Option<DataDraft>,
     pub(crate) trim_editor: crate::dialogs::trim::Editor,
@@ -130,6 +132,7 @@ impl StudioApp {
             ptz: None,
             ptz_held: None,
             browser: None,
+            auto_switch_draft: None,
             browser_preview: None,
             data: None,
             trim_editor: crate::dialogs::trim::Editor::default(),
@@ -325,6 +328,9 @@ impl StudioApp {
         if self.state.open_modal != Some(ActiveModal::ReplayController) {
             self.replay = ReplayDraft::default();
         }
+        if self.state.open_modal != Some(ActiveModal::AutoSwitch) {
+            self.auto_switch_draft = None;
+        }
         if !matches!(
             self.state.open_modal,
             Some(ActiveModal::TitleEditor { .. } | ActiveModal::DataSources)
@@ -498,6 +504,7 @@ impl StudioApp {
                 self.state.open_modal = Some(ActiveModal::Rundown);
             }
             self.replay_button(ui, tr(Message::Replay), snapshot.replay.recording);
+            self.auto_switch_button(ui, snapshot);
             if ui.button(tr(Message::Ptz)).clicked() {
                 self.open_ptz(None);
             }

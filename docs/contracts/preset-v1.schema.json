@@ -45,6 +45,10 @@
     "rundown": {
       "$ref": "#/$defs/RundownDefinition",
       "description": "Optional live show rundown definition (alias RundownPreset); defaults to the empty default rundown when omitted and is omitted on serialization when matching RundownDefinition::default()."
+    },
+    "auto_switch": {
+      "$ref": "#/$defs/AutoSwitchConfig",
+      "description": "Optional voice-activity auto-switching configuration (v1.5.0, additive); defaults when omitted and is omitted on serialization when matching AutoSwitchConfig::default(). Runtime state is never persisted."
     }
   },
   "required": ["metadata", "production", "inputs", "switcher", "overlays", "transitions", "audio", "dynamic_slots", "outputs_config"],
@@ -766,6 +770,48 @@
         "fit_mode": {"$ref": "#/$defs/AspectFitMode", "default": "Cover"},
         "transform": {"$ref": "#/$defs/Transform2D3D"},
         "crop": {"$ref": "#/$defs/CropRect"}
+      },
+      "additionalProperties": false
+    },
+    "ManualOverrideMode": {"type": "string", "enum": ["PauseForDuration", "Disarm", "HoldUntilNextSpeaker"]},
+    "AutoSwitchSpeakerRule": {
+      "type": "object",
+      "properties": {
+        "camera_input": {"$ref": "#/$defs/InputId"},
+        "audio_input": {"$ref": "#/$defs/InputId"},
+        "label": {"type": "string", "maxLength": 64, "default": ""},
+        "enabled": {"type": "boolean", "default": true},
+        "priority": {"type": "integer", "minimum": 0, "maximum": 100, "default": 50},
+        "weight_db": {"type": "number", "minimum": -24.0, "maximum": 24.0, "default": 0.0},
+        "threshold_override_db": {"type": "number", "minimum": -70.0, "maximum": -6.0}
+      },
+      "required": ["camera_input", "audio_input"],
+      "additionalProperties": false
+    },
+    "AutoSwitchConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean", "default": false},
+        "mix": {"$ref": "#/$defs/MixId", "default": "Main"},
+        "transition_kind": {"$ref": "#/$defs/TransitionKind", "default": "Cut"},
+        "transition_duration_ms": {"type": "integer", "minimum": 0, "maximum": 5000, "default": 0},
+        "speakers": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/AutoSwitchSpeakerRule"}},
+        "wide_shot_input": {"$ref": "#/$defs/InputId"},
+        "silence_fallback_input": {"$ref": "#/$defs/InputId"},
+        "use_post_fader_meters": {"type": "boolean", "default": false},
+        "respect_input_mute": {"type": "boolean", "default": true},
+        "activation_threshold_db": {"type": "number", "minimum": -70.0, "maximum": -6.0, "default": -32.0},
+        "release_hysteresis_db": {"type": "number", "minimum": 0.0, "maximum": 24.0, "default": 6.0},
+        "dominance_margin_db": {"type": "number", "minimum": 0.0, "maximum": 24.0, "default": 4.0},
+        "attack_hold_ms": {"type": "integer", "minimum": 50, "maximum": 5000, "default": 350},
+        "min_shot_duration_ms": {"type": "integer", "minimum": 250, "maximum": 30000, "default": 2500},
+        "max_shot_duration_ms": {"type": "integer", "minimum": 0, "maximum": 120000, "default": 0},
+        "multi_speaker_window_ms": {"type": "integer", "minimum": 100, "maximum": 5000, "default": 600},
+        "silence_fallback_ms": {"type": "integer", "minimum": 0, "maximum": 60000, "default": 4000},
+        "manual_override_mode": {"$ref": "#/$defs/ManualOverrideMode", "default": "PauseForDuration"},
+        "manual_override_hold_ms": {"type": "integer", "minimum": 500, "maximum": 120000, "default": 8000},
+        "pause_during_ftb": {"type": "boolean", "default": true},
+        "pause_during_transition": {"type": "boolean", "default": true}
       },
       "additionalProperties": false
     },

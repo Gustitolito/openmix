@@ -82,6 +82,13 @@ export function getVariableDefinitions(state) {
 		)
 	}
 
+	if (state.supportsAutoSwitch()) {
+		defs.push(
+			{ variableId: 'auto_switch_status', name: 'Auto-Switch Status (OFF/ARMED/ACTIVE/OVERRIDE/PAUSED)' },
+			{ variableId: 'auto_switch_switches', name: 'Auto-Switch Camera Switches Performed' },
+		)
+	}
+
 	if (state.supportsRundown()) {
 		defs.push(
 			{ variableId: 'rundown_status', name: 'Rundown Status (IDLE/RUN/HOLD)' },
@@ -173,6 +180,19 @@ export function computeVariableValues(state) {
 
 	values.preflight_freshness = state.preflight.freshness
 	values.preflight_severity = state.preflight.worstSeverity
+
+	if (state.supportsAutoSwitch()) {
+		const labels = {
+			Disabled: 'OFF',
+			Armed: 'ARMED',
+			Active: 'ACTIVE',
+			ManualOverrideHold: 'OVERRIDE',
+			PausedByFtb: 'PAUSED',
+			PausedByTransition: 'PAUSED',
+		}
+		values.auto_switch_status = labels[state.autoSwitch.status] ?? 'OFF'
+		values.auto_switch_switches = String(state.autoSwitch.switches)
+	}
 
 	if (state.supportsRundown()) {
 		const rd = state.rundown

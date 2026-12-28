@@ -205,6 +205,12 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
 .rundown-cue-meta { display: flex; flex-wrap: wrap; gap: .2rem .55rem; color: var(--muted); font-size: .78rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .rundown-notes { color: var(--muted); font-size: .78rem; overflow-wrap: anywhere; white-space: pre-line; }
 .rundown-arm { flex: 0 0 auto; font-size: .85rem; padding-inline: .65rem; }
+.auto-switch { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; min-width: 0; margin-bottom: .7rem; }
+.auto-switch-title { font-size: .85rem; font-weight: 750; overflow-wrap: anywhere; }
+.auto-switch button { flex: 1 1 8rem; min-width: 0; overflow-wrap: anywhere; }
+.auto-switch .status[data-state="active"] { background: var(--green); }
+.auto-switch .status[data-state="paused"] { background: #503711; color: #ffd47c; }
+.auto-switch .status[data-state="override"] { background: var(--amber); color: #1a1300; }
 @media (min-width: 700px) {
   .rundown-controls { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   #rundown-go { grid-column: auto; min-height: 48px; }
@@ -263,6 +269,12 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
     <div class="buses">
       <div class="bus-monitor"><span data-text="preview">Preview</span><strong id="preview">—</strong></div>
       <div class="bus-monitor"><span data-text="program">Program</span><strong id="program">—</strong></div>
+    </div>
+    <div class="auto-switch" id="auto-switch" role="group" aria-labelledby="auto-switch-title">
+      <span class="auto-switch-title" id="auto-switch-title" data-text="autoWebTitle">Auto-Switch</span>
+      <span class="status" id="auto-switch-status" role="status" data-state="off">OFF</span>
+      <button type="button" id="auto-switch-toggle" data-text="autoWebToggle" aria-pressed="false" disabled>Toggle Auto-Switch</button>
+      <button type="button" id="auto-switch-resume" data-text="autoWebResume" disabled>Resume override</button>
     </div>
     <div class="deck" id="transitions">
       <button type="button" id="cut" data-text="cut" disabled>CUT</button>
@@ -1135,6 +1147,24 @@ function runRundown(name, params = {}) {
   if (sent) rundownBarrier += 1;
   return sent;
 }
+$('auto-switch-toggle').onclick = () => run('ToggleAutoSwitch', {}, (ok) => { if (ok) requestRefresh(); });
+$('auto-switch-resume').onclick = () => run('ResumeAutoSwitch', {}, (ok) => { if (ok) requestRefresh(); });
+function renderAutoSwitch() {
+  const auto = studio?.auto_switch;
+  const ready = online() && Boolean(auto);
+  const status = auto?.status ?? 'Disabled';
+  const armed = Boolean(auto?.config?.enabled);
+  const state = status === 'ManualOverrideHold' ? 'override'
+    : status === 'PausedByFtb' || status === 'PausedByTransition' ? 'paused'
+    : armed ? 'active' : 'off';
+  const badge = $('auto-switch-status');
+  badge.dataset.state = state;
+  badge.textContent = t(state === 'override' ? 'autoWebOverride' : state === 'paused' ? 'autoWebPaused'
+    : state === 'active' ? 'autoWebActive' : 'autoWebOff');
+  $('auto-switch-toggle').setAttribute('aria-pressed', String(armed));
+  $('auto-switch-toggle').disabled = !ready;
+  $('auto-switch-resume').disabled = !ready || status !== 'ManualOverrideHold';
+}
 $('rundown-go').onclick = () => runRundown('RundownGo');
 $('rundown-hold').onclick = () => runRundown('RundownHold');
 $('rundown-skip').onclick = () => runRundown('RundownSkip');
@@ -1306,6 +1336,7 @@ function renderSnapshot() {
   renderReplay();
   renderPtz();
   renderRundown();
+  renderAutoSwitch();
   renderVirtualCamera();
   refreshVirtualCamera();
   if (studio && ((!sources.length && studio.data_sources?.length) || (titleViews.size && !templates))) loadSources();
@@ -1433,6 +1464,7 @@ function applyEvent(event, frameRevision, hasRundown = false) {
       }
       break;
     }
+    case 'AutoSwitchUpdated': case 'AutoSwitchSwitched':
     case 'DualCanvasUpdated': case 'ConfigHistoryApplied':
     case 'PtzConfigUpdated':
     case 'InputAdded': case 'InputRemoved': case 'InputReordered': case 'InputUpdated':

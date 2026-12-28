@@ -97,7 +97,8 @@ static CATALOG: std::sync::LazyLock<Vec<FunctionDefinition>> = std::sync::LazyLo
         Replay [Channel] ReplayToggleQuadView;
         Replay [Channel,Value] ReplaySetQuadView;
         Automation [] ClearPendingTriggers RundownGo RundownHold RundownHoldOn RundownHoldOff RundownAutoAdvance RundownAutoAdvanceOn RundownAutoAdvanceOff RundownStop;
-        Automation [Value] RundownSkip RundownSelectNext;
+        Automation [Value] RundownSkip RundownSelectNext SetAutoSwitchEnabled;
+        Automation [] ToggleAutoSwitch ResumeAutoSwitch;
     }
 });
 

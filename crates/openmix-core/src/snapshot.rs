@@ -63,6 +63,9 @@ pub struct StudioSnapshot {
     /// Live show rundown definition and ephemeral execution state.
     #[serde(default)]
     pub rundown: crate::RundownState,
+    /// Voice-activity director configuration and coarse status.
+    #[serde(default)]
+    pub auto_switch: crate::AutoSwitchState,
 }
 
 impl StudioSnapshot {
@@ -88,6 +91,7 @@ impl StudioSnapshot {
             dynamic_slots: DynamicSlotsState::default(),
             calls: BTreeMap::new(),
             rundown: crate::RundownState::default(),
+            auto_switch: crate::AutoSwitchState::default(),
         }
     }
 

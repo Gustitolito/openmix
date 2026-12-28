@@ -1,4 +1,5 @@
 mod add;
+pub(crate) mod auto_switch;
 mod browser;
 mod call;
 mod data;
@@ -13,6 +14,7 @@ mod title;
 pub(crate) mod trim;
 
 pub(crate) use add::AddInputDraft;
+pub(crate) use auto_switch::AutoSwitchDraft;
 pub(crate) use browser::BrowserDraft;
 pub(crate) use data::DataDraft;
 pub(crate) use output::{route_choice, route_name};
@@ -38,6 +40,7 @@ impl StudioApp {
         let title = match modal {
             ActiveModal::Trim => Message::TrimTitle,
             ActiveModal::Rundown => Message::RunTitle,
+            ActiveModal::AutoSwitch => Message::AutoTitle,
             ActiveModal::Preflight => Message::PreflightTitle,
             ActiveModal::AddInput => Message::DesktopAddInput,
             ActiveModal::Ptz { .. } => Message::DesktopPtzController,
@@ -62,6 +65,7 @@ impl StudioApp {
                 ActiveModal::TitleEditor { .. } | ActiveModal::Browser { .. } => 620.0,
                 ActiveModal::DataSources => 680.0,
                 ActiveModal::Trim | ActiveModal::Rundown | ActiveModal::ReplayController => 760.0,
+                ActiveModal::AutoSwitch => 640.0,
                 ActiveModal::Preflight | ActiveModal::AddInput | ActiveModal::OutputSettings(_) => {
                     720.0
                 }
@@ -75,6 +79,7 @@ impl StudioApp {
                         840.0
                     }
                     ActiveModal::AddInput
+                    | ActiveModal::AutoSwitch
                     | ActiveModal::Browser { .. }
                     | ActiveModal::OutputSettings(_) => 640.0,
                     _ => 420.0,
@@ -84,7 +89,10 @@ impl StudioApp {
             .constrain(true)
             .open(&mut open)
             .show(ctx, |ui| {
-                if matches!(modal, ActiveModal::TitleEditor { .. }) {
+                if matches!(
+                    modal,
+                    ActiveModal::TitleEditor { .. } | ActiveModal::AutoSwitch
+                ) {
                     self.modal_body(ui, snapshot, modal);
                     return;
                 }
@@ -131,6 +139,7 @@ impl StudioApp {
         match modal {
             ActiveModal::Trim => self.trim_panel(ui, snapshot),
             ActiveModal::Rundown => self.rundown_panel(ui, snapshot),
+            ActiveModal::AutoSwitch => self.auto_switch_panel(ui, snapshot),
             ActiveModal::Preflight => self.preflight_panel(ui, snapshot),
             ActiveModal::ConfirmInterrupt | ActiveModal::ProtectedInput => {
                 self.interrupt_dialog(ui, modal);

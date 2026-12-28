@@ -175,8 +175,17 @@ fn schema_declares_the_serialized_top_level_fields_and_legacy_defaults() {
         ..preset.overlays[0].clone()
     });
     preset.rundown.name = "Studio A".into();
+    assert!(
+        serde_json::to_value(&preset)
+            .unwrap()
+            .get("auto_switch")
+            .is_none(),
+        "a default auto_switch is omitted"
+    );
+    preset.auto_switch.enabled = true;
     let serialized = serde_json::to_value(preset).unwrap();
     assert_eq!(serialized["rundown"]["name"], "Studio A");
+    assert_eq!(serialized["auto_switch"]["enabled"], true);
     let expected_properties: Vec<_> = serialized.as_object().unwrap().keys().collect();
     let properties: Vec<_> = schema["properties"].as_object().unwrap().keys().collect();
     assert_eq!(properties, expected_properties);
@@ -303,4 +312,101 @@ fn multiview_and_iso_bus_overrides_round_trip_without_a_schema_migration() {
     ] {
         assert_eq!(load_and_round_trip(loaded), preset);
     }
+}
+
+#[test]
+fn v150_auto_switch_round_trips_in_both_formats_and_matches_the_schema() {
+    use openmix_core::{AutoSwitchSpeakerRule, ManualOverrideMode};
+
+    let mut preset = StudioPreset::from_json(MINIMAL_JSON).unwrap();
+    let id = preset.inputs[0].id;
+    // Defaults stay out of both representations (golden fixtures never grow keys).
+    for format in [PresetFormat::Json, PresetFormat::Toml] {
+        assert!(
+            !serialize_preset(&preset, format)
+                .unwrap()
+                .contains("auto_switch")
+        );
+    }
+    let auto = &mut preset.auto_switch;
+    auto.enabled = true;
+    auto.transition_kind = TransitionKind::Fade;
+    auto.transition_duration_ms = 300;
+    auto.wide_shot_input = Some(id);
+    auto.silence_fallback_input = None;
+    auto.activation_threshold_db = -40.5;
+    auto.manual_override_mode = ManualOverrideMode::HoldUntilNextSpeaker;
+    let mut rule = AutoSwitchSpeakerRule::new(id, id);
+    rule.label = "Host".into();
+    rule.weight_db = -0.0;
+    auto.speakers.push(rule.clone());
+    rule.threshold_override_db = Some(-45.0);
+    rule.camera_input = id;
+    rule.audio_input = id;
+    rule.label = "Guest".into();
+    auto.speakers.push(AutoSwitchSpeakerRule {
+        audio_input: id,
+        ..rule
+    });
+    // Duplicate (camera, audio) pairs are rejected, so make the second distinct.
+    assert!(preset.validate().is_err());
+    preset.auto_switch.speakers.pop();
+    preset.auto_switch.speakers[0].weight_db = 1.5;
+    preset.auto_switch.speakers[0].threshold_override_db = Some(-45.0);
+
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../docs/contracts/preset-v1.schema.json"
+    ))
+    .unwrap();
+    for format in [PresetFormat::Json, PresetFormat::Toml] {
+        let raw = serialize_preset(&preset, format).unwrap();
+        let loaded = match format {
+            PresetFormat::Json => StudioPreset::load_json_migrated(&raw),
+            PresetFormat::Toml => StudioPreset::load_toml_migrated(&raw),
+        }
+        .unwrap();
+        assert_eq!(loaded.report.steps_applied.len(), 0);
+        assert_eq!(load_and_round_trip(loaded), preset);
+    }
+    let serialized = serde_json::to_value(&preset).unwrap();
+    for (def, value) in [
+        ("AutoSwitchConfig", &serialized["auto_switch"]),
+        (
+            "AutoSwitchSpeakerRule",
+            &serialized["auto_switch"]["speakers"][0],
+        ),
+    ] {
+        let declared = schema["$defs"][def]["properties"].as_object().unwrap();
+        for key in value.as_object().unwrap().keys() {
+            assert!(declared.contains_key(key), "{def} does not declare {key}");
+        }
+    }
+    let defaults = serde_json::to_value(openmix_core::AutoSwitchConfig::default()).unwrap();
+    let declared = schema["$defs"]["AutoSwitchConfig"]["properties"]
+        .as_object()
+        .unwrap();
+    for key in defaults.as_object().unwrap().keys() {
+        assert!(
+            declared.contains_key(key),
+            "AutoSwitchConfig does not declare {key}"
+        );
+    }
+    // A rule without a threshold override omits the key entirely.
+    let mut bare = preset.clone();
+    bare.auto_switch.speakers[0].threshold_override_db = None;
+    let json = serialize_preset(&bare, PresetFormat::Json).unwrap();
+    assert!(!json.contains("threshold_override_db"));
+    let toml = serialize_preset(&bare, PresetFormat::Toml).unwrap();
+    assert!(!toml.contains("threshold_override_db"));
+
+    // Out-of-range and unknown-input configs fail validation.
+    let mut invalid = preset.clone();
+    invalid.auto_switch.release_hysteresis_db = 99.0;
+    assert!(invalid.validate().is_err());
+    let mut invalid = preset.clone();
+    invalid.auto_switch.wide_shot_input = Some(openmix_core::InputId::new());
+    assert!(invalid.validate().is_err());
+    let mut invalid = preset;
+    invalid.auto_switch.activation_threshold_db = f32::NAN;
+    assert!(invalid.canonicalize_floats().is_err());
 }

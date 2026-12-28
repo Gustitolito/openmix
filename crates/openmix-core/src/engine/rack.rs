@@ -408,6 +408,11 @@ impl StudioEngine {
             vertical.program_input = vertical.program_input.filter(|&input| input != id);
             tx.event(StudioEventKind::DualCanvasUpdated);
         }
+        let was_enabled = self.state.auto_switch.config.enabled;
+        if self.state.auto_switch.config.prune_input(id) {
+            self.reconcile_auto_switch(was_enabled, tx);
+        }
+        let outputs = &mut self.state.outputs;
         let overrides = &mut outputs.multiview.cell_overrides;
         let old_len = overrides.len();
         overrides.retain(|_, source| *source != crate::MultiviewCellSource::Input(id));

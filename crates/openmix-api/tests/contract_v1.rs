@@ -134,7 +134,7 @@ async fn version_and_health_preserve_auth_and_advertise_the_contract() {
                 "openmix_call", "fullscreen_outputs", "web_controller", "animated_titles",
                 "live_data_sources", "instant_replay", "virtual_camera", "web_browser", "ptz",
                 "media_plugins", "app_audio", "media_trim", "media_cues", "rundown", "multiview_24", "iso_audio_buses", "replay_quad_view", "config_history", "dual_canvas",
-                "omt_transport", "reference_plugins",
+                "omt_transport", "reference_plugins", "voice_auto_switch",
             ],
         })
     );
@@ -640,6 +640,133 @@ async fn dual_canvas_routes_and_named_functions() {
             .is_none()
     );
     assert_eq!(post(canvas, json!({"width":701})).await.status(), 422);
+    fixture.stop().await;
+}
+
+async fn post_json(fixture: &Fixture, resource: &str, body: Value) -> http_support::Http {
+    http(
+        fixture.server.http_addr,
+        "POST",
+        &format!("{PREFIX}/{resource}"),
+        &format!("{AUTH}Content-Type: application/json\r\n"),
+        &body.to_string(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn auto_switch_routes_validate_arm_and_resume() {
+    let fixture = Fixture::start().await;
+    let unauthenticated = http(
+        fixture.server.http_addr,
+        "GET",
+        &format!("{PREFIX}/auto-switch"),
+        "",
+        "",
+    )
+    .await;
+    assert_eq!(unauthenticated.status(), 401);
+    let initial = fixture.get("auto-switch").await;
+    assert_eq!(initial.status(), 200);
+    assert_eq!(initial.header(VERSION_HEADER), Some("1"));
+    assert_eq!(initial.json()["config"]["enabled"], false);
+    assert_eq!(initial.json()["runtime"]["status"], "Disabled");
+
+    let id = fixture.program;
+    let config = json!({
+        "speakers":[{"camera_input":id,"audio_input":id,"label":"Host"}],
+        "wide_shot_input":id, "activation_threshold_db":-40.0
+    });
+    let ack = post_json(&fixture, "auto-switch", config).await;
+    assert_eq!(ack.status(), 200);
+    assert_eq!(ack.json()["ok"], true);
+    assert!(
+        ack.json()["events"]
+            .to_string()
+            .contains("AutoSwitchUpdated")
+    );
+    let read = fixture.get("auto-switch").await.json();
+    assert_eq!(read["config"]["speakers"][0]["label"], "Host");
+    assert_eq!(read["config"]["activation_threshold_db"], -40.0);
+    assert_eq!(
+        read["config"]["attack_hold_ms"], 350,
+        "omitted fields default"
+    );
+
+    let enabled = post_json(&fixture, "auto-switch/enabled", json!({"enabled":true})).await;
+    assert_eq!(enabled.status(), 200);
+    let read = fixture.get("auto-switch").await.json();
+    assert_eq!(read["config"]["enabled"], true);
+    assert_eq!(read["runtime"]["status"], "Armed");
+    assert_eq!(
+        post_json(&fixture, "auto-switch/resume", json!({}))
+            .await
+            .status(),
+        200
+    );
+
+    let dead = "00000000-0000-0000-0000-00000000dead";
+    for bad in [
+        json!({"activation_threshold_db": 5.0}),
+        json!({"wide_shot_input": dead}),
+        json!({"speakers":[{"camera_input":id,"audio_input":id},{"camera_input":id,"audio_input":id}]}),
+    ] {
+        let status = post_json(&fixture, "auto-switch", bad).await.status();
+        assert!((400..500).contains(&status), "{status}");
+    }
+    let unknown = post_json(
+        &fixture,
+        "auto-switch/enabled",
+        json!({"enabled":true,"extra":1}),
+    )
+    .await;
+    assert_eq!(unknown.status(), 400);
+    let read = fixture.get("auto-switch").await.json();
+    assert_eq!(read["config"]["speakers"][0]["label"], "Host");
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn auto_switch_named_functions_toggle_set_and_resume() {
+    let fixture = Fixture::start().await;
+    let call = async |function: &str, params: Value| {
+        post_json(
+            &fixture,
+            "command",
+            json!({"kind":"function","function":function,"params":params}),
+        )
+        .await
+        .status()
+    };
+    let armed = async || fixture.get("auto-switch").await.json()["config"]["enabled"].clone();
+    assert_eq!(call("ToggleAutoSwitch", json!({})).await, 200);
+    assert_eq!(armed().await, true);
+    assert_eq!(call("ToggleAutoSwitch", json!({})).await, 200);
+    assert_eq!(armed().await, false);
+    assert_eq!(
+        call("SetAutoSwitchEnabled", json!({"Value":"true"})).await,
+        200
+    );
+    assert_eq!(armed().await, true);
+    assert_eq!(
+        call("SetAutoSwitchEnabled", json!({"Value":"maybe"})).await,
+        400
+    );
+    assert_eq!(call("ResumeAutoSwitch", json!({})).await, 200);
+    let catalog = fixture.get("functions").await.json();
+    let names: Vec<_> = catalog
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["name"].as_str())
+        .collect();
+    for name in [
+        "SetAutoSwitchEnabled",
+        "ToggleAutoSwitch",
+        "ResumeAutoSwitch",
+    ] {
+        assert!(names.contains(&name), "missing {name}");
+    }
     fixture.stop().await;
 }
 

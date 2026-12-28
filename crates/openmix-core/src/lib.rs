@@ -14,6 +14,7 @@ pub mod ptz;
 pub use browser::*;
 pub use ptz::*;
 pub mod audio;
+pub mod auto_switch;
 pub mod call;
 pub mod command;
 pub mod data;
@@ -49,6 +50,11 @@ pub use crate::audio::{
     AudioDspConfig, AudioMeterFrame, ChannelMatrixEntry, HeadphonesState, InputAudioState,
     LoudnessReading, SoloMode, StereoMeterReading, amplitude_to_fader, balance_gains, db_to_linear,
     effective_channel_volumes, fader_to_amplitude,
+};
+pub use crate::auto_switch::{
+    AutoSwitchConfig, AutoSwitchMeterSample, AutoSwitchReason, AutoSwitchRuntimeState,
+    AutoSwitchSpeakerRule, AutoSwitchSpeakerTelemetry, AutoSwitchState, AutoSwitchStatus,
+    MAX_AUTO_SWITCH_SPEAKERS, ManualOverrideMode,
 };
 pub use crate::call::{
     CallConnectionState, CallReturnAudio, CallRuntimeStatus, CallSourceConfig, CallVideoPreset,

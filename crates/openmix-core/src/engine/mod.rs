@@ -1,6 +1,7 @@
 //! The deterministic, single-writer `StudioEngine` state machine.
 
 mod audio;
+mod auto_switch;
 mod data;
 mod ecosystem;
 mod history;
@@ -142,6 +143,7 @@ pub struct StudioEngine {
     preset_revision: u64,
     history: history::History,
     recovered: bool,
+    auto_machine: crate::auto_switch::AutoSwitchMachine,
 }
 
 impl StudioEngine {
@@ -191,6 +193,7 @@ impl StudioEngine {
             timers: Timers::default(),
             preset_revision: 0,
             recovered: false,
+            auto_machine: crate::auto_switch::AutoSwitchMachine::default(),
         })
     }
 
@@ -210,7 +213,12 @@ impl StudioEngine {
         let action = cmd.config_history_action();
         let checkpoint = action.map(|_| self.config_checkpoint());
         let applying_history = matches!(cmd, CoreCommand::Undo | CoreCommand::Redo);
+        let manual_switch = self.is_manual_switch(&cmd);
         self.dispatch(cmd, &mut tx)?;
+        // Only after the command succeeded, so rejected commands never override.
+        if manual_switch && tx.mutated {
+            self.on_manual_override(&mut tx);
+        }
         if tx.mutated && !applying_history {
             self.after_dispatch_rundown(&mut tx);
         }
@@ -310,7 +318,7 @@ impl StudioEngine {
 
     /// Routes a non-`Tick` command to its handler group (`Tick` is handled by `apply`).
     fn dispatch(&mut self, cmd: CoreCommand, tx: &mut Tx) -> Result<(), CoreError> {
-        const ROUTES: [Route; 12] = [
+        const ROUTES: [Route; 13] = [
             StudioEngine::dispatch_ecosystem,
             StudioEngine::dispatch_replay,
             StudioEngine::dispatch_rundown,
@@ -322,6 +330,7 @@ impl StudioEngine {
             StudioEngine::dispatch_overlays,
             StudioEngine::dispatch_audio,
             StudioEngine::dispatch_outputs,
+            StudioEngine::dispatch_auto_switch,
             StudioEngine::dispatch_session,
         ];
         let mut cmd = cmd;
