@@ -26,7 +26,7 @@ All paths in the HTTP tables are relative to `/api/v1`.
 | `POST /ws-ticket` | Issue a single-use WebSocket ticket. Returns `ticket` and `expires_in_secs` (30). |
 | `GET /ws` | Upgrade to WebSocket. See framing below. |
 
-The `capabilities` array advertises contract support for `switcher`, `overlays`, `extended_overlays`, `audio_mixer`, `recording`, `iso_recording`, `streaming`, `openmix_call`, `fullscreen_outputs`, `web_controller`, `animated_titles`, `live_data_sources`, `instant_replay`, `virtual_camera`, `web_browser`, `ptz`, `media_plugins`, `app_audio`, `multiview_24`, `iso_audio_buses`, `dual_canvas`, `live_captions`, `closed_captions_cea608`, `omt_transport` (built-in Open Media Transport inputs and outputs) and `reference_plugins` (the C ABI v1 reference adapters and the `/outputs/external` control). Runtime availability of platform backends is reported by their corresponding endpoints.
+The `capabilities` array advertises contract support for `switcher`, `overlays`, `extended_overlays`, `audio_mixer`, `recording`, `iso_recording`, `streaming`, `openmix_call`, `fullscreen_outputs`, `web_controller`, `animated_titles`, `live_data_sources`, `instant_replay`, `virtual_camera`, `web_browser`, `ptz`, `media_plugins`, `app_audio`, `multiview_24`, `iso_audio_buses`, `dual_canvas`, `omt_transport` (built-in Open Media Transport inputs and outputs), `reference_plugins` (the C ABI v1 reference adapters and the `/outputs/external` control), `live_captions` (open GPU caption overlay and local STT / live-text), `closed_captions_cea608` (ATSC A/53 `GA94` CEA-608/708 SEI injection and `.vtt`/`.srt` sidecars) and `voice_auto_switch` (voice-activity camera director). Runtime availability of platform backends is reported by their corresponding endpoints.
 
 Diagnostics returns string fields `app_version` and `api_version`. Its integer fields are `uptime_ms` (monotonic elapsed milliseconds since server startup), `revision`, `clock_us` (studio clock), `input_count`, `ws_clients`, `tcp_clients` and `streaming_active_channels` (connecting, live or reconnecting). `active_program_input` is the Main Program input UUID or null. `recording_active`, `iso_active`, `virtual_camera_active`, `replay_recording` and `replay_playing` are booleans. Replay playback is active when either channel is playing.
 
@@ -259,3 +259,24 @@ query and fragment are omitted from public snapshots. Keep the original URL for 
 Commands return `ok`, `revision` and `events`. Named functions are
 `SetCaptionsEnabled` (boolean Value), `ToggleCaptions`, `PushCaptionText`
 (final Value, optional SelectedName speaker) and `ClearCaptions`.
+
+## Voice auto-switching
+
+The `voice_auto_switch` capability adds a voice-activity camera director. Speaker rules pair a camera input with a microphone input. The director cuts (or transitions) the configured mix to the dominant speaker, to a wide shot during cross-talk and to a fallback camera during extended silence. A manual operator switch on the configured mix pauses, disarms or holds the director immediately. Auto-switches never mark the preset dirty and never enter configuration history. See the [preset schema](preset-v1.schema.json) for `auto_switch`.
+
+| Method and path | Request and response |
+| --- | --- |
+| `GET /auto-switch` | Returns `config` and `runtime`. The runtime reports `status`, `active_camera`, `candidate_camera`, `candidate_hold_ms`, `current_shot_elapsed_ms`, `multi_speaker_elapsed_ms`, `silence_elapsed_ms`, `override_remaining_ms`, `last_switch_reason`, `switches_performed` and per-speaker `speaker_levels`. Live levels do not advance the snapshot `revision`. |
+| `POST /auto-switch` | Replaces the whole configuration. Omitted fields use defaults. Returns `ok`, `revision` and `events`. Out-of-range values or unknown inputs are rejected without changes. |
+| `POST /auto-switch/enabled` | Body `{"enabled": true}`. Arms or disarms the director. |
+| `POST /auto-switch/resume` | No body. Releases a manual-override hold immediately. |
+
+`status` is one of `Disabled`, `Armed`, `Active`, `ManualOverrideHold`, `PausedByFtb` and `PausedByTransition`. `GET /state` carries `auto_switch` with `config`, `status`, `last_switch_reason` and `switches_performed`. Events: `AutoSwitchUpdated` on status or configuration changes and `AutoSwitchSwitched` with `mix`, `target_input` and `reason` (`SingleSpeaker`, `MultiSpeakerWide`, `SilenceFallback` or `MaxShotVariety`).
+
+| Function | Parameters |
+| --- | --- |
+| `SetAutoSwitchEnabled` | Boolean `Value` |
+| `ToggleAutoSwitch` | None |
+| `ResumeAutoSwitch` | None |
+
+Crash recovery always restores the director disarmed.

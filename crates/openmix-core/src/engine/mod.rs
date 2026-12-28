@@ -1,6 +1,7 @@
 //! The deterministic, single-writer `StudioEngine` state machine.
 
 mod audio;
+mod auto_switch;
 mod data;
 mod ecosystem;
 mod history;
@@ -145,6 +146,8 @@ pub struct StudioEngine {
     preset_revision: u64,
     history: history::History,
     recovered: bool,
+    auto_machine: crate::auto_switch::AutoSwitchMachine,
+    auto_transition: [bool; 4],
 }
 
 impl StudioEngine {
@@ -194,6 +197,8 @@ impl StudioEngine {
             timers: Timers::default(),
             preset_revision: 0,
             recovered: false,
+            auto_machine: crate::auto_switch::AutoSwitchMachine::default(),
+            auto_transition: [false; 4],
         })
     }
 
@@ -217,7 +222,17 @@ impl StudioEngine {
         let action = cmd.config_history_action();
         let checkpoint = action.map(|_| self.config_checkpoint());
         let applying_history = matches!(cmd, CoreCommand::Undo | CoreCommand::Redo);
+        let manual_switch = self.is_manual_switch(&cmd);
+        let is_set_ftb = matches!(cmd, CoreCommand::SetFadeToBlack { .. });
+        let ftb_active_before = self.state.mix(MixId::Main).fade_to_black.active;
         self.dispatch(cmd, &mut tx)?;
+        // Only after the command succeeded, so rejected commands never override.
+        // Changing FTB duration alone without toggling FTB state is not a manual switch.
+        let ftb_changed =
+            !is_set_ftb || self.state.mix(MixId::Main).fade_to_black.active != ftb_active_before;
+        if manual_switch && tx.mutated && ftb_changed {
+            self.on_manual_override(&mut tx);
+        }
         if tx.mutated && !applying_history {
             self.after_dispatch_rundown(&mut tx);
         }
@@ -317,7 +332,7 @@ impl StudioEngine {
 
     /// Routes a non-`Tick` command to its handler group (`Tick` is handled by `apply`).
     fn dispatch(&mut self, cmd: CoreCommand, tx: &mut Tx) -> Result<(), CoreError> {
-        const ROUTES: [Route; 13] = [
+        const ROUTES: [Route; 14] = [
             StudioEngine::dispatch_captions,
             StudioEngine::dispatch_ecosystem,
             StudioEngine::dispatch_replay,
@@ -330,6 +345,7 @@ impl StudioEngine {
             StudioEngine::dispatch_overlays,
             StudioEngine::dispatch_audio,
             StudioEngine::dispatch_outputs,
+            StudioEngine::dispatch_auto_switch,
             StudioEngine::dispatch_session,
         ];
         let mut cmd = cmd;

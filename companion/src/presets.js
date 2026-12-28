@@ -576,6 +576,75 @@ export function getPresetDefinitions(state) {
 		groups: [{ id: 'media_main', name: 'Media Transport & Cues', type: 'simple', presets: mediaIds }],
 	})
 
+	// --- Voice-Activity Auto-Switching (v1.5.0 capability-gated) ---
+	if (state.supportsAutoSwitch()) {
+		const autoIds = [
+			addPreset(
+				'auto_switch_toggle',
+				simplePreset(
+					'Auto-Switch Arm / Disarm',
+					{ text: 'AUTO\n$(openmix:auto_switch_status)', size: '16', bgcolor: COLORS.DARK_GRAY },
+					[{ actionId: 'auto_switch_toggle', options: {} }],
+					[
+						{
+							feedbackId: 'auto_switch_enabled',
+							options: {},
+							style: { bgcolor: COLORS.GREEN, color: COLORS.WHITE },
+						},
+						{
+							feedbackId: 'auto_switch_override_active',
+							options: {},
+							style: { bgcolor: COLORS.AMBER, color: COLORS.BLACK },
+						},
+					],
+				),
+			),
+			addPreset(
+				'auto_switch_resume',
+				simplePreset(
+					'Auto-Switch Resume',
+					{ text: 'AUTO\nRESUME', size: '16', bgcolor: COLORS.DARK_BLUE },
+					[{ actionId: 'auto_switch_resume', options: {} }],
+					[
+						{
+							feedbackId: 'auto_switch_override_active',
+							options: {},
+							style: { bgcolor: COLORS.AMBER, color: COLORS.BLACK },
+						},
+					],
+				),
+			),
+			addPreset(
+				'auto_switch_on',
+				simplePreset(
+					'Auto-Switch Arm',
+					{ text: 'AUTO\nON', bgcolor: COLORS.DARK_GREEN },
+					[{ actionId: 'auto_switch_set_enabled', options: { enabled: 'true' } }],
+				),
+			),
+			addPreset(
+				'auto_switch_off',
+				simplePreset(
+					'Auto-Switch Disarm',
+					{ text: 'AUTO\nOFF', bgcolor: COLORS.DARK_RED },
+					[{ actionId: 'auto_switch_set_enabled', options: { enabled: 'false' } }],
+				),
+			),
+			addPreset(
+				'auto_switch_counter',
+				simplePreset(
+					'Auto-Switch Counter',
+					{ text: 'SWITCHES\n$(openmix:auto_switch_switches)', bgcolor: COLORS.BLACK },
+				),
+			),
+		]
+		structure.push({
+			id: 'auto_switch',
+			name: 'Voice Auto-Switch',
+			groups: [{ id: 'auto_switch_main', name: 'Voice Auto-Switch Controls', type: 'simple', presets: autoIds }],
+		})
+	}
+
 	// --- 6. Live Show Rundown (v1.2.0 capability-gated) ---
 	if (state.supportsRundown()) {
 		const rundownControlIds = [

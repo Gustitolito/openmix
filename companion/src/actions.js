@@ -1500,6 +1500,48 @@ export function getActionDefinitions(controller) {
 		}
 	}
 
+	// --- Optional v1.5.0 Extension: Voice-Activity Auto-Switching (#39) ---
+	if (state.supportsAutoSwitch()) {
+		actions.auto_switch_toggle = {
+			name: 'Auto-Switch: Toggle Arm / Disarm (v1.5.0)',
+			description: 'Arms or disarms voice-activity auto-switching via ToggleAutoSwitch.',
+			options: [],
+			callback: async () => {
+				await runFn('ToggleAutoSwitch', {}, { refreshAfter: true })
+			},
+		}
+
+		actions.auto_switch_set_enabled = {
+			name: 'Auto-Switch: Arm / Disarm (v1.5.0)',
+			description: 'Explicitly arms or disarms voice-activity auto-switching via SetAutoSwitchEnabled.',
+			options: [
+				{
+					type: 'dropdown',
+					id: 'enabled',
+					label: 'State',
+					default: 'true',
+					choices: [
+						{ id: 'true', label: 'Arm' },
+						{ id: 'false', label: 'Disarm' },
+					],
+				},
+			],
+			callback: async (event) => {
+				const enabled = String(event.options.enabled) === 'false' ? 'false' : 'true'
+				await runFn('SetAutoSwitchEnabled', { Value: enabled }, { refreshAfter: true })
+			},
+		}
+
+		actions.auto_switch_resume = {
+			name: 'Auto-Switch: Resume After Manual Override (v1.5.0)',
+			description: 'Cancels a manual-override hold immediately via ResumeAutoSwitch.',
+			options: [],
+			callback: async () => {
+				await runFn('ResumeAutoSwitch', {}, { refreshAfter: true })
+			},
+		}
+	}
+
 	// --- Optional v1.2.0 Extension: Live Show Rundown (#26) ---
 	if (state.supportsRundown()) {
 		const cueChoices = state.getRundownCueChoices()

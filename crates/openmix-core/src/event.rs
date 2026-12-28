@@ -57,6 +57,12 @@ pub enum StudioEventKind {
     ProductionSettingsChanged,
     MultiviewConfigUpdated,
     DualCanvasUpdated,
+    AutoSwitchUpdated,
+    AutoSwitchSwitched {
+        mix: MixId,
+        target_input: InputId,
+        reason: crate::AutoSwitchReason,
+    },
     DualRecordingUpdated,
     IsoAudioBusesUpdated,
     InputAdded {

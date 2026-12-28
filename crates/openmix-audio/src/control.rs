@@ -957,31 +957,57 @@ impl AudioController {
     }
     #[must_use]
     pub fn export_core_meter_frame(&self) -> AudioMeterFrame {
-        fn levels(m: ChannelMeter) -> StereoMeterReading {
-            StereoMeterReading {
-                peak_left: m.meter_l,
-                peak_right: m.meter_r,
-                rms_left: m.rms_l,
-                rms_right: m.rms_r,
-                clip: m.clip_l || m.clip_r,
-            }
-        }
+        frame_from_snapshot(&self.meter_snapshot())
+    }
+
+    /// Derives the exported meter frame and the voice auto-switch samples
+    /// (`max(L, R)` RMS, pre- and post-fader) from one meter snapshot, so both
+    /// views share the same sequence number.
+    #[must_use]
+    pub fn export_core_meter_frame_and_auto_switch(
+        &self,
+    ) -> (AudioMeterFrame, Vec<openmix_core::AutoSwitchMeterSample>) {
         let snap = self.meter_snapshot();
-        let l = snap.master_loudness;
-        AudioMeterFrame {
-            buses: snap.buses.map(levels),
-            master_loudness: LoudnessReading {
-                momentary_lufs: l.momentary_lufs,
-                short_term_lufs: l.short_term_lufs,
-                integrated_lufs: l.integrated_lufs,
-                true_peak_dbtp: l.true_peak_l_dbtp.max(l.true_peak_r_dbtp),
-            },
-            inputs: snap
-                .inputs
-                .into_iter()
-                .filter(|s| s.active)
-                .filter_map(|s| s.input_id.map(|id| (id, levels(s.post_fader))))
-                .collect(),
+        let samples = snap
+            .inputs
+            .iter()
+            .filter(|slot| slot.active)
+            .filter_map(|slot| {
+                Some(openmix_core::AutoSwitchMeterSample {
+                    input_id: slot.input_id?,
+                    pre_fader_rms: slot.pre_fader.rms_l.max(slot.pre_fader.rms_r),
+                    post_fader_rms: slot.post_fader.rms_l.max(slot.post_fader.rms_r),
+                })
+            })
+            .collect();
+        (frame_from_snapshot(&snap), samples)
+    }
+}
+
+fn frame_from_snapshot(snap: &AudioMeterSnapshot) -> AudioMeterFrame {
+    fn levels(m: ChannelMeter) -> StereoMeterReading {
+        StereoMeterReading {
+            peak_left: m.meter_l,
+            peak_right: m.meter_r,
+            rms_left: m.rms_l,
+            rms_right: m.rms_r,
+            clip: m.clip_l || m.clip_r,
         }
+    }
+    let l = snap.master_loudness;
+    AudioMeterFrame {
+        buses: snap.buses.map(levels),
+        master_loudness: LoudnessReading {
+            momentary_lufs: l.momentary_lufs,
+            short_term_lufs: l.short_term_lufs,
+            integrated_lufs: l.integrated_lufs,
+            true_peak_dbtp: l.true_peak_l_dbtp.max(l.true_peak_r_dbtp),
+        },
+        inputs: snap
+            .inputs
+            .iter()
+            .filter(|s| s.active)
+            .filter_map(|s| s.input_id.map(|id| (id, levels(s.post_fader))))
+            .collect(),
     }
 }

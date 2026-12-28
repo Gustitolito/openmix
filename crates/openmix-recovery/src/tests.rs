@@ -412,3 +412,61 @@ fn private_media_becomes_blank_and_local_cut_labels_are_scrubbed() {
     assert_eq!(preset.inputs[1].playback.cues[0].label, "Removed");
     assert_eq!(preset.inputs[1].playback.skip_segments[0].end_ms, 100);
 }
+
+#[test]
+fn recovery_always_disarms_auto_switch_and_scrubs_speaker_labels() {
+    use openmix_core::{AutoSwitchConfig, AutoSwitchSpeakerRule};
+    let mut studio = engine();
+    add(
+        &mut studio,
+        "Cam 1",
+        Source::Color {
+            rgba: [1, 2, 3, 255],
+        },
+    );
+    add(
+        &mut studio,
+        "Cam 2",
+        Source::Color {
+            rgba: [3, 2, 1, 255],
+        },
+    );
+    let (cam1, cam2) = (studio.state().inputs[0].id, studio.state().inputs[1].id);
+    let mut host = AutoSwitchSpeakerRule::new(cam1, cam1);
+    host.label = "Host token=secret".into();
+    let mut guest = AutoSwitchSpeakerRule::new(cam2, cam2);
+    guest.label = "Guest".into();
+    studio
+        .apply(C::SetAutoSwitchConfig {
+            config: AutoSwitchConfig {
+                enabled: true,
+                speakers: vec![host, guest],
+                wide_shot_input: Some(cam1),
+                ..AutoSwitchConfig::default()
+            },
+        })
+        .unwrap();
+    assert!(studio.state().auto_switch.config.enabled);
+    let copy = sanitize::encode(studio.state()).unwrap();
+    assert!(!copy.contains("secret"));
+    let preset = sanitize::decode(&copy).unwrap();
+    assert!(!preset.auto_switch.enabled);
+    assert_eq!(preset.auto_switch.speakers[0].label, "Removed");
+    assert_eq!(preset.auto_switch.speakers[1].label, "Guest");
+    // Configuration other than the arm flag survives for the operator to re-arm.
+    assert_eq!(preset.auto_switch.wide_shot_input, Some(cam1));
+
+    // Older recoveries written while armed are disarmed on decode too.
+    let mut armed = preset;
+    armed.auto_switch.enabled = true;
+    let raw = openmix_core::serialize_preset(&armed, openmix_core::PresetFormat::Json).unwrap();
+    let preset = sanitize::decode(&raw).unwrap();
+    assert!(!preset.auto_switch.enabled);
+    let mut restored = engine();
+    restored.restore_recovery(preset).unwrap();
+    assert!(!restored.state().auto_switch.config.enabled);
+    assert_eq!(
+        restored.state().auto_switch.status,
+        openmix_core::AutoSwitchStatus::Disabled
+    );
+}

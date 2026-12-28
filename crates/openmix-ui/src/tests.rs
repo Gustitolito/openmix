@@ -3082,3 +3082,88 @@ fn reload_clears_pending_vcam_start_so_delayed_confirmation_is_ignored() {
     h.idle();
     assert_eq!(h.app.output_base.as_ref().unwrap().external, reloaded_base);
 }
+
+#[test]
+fn auto_switch_pill_opens_the_panel_and_arm_resume_drive_commands() {
+    use openmix_core::AutoSwitchStatus;
+    use openmix_i18n::{Locale, Message};
+    let mut studio = StudioEngine::new(ProductionSettings::default());
+    let mut h = Harness::new(0);
+    for index in 0..2 {
+        studio
+            .apply(CoreCommand::AddInput {
+                id: None,
+                title: format!("Host {}", index + 1),
+                short_title: None,
+                category: InputCategory::None,
+                source: InputSourceConfig::VideoFile {
+                    path: format!("host-{index}.mp4"),
+                },
+                insert_at: None,
+                auto_assign_bus: true,
+            })
+            .unwrap();
+    }
+    *h.backend.snapshot.lock().unwrap() = studio.snapshot();
+    h.idle();
+
+    h.press_control(Locale::En.text(Message::AutoPill));
+    assert_eq!(h.app.state.open_modal, Some(ActiveModal::AutoSwitch));
+    h.press_control(Locale::En.text(Message::AutoArm));
+    assert_eq!(
+        h.apply_commands(&mut studio),
+        [CoreCommand::SetAutoSwitchEnabled { enabled: true }]
+    );
+    assert!(studio.state().auto_switch.config.enabled);
+
+    // Presets apply immediately; adding a speaker stays a draft until Apply.
+    h.press_control(Locale::En.text(Message::AutoPresetPanel));
+    assert!(matches!(
+        h.apply_commands(&mut studio).as_slice(),
+        [CoreCommand::SetAutoSwitchConfig { config }]
+            if config.dominance_margin_db.to_bits() == 5.0_f32.to_bits()
+                && config.max_shot_duration_ms == 25_000
+    ));
+    h.press_control(Locale::En.text(Message::AutoAddSpeaker));
+    assert_eq!(h.take(), []);
+    h.press_control(Locale::En.text(Message::Apply));
+    assert!(matches!(
+        h.apply_commands(&mut studio).as_slice(),
+        [CoreCommand::SetAutoSwitchConfig { config }] if config.speakers.len() == 1
+    ));
+
+    // Resume is only live during a manual override.
+    h.press_control(Locale::En.text(Message::AutoResumeNow));
+    assert_eq!(h.take(), []);
+    let mut snapshot = studio.snapshot();
+    snapshot.auto_switch.status = AutoSwitchStatus::ManualOverrideHold;
+    *h.backend.snapshot.lock().unwrap() = snapshot;
+    h.idle();
+    h.press_control(Locale::En.text(Message::AutoResumeNow));
+    assert_eq!(h.take(), [CoreCommand::ClearAutoSwitchOverride]);
+}
+
+#[test]
+fn auto_switch_pill_reports_state_by_color_and_countdown() {
+    use crate::dialogs::auto_switch::pill;
+    use openmix_core::{AutoSwitchRuntimeState, AutoSwitchStatus};
+    let runtime = AutoSwitchRuntimeState {
+        override_remaining_ms: 7_200,
+        ..AutoSwitchRuntimeState::default()
+    };
+    let (off, off_color) = pill(AutoSwitchStatus::Disabled, &runtime);
+    let (live, live_color) = pill(AutoSwitchStatus::Active, &runtime);
+    let (hold, hold_color) = pill(AutoSwitchStatus::ManualOverrideHold, &runtime);
+    assert_eq!(
+        (off.as_str(), live.as_str(), hold.as_str()),
+        ("AUTO", "AUTO", "AUTO 8s")
+    );
+    assert_ne!(off_color, live_color);
+    assert_ne!(live_color, hold_color);
+    assert_eq!(pill(AutoSwitchStatus::Armed, &runtime).1, live_color);
+    let fresh = AutoSwitchRuntimeState::default();
+    assert_eq!(
+        pill(AutoSwitchStatus::ManualOverrideHold, &fresh).0,
+        "AUTO HOLD"
+    );
+}

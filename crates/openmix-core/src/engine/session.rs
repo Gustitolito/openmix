@@ -118,6 +118,7 @@ impl StudioEngine {
         self.state = candidate;
         self.recovered = false;
         self.timers = Timers::default();
+        self.reset_auto_switch_session();
         tx.clean = true;
         tx.full_sync = true;
         for mix in MixId::ALL {

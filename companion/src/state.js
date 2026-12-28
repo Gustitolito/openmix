@@ -320,6 +320,8 @@ export class StudioState {
 			worstSeverity: 'unchecked',
 		}
 
+		this.autoSwitch = { present: false, enabled: false, status: 'Disabled', switches: 0 }
+
 		this.rundown = {
 			present: false,
 			name: '',
@@ -367,6 +369,20 @@ export class StudioState {
 
 	supportsRundown() {
 		return this.capabilities.has('rundown')
+	}
+
+	supportsAutoSwitch() {
+		return this.capabilities.has('voice_auto_switch')
+	}
+
+	/** Applies the `auto_switch` block of `GET /api/v1/state` (voice-activity director). */
+	applyAutoSwitchSnapshot(raw) {
+		this.autoSwitch = {
+			present: true,
+			enabled: Boolean(raw?.config?.enabled),
+			status: typeof raw?.status === 'string' ? raw.status : 'Disabled',
+			switches: Number(raw?.switches_performed ?? 0) || 0,
+		}
 	}
 
 	supportsMediaCues() {
@@ -692,6 +708,11 @@ export class StudioState {
 		// Optional v1.2.0 Rundown state
 		if (snapshot.rundown && typeof snapshot.rundown === 'object') {
 			this.applyRundownSnapshot(snapshot.rundown)
+		}
+
+		// Optional v1.5.0 voice auto-switch state
+		if (snapshot.auto_switch && typeof snapshot.auto_switch === 'object') {
+			this.applyAutoSwitchSnapshot(snapshot.auto_switch)
 		}
 
 		const nextInputSig = this.inputs.map((i) => `${i.id}:${i.slot}:${i.title}`).join('|')

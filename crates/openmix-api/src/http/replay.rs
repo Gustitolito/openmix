@@ -47,7 +47,10 @@ async fn state(State(server): State<Arc<ServerState>>) -> impl IntoResponse {
     Json(&server.dispatcher().sink().snapshot().replay).into_response()
 }
 
-async fn read<T: DeserializeOwned>(state: &ServerState, request: Request) -> Result<T, ApiError> {
+pub(super) async fn read<T: DeserializeOwned>(
+    state: &ServerState,
+    request: Request,
+) -> Result<T, ApiError> {
     if !has_json_content_type(request.headers()) {
         return Err(ApiError::UnsupportedMediaType);
     }

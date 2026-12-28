@@ -297,11 +297,17 @@ impl AudioBridge {
             .dispatch(command)
     }
 
-    pub(crate) fn meters(&self) -> AudioMeterFrame {
+    /// Locks the session once and derives the exported frame and the per-input
+    /// pre/post-fader samples from the same meter snapshot (no torn sequence).
+    pub(crate) fn read_meters_and_auto_switch(
+        &self,
+    ) -> (AudioMeterFrame, Vec<openmix_core::AutoSwitchMeterSample>) {
         let session = self.session.load();
         let mut engine = session.engine.lock();
         engine.controller().reclaim_retired();
-        engine.controller().export_core_meter_frame()
+        engine
+            .controller()
+            .export_core_meter_frame_and_auto_switch()
     }
 }
 

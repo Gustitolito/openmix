@@ -486,6 +486,25 @@ export function getFeedbackDefinitions(state) {
 		}
 	}
 
+	if (state.supportsAutoSwitch()) {
+		feedbacks.auto_switch_enabled = {
+			type: 'boolean',
+			name: 'Auto-Switch: Armed',
+			description: 'Lit while voice-activity auto-switching is armed (v1.5.0).',
+			options: [],
+			defaultStyle: { bgcolor: COLORS.GREEN, color: COLORS.WHITE },
+			callback: () => state.autoSwitch.enabled,
+		}
+		feedbacks.auto_switch_override_active = {
+			type: 'boolean',
+			name: 'Auto-Switch: Manual Override Active',
+			description: 'Lit while a manual operator switch holds the director back (v1.5.0).',
+			options: [],
+			defaultStyle: { bgcolor: COLORS.AMBER, color: COLORS.BLACK },
+			callback: () => state.autoSwitch.status === 'ManualOverrideHold',
+		}
+	}
+
 	if (state.supportsRundown()) {
 		const cueChoices = state.getRundownCueChoices()
 		feedbacks.rundown_state = {

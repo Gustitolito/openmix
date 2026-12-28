@@ -79,6 +79,8 @@ pub(crate) struct Gateway {
     pub(crate) camera: Arc<openmix_video::NativeVirtualCameraBackend>,
     pub(crate) store: StudioStore,
     pub(crate) outputs: arc_swap::ArcSwap<openmix_video::OutputSinkConfig>,
+    /// Live voice auto-switch telemetry, published every tick without touching the revision.
+    pub(crate) auto_switch: arc_swap::ArcSwap<openmix_core::AutoSwitchRuntimeState>,
     pub(crate) preflight: crate::preflight::Preflight,
     plugins: watch::Sender<Arc<openmix_video::PluginStatus>>,
     cameras: watch::Sender<Arc<Vec<openmix_video::DiscoveredPtzCamera>>>,
@@ -111,6 +113,9 @@ impl Gateway {
                     openmix_video::NativeVirtualCameraBackend::named,
                 )),
                 outputs: arc_swap::ArcSwap::from_pointee(config.outputs.clone()),
+                auto_switch: arc_swap::ArcSwap::from_pointee(
+                    openmix_core::AutoSwitchRuntimeState::default(),
+                ),
                 preflight: crate::preflight::Preflight::default(),
                 plugins: watch::Sender::new(Arc::default()),
                 cameras: watch::Sender::new(Arc::default()),
@@ -355,6 +360,9 @@ impl CommandSink for Gateway {
     fn meters(&self) -> Arc<AudioMeterFrame> {
         self.store.load_meters()
     }
+    fn auto_switch_runtime(&self) -> Arc<openmix_core::AutoSwitchRuntimeState> {
+        self.auto_switch.load_full()
+    }
     fn subscribe_events(&self) -> broadcast::Receiver<StudioEvent> {
         self.events.subscribe()
     }
@@ -489,9 +497,15 @@ impl Actor {
         let outcome = self.engine.tick(Duration::from_micros(dt_us));
         self.publish(&outcome);
         self.observe_edits();
+        // One meter read feeds both the exported frame and the voice director.
+        let (frame, samples) = self.audio.read_meters_and_auto_switch();
+        self.gateway.store.publish_meters(Arc::new(frame));
+        if let Some(outcome) = self.engine.step_auto_switch(&samples, dt_us) {
+            self.publish(&outcome);
+        }
         self.gateway
-            .store
-            .publish_meters(Arc::new(self.audio.meters()));
+            .auto_switch
+            .store(Arc::new(self.engine.auto_switch_runtime().clone()));
         self.render
             .send_replace(Some((media_us, self.video.telemetry())));
         self.ui.stats.store(self.video.telemetry());

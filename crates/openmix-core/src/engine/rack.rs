@@ -393,6 +393,20 @@ impl StudioEngine {
             self.state.captions.config.audio_source = crate::CaptionAudioSource::Master;
             tx.event(StudioEventKind::CaptionsUpdated);
         }
+        self.detach_from_outputs_and_automation(id, tx);
+
+        self.state.inputs.remove(index);
+        self.state.calls.remove(&id);
+        self.state.data_bindings.retain(|b| b.input_id != id);
+        self.renumber_slots(index);
+        self.timers.playback.remove(&id);
+        tx.event(StudioEventKind::InputRemoved { id, former_slot });
+        tx.audio(AudioControlDelta::InputRemoved { id });
+        tx.dirty();
+        Ok(())
+    }
+
+    fn detach_from_outputs_and_automation(&mut self, id: InputId, tx: &mut Tx) {
         let outputs = &mut self.state.outputs;
         outputs
             .iso_recorder
@@ -412,6 +426,12 @@ impl StudioEngine {
             vertical.program_input = vertical.program_input.filter(|&input| input != id);
             tx.event(StudioEventKind::DualCanvasUpdated);
         }
+        self.auto_machine.on_input_removed(id);
+        let prev_auto = self.state.auto_switch.config.clone();
+        if self.state.auto_switch.config.prune_input(id) {
+            self.reconcile_auto_switch(&prev_auto, tx);
+        }
+        let outputs = &mut self.state.outputs;
         let overrides = &mut outputs.multiview.cell_overrides;
         let old_len = overrides.len();
         overrides.retain(|_, source| *source != crate::MultiviewCellSource::Input(id));
@@ -427,16 +447,6 @@ impl StudioEngine {
                 *source = OutputRoutingSource::Program;
             }
         }
-
-        self.state.inputs.remove(index);
-        self.state.calls.remove(&id);
-        self.state.data_bindings.retain(|b| b.input_id != id);
-        self.renumber_slots(index);
-        self.timers.playback.remove(&id);
-        tx.event(StudioEventKind::InputRemoved { id, former_slot });
-        tx.audio(AudioControlDelta::InputRemoved { id });
-        tx.dirty();
-        Ok(())
     }
 
     fn detach_from_mixes(&mut self, id: InputId, tx: &mut Tx) {

@@ -177,6 +177,10 @@ pub trait UiBackend: Send + Sync + std::fmt::Debug {
     /// Recheck the consent stamp at the writer before any destructive action.
     fn submit_session(&self, action: SessionAction, guard: GuardStamp) -> Result<(), UiNotice>;
     fn meters(&self) -> std::sync::Arc<AudioMeterFrame>;
+    /// Live voice auto-switch telemetry (levels, countdowns); never part of the snapshot.
+    fn auto_switch_runtime(&self) -> std::sync::Arc<openmix_core::AutoSwitchRuntimeState> {
+        std::sync::Arc::default()
+    }
     fn telemetry(&self) -> TelemetrySnapshot;
     fn surface_handles(&self) -> std::sync::Arc<[SharedTextureHandle]>;
     fn poll_events(&self) -> Vec<StudioEvent>;
@@ -327,6 +331,7 @@ pub enum ActiveModal {
     Captions,
     Trim,
     Rundown,
+    AutoSwitch,
     Preflight,
     AddInput,
     Ptz {

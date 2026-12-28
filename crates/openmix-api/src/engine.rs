@@ -142,6 +142,10 @@ pub trait CommandSink: Send + Sync + std::fmt::Debug {
     }
     fn snapshot(&self) -> Arc<StudioSnapshot>;
     fn meters(&self) -> Arc<AudioMeterFrame>;
+    /// Latest ephemeral voice auto-switch telemetry (levels, countdowns).
+    fn auto_switch_runtime(&self) -> Arc<openmix_core::AutoSwitchRuntimeState> {
+        Arc::default()
+    }
     fn subscribe_events(&self) -> broadcast::Receiver<StudioEvent>;
     fn preset_name(&self) -> Option<String> {
         None
