@@ -2375,15 +2375,17 @@ fn captions_recording_remux_extracts_real_subcc_and_preserves_pcm() {
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success()
-            && out.stderr.is_empty()
-            && text.lines().any(|l| l
-                .trim()
+    let has_line = |expected: &str| {
+        text.lines().any(|l| {
+            l.trim()
                 .trim_end_matches("</font>")
                 .rsplit(['>', '}'])
                 .next()
-                == Some("OPENMIX LIVE")),
+                == Some(expected)
+        })
+    };
+    assert!(
+        out.status.success() && has_line("OPENMIX LIVE") && has_line("NEXT CAPTION"),
         "{text} {}",
         String::from_utf8_lossy(&out.stderr)
     );

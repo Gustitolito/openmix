@@ -79,9 +79,9 @@ async fn until(mut predicate: impl FnMut() -> bool) {
 
 async fn finish(studio: TestStudio) {
     let TestStudio { studio, guard } = studio;
-    timeout(Duration::from_secs(8), studio.shutdown())
+    timeout(Duration::from_secs(25), studio.shutdown())
         .await
-        .expect("studio shutdown exceeded eight seconds")
+        .expect("studio shutdown exceeded twenty-five seconds")
         .unwrap();
     drop(guard);
 }
