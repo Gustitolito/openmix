@@ -4,6 +4,19 @@ All notable changes to OpenMix are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-28
+
+### Added
+
+- **Live Captions — Open GPU Overlay, Embedded `CEA-608/708` Closed Captions & Local VAD/STT (`#38`):**
+  - Added additive `v1`-compatible `CaptionConfig`, `OpenCaptionStyle`, `CaptionRuntimeState`, deterministic word-wrapping and auto-clear on `tick(dt)`, safe config Undo/Redo, and crash-recovery disarm/redaction (`openmix-core`, `openmix-recovery`, `preset-v1.schema.json`), preserving byte-identical round-trips of all legacy golden `v1` presets.
+  - Added an off-thread premultiplied linear-color caption rasterizer (`resvg`/`tiny_skia` with cached resident fonts) and dedicated zero-allocation GPU compositor caption textures (`TexRef::OpenCaptions` & `TexRef::VerticalOpenCaptions` for `16:9` Program and `9:16` Dual-Canvas) composited before Fade-to-Black without consuming any of the 8 Overlay channels.
+  - Added a pure-Rust (`#![forbid(unsafe_code)]`) broadcast `CEA-608` (Roll-Up 2/3/4 & Pop-On, odd parity, extended Latin) + `CEA-708` DTVCC ATSC A/53 `GA94` SEI encoder and MPEG-TS Annex-B injector (`TsCaptionInjector`) supporting H.264 & HEVC streaming (RTMP/SRT) and two-stage video-copy recording (MKV/fMP4/MOV across AAC/Opus/PCM16/PCM24 audio codecs with preserved track metadata and `-tag:v hvc1`), plus live synchronized WebVTT (`.vtt`) and SubRip (`.srt`) sidecar export.
+  - Added a lock-free audio tap (Master, Bus A–G, and single-slot per-input RT sink reclaimed off-thread) with 48 kHz → 16 kHz mono anti-aliased decimation, RMS + hangover VAD chunking, and pluggable local STT adapters (`LiveText`, loopback-guarded `LocalHttpStt` for `whisper.cpp` `whisper-server`/OpenAI-compatible servers, and shell-free `LocalCommandStt`) with preflight `caption_stt_unavailable` diagnostics, HTTP API v1 (`/api/v1/captions*`, `"live_captions"`, `"closed_captions_cea608"`), Web Controller controls, Bitfocus Companion `1.5.0` actions/feedbacks/variables, Desktop `CC` panel with live text composer & transcript, and full `en`/`pt-BR`/`es` localization.
+- **Voice-Activity Auto-Switching (`#39`):**
+  - Added a deterministic audio-meter-driven camera director (`AutoSwitchConfig`, `AutoSwitchSpeakerRule`, `AutoSwitchRuntimeState`) inside `openmix-core` with per-speaker Schmitt-trigger hysteresis (`activation_threshold_db`, `release_hysteresis_db`), mic-bleed rejection (`dominance_margin_db`), `attack_hold_ms`, `min_shot_duration_ms`, `max_shot_duration_ms` variety, simultaneous multi-speaker `wide_shot_input` fallback, extended-silence fallback, pre/post-fader metering with `respect_input_mute`, FTB/transition guards, atomic post-dispatch manual override (`PauseForDuration`, `Disarm`, `HoldUntilNextSpeaker`), zero `StudioSnapshot::revision` churn on steady-state meter ticks, non-dirty timed transitions, safe config Undo/Redo, and disarmed crash recovery.
+  - Added single-lock atomic `AudioBridge::read_meters_and_auto_switch` metering with `ArcSwap<AutoSwitchRuntimeState>` live telemetry, HTTP API v1 (`/api/v1/auto-switch*`, `"voice_auto_switch"`), Web Controller status/toggle/resume controls, Bitfocus Companion `1.5.0` controls, Desktop toolbar `AUTO` status/countdown pill + Voice Auto-Switch panel (with Podcast/Panel/Debate quick presets and live per-speaker dBFS meters), and full `en`/`pt-BR`/`es` localization.
+
 ## [1.4.1] - 2026-12-24
 
 ### Fixed

@@ -56,12 +56,12 @@ OpenMix follows [Semantic Versioning](https://semver.org/) and enforces frozen `
 
 ---
 
-## Planned — `v1.5.0` (Accessibility & Local Smart Automation)
+## Shipped — `v1.5.0` (Accessibility & Local Smart Automation)
 
 *Accessible broadcasts and intelligent assisted switching.*
 
-- [ ] **Live Captions (Open & Closed):** Real-time local speech-to-text / live-text Open Captions overlay first, followed by embedded Closed Captions (`CEA-608/708`) in broadcast streams.
-- [ ] **Voice-Activity Auto-Switching:** Assisted camera switching for podcasts, panels, and talk shows driven by audio mixer metering with configurable hysteresis, minimum shot duration, multi-speaker wide-shot fallback, and instant manual operator override.
+- [x] **Live Captions (Open & Closed) (#38):** Zero-allocation GPU Open Captions overlay (`16:9` Program + `9:16` Dual-Canvas), embedded broadcast Closed Captions (`CEA-608/708` ATSC A/53 `GA94` SEI in H.264/HEVC streams & recordings + `.vtt`/`.srt` sidecar export), and lock-free local audio VAD chunking with pluggable local HTTP/CLI STT and real-time Live-Text across API v1, Desktop UI, Web Controller, Bitfocus Companion, and `en`/`pt-BR`/`es`.
+- [x] **Voice-Activity Auto-Switching (#39):** Assisted camera director for podcasts, panels, and talk shows driven by single-read audio mixer metering with Schmitt-trigger hysteresis, bleed rejection, minimum/maximum shot duration, multi-speaker wide-shot & silence fallbacks, live per-speaker dBFS meters, and atomic instant manual operator override.
 
 ---
 
