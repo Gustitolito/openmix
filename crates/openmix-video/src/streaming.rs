@@ -235,17 +235,28 @@ pub(crate) fn channel_index(channel: u8) -> Result<usize, VideoError> {
 struct PacketPublisher {
     key: EncoderGroupKey,
     router: Arc<Mutex<OutputRouter>>,
+    captions: Option<crate::captions::ts_inject::CaptionFeed>,
 }
 
 impl TransportReader for PacketPublisher {
     fn read(&self, input: &mut dyn Read) {
         let mut parser = TsFramer::default();
         let mut packet = [0u8; 188];
-        while input.read_exact(&mut packet).is_ok() {
-            if let Some(frame) = parser.push(&packet) {
-                self.router.lock().fan_out(&self.key, &Arc::new(frame));
+        let mut publish = |reader: &mut dyn Read| {
+            while reader.read_exact(&mut packet).is_ok() {
+                if let Some(frame) = parser.push(&packet) {
+                    self.router.lock().fan_out(&self.key, &Arc::new(frame));
+                }
             }
+        };
+        if let Some(feed) = &self.captions {
+            let mut injected =
+                crate::captions::ts_inject::TsCaptionInjector::new(input, feed.clone());
+            publish(&mut injected);
+        } else {
+            publish(input);
         }
+
         if let Some(frame) = parser.take() {
             self.router.lock().fan_out(&self.key, &Arc::new(frame));
         }
@@ -675,6 +686,8 @@ pub struct StreamSinkManager {
     router: Arc<Mutex<OutputRouter>>,
     groups: HashMap<EncoderGroupKey, StreamGroup>,
     channels: [Option<StreamWorker>; 3],
+    caption_config: Option<crate::captions::ts_inject::CaptionFeedConfig>,
+    caption_feeds: Vec<(EncoderGroupKey, crate::captions::ts_inject::CaptionFeed)>,
 }
 
 impl StreamSinkManager {
@@ -693,6 +706,38 @@ impl StreamSinkManager {
             router: Arc::new(Mutex::new(OutputRouter::default())),
             groups: HashMap::new(),
             channels: [None, None, None],
+            caption_config: None,
+            caption_feeds: Vec::new(),
+        }
+    }
+
+    pub(crate) fn set_caption_config(
+        &mut self,
+        config: Option<crate::captions::ts_inject::CaptionFeedConfig>,
+    ) {
+        if let Some(next) = config.filter(|_| self.caption_config != config) {
+            for (_, feed) in &self.caption_feeds {
+                feed.lock().configure(next);
+            }
+        }
+        self.caption_config = config;
+    }
+
+    pub(crate) fn caption_packets(&self) -> u64 {
+        self.caption_feeds
+            .iter()
+            .map(|(_, feed)| feed.lock().take_packets())
+            .sum()
+    }
+    pub(crate) fn push_caption_cue(&mut self, text: &str) {
+        for (_, feed) in &self.caption_feeds {
+            feed.lock().push_cue(text);
+        }
+    }
+
+    pub(crate) fn clear_caption_cues(&mut self) {
+        for (_, feed) in &self.caption_feeds {
+            feed.lock().clear();
         }
     }
 
@@ -743,7 +788,7 @@ impl StreamSinkManager {
         Ok(())
     }
 
-    fn make_encoder(&self, key: &EncoderGroupKey) -> EncoderWorker {
+    fn make_encoder(&mut self, key: &EncoderGroupKey) -> EncoderWorker {
         let options = EncoderOptions {
             video: key.video.clone(),
             fps: self.production.frame_rate,
@@ -753,9 +798,23 @@ impl StreamSinkManager {
             audio_bitrate: key.audio_bitrate_kbps,
             events: self.events.clone(),
         };
+        self.caption_feeds.retain(|(old, _)| old != key);
+        let captions = self
+            .caption_config
+            .filter(|_| {
+                matches!(
+                    key.video.codec,
+                    crate::VideoCodec::H264 | crate::VideoCodec::Hevc
+                )
+            })
+            .map(crate::captions::ts_inject::CaptionFeedConfig::feed);
+        if let Some(feed) = &captions {
+            self.caption_feeds.push((key.clone(), feed.clone()));
+        }
         let publisher = PacketPublisher {
             key: key.clone(),
             router: self.router.clone(),
+            captions,
         };
         EncoderWorker::start(
             self.backend.clone(),
@@ -779,6 +838,7 @@ impl StreamSinkManager {
             && let Some(mut group) = self.groups.remove(&worker.key)
         {
             group.encoder.abort();
+            self.caption_feeds.retain(|(key, _)| key != &worker.key);
         }
         Ok(())
     }

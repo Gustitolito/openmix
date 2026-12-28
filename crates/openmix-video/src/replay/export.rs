@@ -144,6 +144,7 @@ impl Clip {
             backend,
             options,
             EncodeTarget::File {
+                captions: None,
                 path: self.path.clone(),
                 container,
             },

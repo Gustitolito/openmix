@@ -336,6 +336,13 @@ export class StudioState {
 			fault: false,
 			cues: [],
 		}
+
+		// Live captions is capability-gated so older v1 servers retain their
+		// existing Companion surface unchanged.
+		this.captions = {
+			enabled: false,
+			liveText: '',
+		}
 	}
 
 	/**
@@ -649,6 +656,15 @@ export class StudioState {
 				output1,
 				output2,
 				combined: output1 || output2,
+			}
+		}
+		if (snapshot.captions && typeof snapshot.captions === 'object') {
+			const captions = snapshot.captions
+			this.captions = {
+				enabled: Boolean(captions.config?.enabled),
+				liveText: Array.isArray(captions.runtime?.active_lines)
+					? captions.runtime.active_lines.map(String).join(' ')
+					: String(captions.runtime?.interim_text ?? ''),
 			}
 		}
 

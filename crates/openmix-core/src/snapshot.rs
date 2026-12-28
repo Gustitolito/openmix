@@ -32,6 +32,8 @@ pub struct ConfigHistorySummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StudioSnapshot {
     #[serde(default)]
+    pub captions: crate::CaptionState,
+    #[serde(default)]
     pub replay: crate::ReplayState,
     #[serde(default)]
     pub history: ConfigHistorySummary,
@@ -87,6 +89,7 @@ impl StudioSnapshot {
             outputs: OutputsState::default(),
             dynamic_slots: DynamicSlotsState::default(),
             calls: BTreeMap::new(),
+            captions: crate::CaptionState::default(),
             rundown: crate::RundownState::default(),
         }
     }

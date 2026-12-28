@@ -133,7 +133,7 @@ async fn version_and_health_preserve_auth_and_advertise_the_contract() {
                 "switcher", "overlays", "extended_overlays", "audio_mixer", "recording", "iso_recording", "streaming",
                 "openmix_call", "fullscreen_outputs", "web_controller", "animated_titles",
                 "live_data_sources", "instant_replay", "virtual_camera", "web_browser", "ptz",
-                "media_plugins", "app_audio", "media_trim", "media_cues", "rundown", "multiview_24", "iso_audio_buses", "replay_quad_view", "config_history", "dual_canvas",
+                "media_plugins", "app_audio", "media_trim", "media_cues", "rundown", "multiview_24", "iso_audio_buses", "replay_quad_view", "config_history", "dual_canvas", "live_captions", "closed_captions_cea608",
                 "omt_transport", "reference_plugins",
             ],
         })
@@ -563,6 +563,61 @@ async fn extended_overlays_share_named_functions_xml_and_tcp_activators() {
     }
     assert_eq!(numbers, (1..=8).collect::<Vec<_>>());
     drop(stream);
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn caption_routes_and_named_functions() {
+    let fixture = Fixture::start().await;
+    let post = async |resource: &str, body: Value| {
+        let response = http(
+            fixture.server.http_addr,
+            "POST",
+            &format!("{PREFIX}/{resource}"),
+            &format!("{AUTH}Content-Type: application/json\r\n"),
+            &body.to_string(),
+        )
+        .await;
+        assert_eq!(response.header(VERSION_HEADER), Some("1"));
+        response
+    };
+    let initial = fixture.get("captions").await;
+    assert_eq!(initial.header(VERSION_HEADER), Some("1"));
+    assert_eq!(initial.json()["config"]["enabled"], false);
+    let config = json!({
+        "enabled": true,
+        "stt_endpoint_url": "http://a:secret@localhost/inference?token=secret"
+    });
+    assert_eq!(post("captions/config", config).await.status(), 200);
+    assert_eq!(
+        post("captions/text", json!({"text":"Hello","speaker":"Ana"}))
+            .await
+            .status(),
+        200
+    );
+    let state = fixture.get("captions").await.json();
+    assert!(!state.to_string().contains("secret"));
+    assert_eq!(state["runtime"]["active_lines"][0], "Ana: Hello");
+    assert_eq!(post("captions/clear", json!({})).await.status(), 200);
+    for (name, params) in [
+        ("SetCaptionsEnabled", json!({"Value":"false"})),
+        ("ToggleCaptions", json!({})),
+        (
+            "PushCaptionText",
+            json!({"Value":"Hi","SelectedName":"Sam"}),
+        ),
+        ("ClearCaptions", json!({})),
+    ] {
+        assert_eq!(
+            post(
+                "command",
+                json!({"kind":"function","function":name,"params":params})
+            )
+            .await
+            .status(),
+            200
+        );
+    }
     fixture.stop().await;
 }
 

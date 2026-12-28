@@ -138,6 +138,10 @@ impl OutputSlot {
 pub enum TexRef {
     VerticalBus,
     VerticalLayer(usize),
+    /// Linear-premultiplied off-thread open-caption surface for the primary program.
+    OpenCaptions,
+    /// Linear-premultiplied off-thread open-caption surface for the vertical program.
+    VerticalOpenCaptions,
     /// Shared `1x1 (0, 0, 0, 0)`.
     Transparent,
     /// Shared `1x1 (0, 0, 0, 1)`.
@@ -323,6 +327,8 @@ struct NodeInfo {
 pub struct CompositorPlan {
     vertical_size: Option<[f32; 2]>,
     composing_vertical: bool,
+    open_captions_resident: bool,
+    vertical_open_captions_resident: bool,
     config: PlanConfig,
     stride: usize,
     residency: HashMap<InputId, InputResidency>,
@@ -357,6 +363,8 @@ impl CompositorPlan {
         Self {
             vertical_size: None,
             composing_vertical: false,
+            open_captions_resident: false,
+            vertical_open_captions_resident: false,
             stride,
             residency: HashMap::with_capacity(config.max_inputs * 2),
             passes: Vec::with_capacity(MAX_PASSES.max(nodes * 3 + 64)),
@@ -431,6 +439,14 @@ impl CompositorPlan {
     /// Registers / updates pool residency for an input.
     pub fn set_residency(&mut self, id: InputId, residency: InputResidency) {
         self.residency.insert(id, residency);
+    }
+
+    /// Sets the residency of the independently-uploaded caption planes.  This is
+    /// deliberately outside `PlanConfig`: toggling a caption must not clone the
+    /// multiview configuration or resize planner scratch storage.
+    pub fn set_open_captions_residency(&mut self, primary: bool, vertical: bool) {
+        self.open_captions_resident = primary;
+        self.vertical_open_captions_resident = vertical;
     }
 
     /// Forgets an input's residency.
@@ -1247,6 +1263,24 @@ impl CompositorPlan {
                 self.end_pass();
             }
         }
+        if v.enabled
+            && snapshot.captions.config.enabled
+            && snapshot.captions.config.open_captions_enabled
+            && snapshot.captions.config.open_captions_vertical
+            && self.vertical_open_captions_resident
+            && self.begin_pass(TargetRef::VerticalOverlay, TRANSPARENT)
+        {
+            let size = self.vertical_size.unwrap_or([1.0, 1.0]);
+            self.blit(
+                PipelineKind::Blit,
+                TexRef::VerticalOpenCaptions,
+                [0.0, 0.0, size[0], size[1]],
+                None,
+                0.0,
+                size,
+            );
+            self.end_pass();
+        }
         self.emit_resolve(
             TargetRef::Output(OutputSlot::VerticalProgram),
             TexRef::VerticalBus,
@@ -1303,6 +1337,20 @@ impl CompositorPlan {
                         OverlayState::Off | OverlayState::Previewing => continue,
                     };
                     self.emit_overlay(snapshot, overlay, envelope, true);
+                }
+                if snapshot.captions.config.enabled
+                    && snapshot.captions.config.open_captions_enabled
+                    && self.open_captions_resident
+                {
+                    let size = self.canvas_size();
+                    self.blit(
+                        PipelineKind::Blit,
+                        TexRef::OpenCaptions,
+                        [0.0, 0.0, size[0], size[1]],
+                        None,
+                        0.0,
+                        size,
+                    );
                 }
             }
             self.end_pass();

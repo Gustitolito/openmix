@@ -1,6 +1,7 @@
 //! Compatibility HTTP endpoints and native v1 REST.
 pub(crate) mod browser;
 mod calls;
+mod captions;
 mod controller;
 mod ecosystem;
 mod ptz;
@@ -90,6 +91,7 @@ pub(crate) fn router(state: &Arc<ServerState>) -> Result<Router, ApiError> {
         .merge(trim::routes())
         .merge(rundown::routes())
         .merge(replay::routes())
+        .merge(captions::routes())
         .merge(ecosystem::routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), authorize))
         .route("/", get(controller::redirect))
@@ -469,7 +471,7 @@ async fn version() -> Json<Value> {
             "switcher", "overlays", "extended_overlays", "audio_mixer", "recording", "iso_recording",
             "streaming", "openmix_call", "fullscreen_outputs", "web_controller",
             "animated_titles", "live_data_sources", "instant_replay", "virtual_camera",
-            "web_browser", "ptz", "media_plugins", "app_audio", "media_trim", "media_cues", "rundown", "multiview_24", "iso_audio_buses", "replay_quad_view", "config_history", "dual_canvas",
+            "web_browser", "ptz", "media_plugins", "app_audio", "media_trim", "media_cues", "rundown", "multiview_24", "iso_audio_buses", "replay_quad_view", "config_history", "dual_canvas", "live_captions", "closed_captions_cea608",
             "omt_transport", "reference_plugins",
         ],
     }))

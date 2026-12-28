@@ -16,6 +16,7 @@ use openmix_ui::TelemetrySnapshot;
 use openmix_video::{
     ColorSpace, Colorimetry, CompositorFrameSink, CompositorOutputFrame, CompositorOutputTap,
     PixelFormat, VideoFrame, VideoTelemetrySnapshot,
+    captions::raster::{CaptionRasterizer, CaptionSurface},
 };
 use parking_lot::Mutex;
 
@@ -130,6 +131,7 @@ pub(crate) struct Renderer {
     next_generation: u64,
     routes: HashMap<OutputRoutingSource, RouteReadback>,
     dropped: u64,
+    captions: CaptionWorker,
 }
 
 impl Renderer {
@@ -143,6 +145,7 @@ impl Renderer {
             next_generation: 0,
             routes: HashMap::new(),
             dropped: 0,
+            captions: CaptionWorker::new(),
         }
     }
 
@@ -189,16 +192,19 @@ impl Renderer {
                 submit(&mut context, id, frame, pts_ns)?;
             }
             self.context = context;
+            self.captions.requested = None;
             self.routes.clear();
             self.bridge.readback.lock().queues.clear();
         } else if (config.width, config.height) != (production.width, production.height) {
             self.context.resize(production.width, production.height)?;
+            self.captions.requested = None;
             self.routes.clear();
             self.bridge.readback.lock().queues.clear();
         }
         let extent = snapshot.outputs.dual_canvas.extent();
         if self.context.config().dual_canvas != extent {
             self.context.set_dual_canvas(extent)?;
+            self.captions.requested = None;
             self.routes.remove(&OutputRoutingSource::VerticalProgram);
             self.bridge
                 .readback
@@ -210,6 +216,7 @@ impl Renderer {
             self.context
                 .set_multiview_config(snapshot.outputs.multiview.clone());
         }
+        self.captions.update(&snapshot, &mut self.context)?;
         std::mem::swap(&mut self.received, &mut self.bridge.inputs.lock());
         for (id, frame) in self.received.drain() {
             if !has_frame_target(&snapshot, id) || frame.is_none() {
@@ -326,6 +333,174 @@ impl Renderer {
             }
         }
     }
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+struct CaptionKey {
+    session: u64,
+    revision: u64,
+    dimensions: (u32, u32),
+    vertical: Option<(u32, u32)>,
+    safe: openmix_core::VerticalSafeAreaPreset,
+}
+struct CaptionResult {
+    key: CaptionKey,
+    primary: Option<Arc<CaptionSurface>>,
+    vertical: Option<Arc<CaptionSurface>>,
+}
+/// One pending snapshot and one completed result bound memory during bursts.
+/// Clears take effect immediately, including while an old cue is still rendering.
+struct CaptionWorker {
+    requests: std::sync::mpsc::SyncSender<(CaptionKey, Arc<openmix_core::StudioSnapshot>)>,
+    finished: Arc<ArcSwapOption<CaptionResult>>,
+    requested: Option<CaptionKey>,
+    resident: bool,
+}
+impl CaptionWorker {
+    fn new() -> Self {
+        let (requests, rx) =
+            std::sync::mpsc::sync_channel::<(CaptionKey, Arc<openmix_core::StudioSnapshot>)>(1);
+        let finished = Arc::new(ArcSwapOption::empty());
+        let output = finished.clone();
+        std::thread::Builder::new()
+            .name("caption-raster".into())
+            .spawn(move || {
+                let mut main = CaptionRasterizer::default();
+                let mut portrait = CaptionRasterizer::default();
+                let mut session = None;
+                while let Ok((key, snapshot)) = rx.recv() {
+                    if session != Some(key.session) {
+                        main.clear();
+                        portrait.clear();
+                        session = Some(key.session);
+                    }
+                    let state = &snapshot.captions;
+                    let (w, h) = key.dimensions;
+                    let primary = main
+                        .rasterize(&state.config, &state.runtime, w, h)
+                        .unwrap_or_else(|error| {
+                            tracing::warn!(%error,"Caption rasterization failed");
+                            None
+                        });
+                    let vertical = key.vertical.and_then(|(w, h)| {
+                        portrait
+                            .rasterize_vertical(&state.config, &state.runtime, w, h, key.safe)
+                            .unwrap_or_else(|error| {
+                                tracing::warn!(%error,"Vertical caption rasterization failed");
+                                None
+                            })
+                    });
+                    output.store(Some(Arc::new(CaptionResult {
+                        key,
+                        primary,
+                        vertical,
+                    })));
+                }
+            })
+            .expect("caption raster thread");
+        Self {
+            requests,
+            finished,
+            requested: None,
+            resident: false,
+        }
+    }
+    fn update(
+        &mut self,
+        s: &Arc<openmix_core::StudioSnapshot>,
+        context: &mut CompositorContext,
+    ) -> Result<(), openmix_compositor::CompositorError> {
+        let c = &s.captions.config;
+        let r = &s.captions.runtime;
+        let dual = &s.outputs.dual_canvas;
+        let key = CaptionKey {
+            session: s.session_revision,
+            revision: r.revision,
+            dimensions: (s.production.width, s.production.height),
+            vertical: dual.extent().filter(|_| c.open_captions_vertical),
+            safe: dual.safe_area,
+        };
+        let active = c.enabled && c.open_captions_enabled && !r.active_lines.is_empty();
+        if self.resident
+            && (!active
+                || self.requested.is_none_or(|old| {
+                    old.session != key.session
+                        || old.vertical != key.vertical
+                        || old.safe != key.safe
+                }))
+        {
+            context.set_open_captions(None, None)?;
+            self.resident = false;
+        }
+        if !active {
+            self.requested = None;
+            return Ok(());
+        }
+        if self.requested != Some(key) && self.requests.try_send((key, s.clone())).is_ok() {
+            self.requested = Some(key);
+        }
+        if self.finished.load().is_some()
+            && let Some(result) = self.finished.swap(None)
+            && result.key == key
+        {
+            upload_captions(
+                context,
+                result.primary.as_deref(),
+                result.vertical.as_deref(),
+            )?;
+            self.resident = result.primary.is_some() || result.vertical.is_some();
+        }
+        Ok(())
+    }
+}
+fn upload_captions(
+    context: &mut CompositorContext,
+    primary: Option<&CaptionSurface>,
+    vertical: Option<&CaptionSurface>,
+) -> Result<(), openmix_compositor::CompositorError> {
+    let primary_planes = primary.map(|s| {
+        [VideoPlaneRef {
+            data: &s.pixels,
+            offset: 0,
+            stride: s.width as usize * 4,
+        }]
+    });
+    let vertical_planes = vertical.map(|s| {
+        [VideoPlaneRef {
+            data: &s.pixels,
+            offset: 0,
+            stride: s.width as usize * 4,
+        }]
+    });
+    let primary_view =
+        primary
+            .zip(primary_planes.as_ref())
+            .map(|(s, planes)| CompositorFrameView {
+                width: s.width,
+                height: s.height,
+                pts_ns: 0,
+                format: CompositorPixelFormat::Rgba8,
+                matrix: ColorMatrix::SrgbIdentity,
+                range: ColorRange::Full,
+                alpha: AlphaMode::Premultiplied,
+                siting: ChromaSiting::Centered,
+                planes,
+            });
+    let vertical_view =
+        vertical
+            .zip(vertical_planes.as_ref())
+            .map(|(s, planes)| CompositorFrameView {
+                width: s.width,
+                height: s.height,
+                pts_ns: 0,
+                format: CompositorPixelFormat::Rgba8,
+                matrix: ColorMatrix::SrgbIdentity,
+                range: ColorRange::Full,
+                alpha: AlphaMode::Premultiplied,
+                siting: ChromaSiting::Centered,
+                planes,
+            });
+    context.set_open_captions(primary_view.as_ref(), vertical_view.as_ref())
 }
 
 fn has_frame_target(snapshot: &openmix_core::StudioSnapshot, id: InputId) -> bool {

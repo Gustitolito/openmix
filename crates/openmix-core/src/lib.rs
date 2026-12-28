@@ -79,6 +79,8 @@ pub use crate::input::{
     InputState, PlaybackState, PlaylistEntry, ScreenCaptureTarget, SourceHealth, StreamProtocol,
     TestPatternKind,
 };
+pub mod captions;
+pub use captions::*;
 pub mod dual_canvas;
 pub use dual_canvas::{DualCanvasConfig, VerticalFraming, VerticalSafeAreaPreset};
 pub mod multiview;

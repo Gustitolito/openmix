@@ -195,3 +195,70 @@ fn portrait_tap_can_pipeline_four_consecutive_ticks_beside_program() {
     }
     assert!(tap.try_pop().is_none());
 }
+
+#[test]
+fn open_captions_on_both_canvases_fade_and_clear() {
+    use openmix_core::CoreCommand as C;
+    let _lock = common::gpu_lock();
+    let mut studio = common::engine();
+    let bg = common::color(&mut studio, 1, [0, 0, 255, 255]);
+    studio
+        .apply(C::SetCaptionsEnabled { enabled: true })
+        .unwrap();
+    let mut context = CompositorContext::new_headless(CompositorConfig {
+        dual_canvas: Some((72, 128)),
+        ..common::config()
+    })
+    .unwrap();
+    let data = [128, 0, 0, 128].repeat(72 * 128);
+    let view = CompositorFrameView {
+        width: 72,
+        height: 128,
+        pts_ns: 0,
+        format: CompositorPixelFormat::Rgba8,
+        matrix: ColorMatrix::SrgbIdentity,
+        range: ColorRange::Full,
+        alpha: AlphaMode::Premultiplied,
+        siting: ChromaSiting::Centered,
+        planes: &[VideoPlaneRef {
+            data: &data,
+            stride: 72 * 4,
+            offset: 0,
+        }],
+    };
+    let check = |context: &mut CompositorContext,
+                 studio: &openmix_core::StudioEngine,
+                 tick,
+                 fade,
+                 expected| {
+        let mut snapshot = studio.snapshot();
+        snapshot.mixes[0].program = Some(bg);
+        snapshot.mixes[0].fade_to_black.progress = fade;
+        snapshot.outputs.dual_canvas.enabled = true;
+        snapshot.outputs.dual_canvas.width = 72;
+        snapshot.outputs.dual_canvas.height = 128;
+        let resident = (!snapshot.captions.runtime.active_lines.is_empty()).then_some(&view);
+        context.set_open_captions(resident, resident).unwrap();
+        let wide = common::render(context, tick, &snapshot);
+        let portrait = context
+            .read_surface_blocking(SurfaceTarget::VerticalProgram)
+            .unwrap();
+        common::near(common::pixel(&wide, 64, 32, 32), expected, 2);
+        common::near(common::pixel(&portrait, 72, 36, 64), expected, 2);
+    };
+    let cue = || C::PushCaptionText {
+        text: "On air".into(),
+        speaker: None,
+        is_final: true,
+    };
+    studio.apply(cue()).unwrap();
+    check(&mut context, &studio, 1, 0., [188, 0, 187, 255]);
+    check(&mut context, &studio, 2, 0.5, [137, 0, 137, 255]);
+    check(&mut context, &studio, 3, 1., [0, 0, 0, 255]);
+    studio.apply(C::ClearCaptions).unwrap();
+    check(&mut context, &studio, 4, 0., [0, 0, 255, 255]);
+    studio.apply(cue()).unwrap();
+    studio.tick(std::time::Duration::from_secs(6));
+    check(&mut context, &studio, 5, 0., [0, 0, 255, 255]);
+    assert_eq!(context.take_gpu_errors(), Vec::<String>::new());
+}

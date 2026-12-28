@@ -1,6 +1,7 @@
 //! Video ingest, production timing, encoding and media outputs.
 #![deny(unsafe_code)]
 // The registry and SDK stay safe even though the native boundary needs FFI.
+pub mod captions;
 #[path = "plugins/loader.rs"]
 #[allow(unsafe_code)]
 mod plugin_loader;

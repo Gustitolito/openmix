@@ -467,7 +467,8 @@ fn preset_command(name: &str) -> CoreCommand {
 }
 
 fn single_target(category: Category, name: &str) -> bool {
-    name.contains("DualCanvas")
+    name.contains("Caption")
+        || name.contains("DualCanvas")
         || name.starts_with("Rundown")
         || matches!(
             name,

@@ -389,6 +389,10 @@ impl StudioEngine {
             }
         }
         self.state.transitions.canonicalize_extended_stingers();
+        if self.state.captions.config.audio_source == crate::CaptionAudioSource::Input(id) {
+            self.state.captions.config.audio_source = crate::CaptionAudioSource::Master;
+            tx.event(StudioEventKind::CaptionsUpdated);
+        }
         let outputs = &mut self.state.outputs;
         outputs
             .iso_recorder

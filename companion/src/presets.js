@@ -491,6 +491,21 @@ export function getPresetDefinitions(state) {
 		groups: [{ id: 'outputs_main', name: 'Outputs & Preflight', type: 'simple', presets: outputIds }],
 	})
 
+	if (state.hasCapability('live_captions')) {
+		const captionIds = [
+			addPreset('captions_toggle', simplePreset('Toggle Live Captions',
+				{ text: 'CC\nTOGGLE', bgcolor: COLORS.DARK_GRAY },
+				[{ actionId: 'captions_toggle', options: {} }],
+				[{ feedbackId: 'captions_active', options: {}, style: { bgcolor: COLORS.GREEN, color: COLORS.WHITE } }],
+			)),
+			addPreset('captions_clear', simplePreset('Clear Live Captions',
+				{ text: 'CC\nCLEAR', bgcolor: COLORS.MID_GRAY },
+				[{ actionId: 'captions_clear', options: {} }],
+			)),
+		]
+		structure.push({ id: 'captions', name: 'Live Captions', groups: [{ id: 'captions_main', name: 'Live Caption Controls', type: 'simple', presets: captionIds }] })
+	}
+
 	// --- 5. Media & Cues ---
 	const mediaIds = [
 		addPreset(

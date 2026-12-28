@@ -76,6 +76,8 @@ struct ResourcePool {
     bus_program: [Option<GpuTexture>; 4],
     bus_preview: [Option<GpuTexture>; 4],
     vertical: Option<[GpuTexture; 4]>,
+    open_captions: Option<GpuTexture>,
+    vertical_open_captions: Option<GpuTexture>,
     multiview: GpuTexture,
     rings: [Option<OutputRing>; OutputSlot::COUNT],
     fullscreen: [Option<GpuTexture>; 2],
@@ -158,6 +160,11 @@ impl ResourcePool {
                 .unwrap_or(&self.black),
             TexRef::VerticalBus => self.vertical.as_ref().map_or(&self.black, |v| &v[3]),
             TexRef::VerticalLayer(i) => self.vertical.as_ref().map_or(&self.transparent, |v| &v[i]),
+            TexRef::OpenCaptions => self.open_captions.as_ref().unwrap_or(&self.transparent),
+            TexRef::VerticalOpenCaptions => self
+                .vertical_open_captions
+                .as_ref()
+                .unwrap_or(&self.transparent),
             TexRef::Multiview => &self.multiview,
             TexRef::Output(slot) => self.rings[slot.index()]
                 .as_ref()
@@ -490,6 +497,8 @@ impl CompositorContext {
             bus_program: MixId::ALL.map(|m| bus(enabled(m), "openmix.bus_program")),
             bus_preview: MixId::ALL.map(|m| bus(enabled(m), "openmix.bus_preview")),
             vertical: vertical_targets(device, config.dual_canvas),
+            open_captions: None,
+            vertical_open_captions: None,
             multiview: GpuTexture::linear(device, "openmix.multiview_canvas", w, h),
             rings,
             fullscreen: [None, None],
@@ -539,6 +548,52 @@ impl CompositorContext {
             planes,
         });
         Ok(())
+    }
+
+    /// Uploads caption planes that have already been rasterized off the render thread.
+    /// RGBA8 values must already be linear and premultiplied by the raster worker.
+    pub fn set_open_captions(
+        &mut self,
+        primary: Option<&CompositorFrameView<'_>>,
+        vertical: Option<&CompositorFrameView<'_>>,
+    ) -> Result<(), CompositorError> {
+        let primary = self.upload_caption_plane(primary, "openmix.open_captions")?;
+        let vertical = self.upload_caption_plane(vertical, "openmix.vertical_open_captions")?;
+        self.resources.open_captions = primary;
+        self.resources.vertical_open_captions = vertical;
+        self.plan.set_open_captions_residency(
+            self.resources.open_captions.is_some(),
+            self.resources.vertical_open_captions.is_some(),
+        );
+        self.bind_groups.clear();
+        Ok(())
+    }
+
+    fn upload_caption_plane(
+        &self,
+        frame: Option<&CompositorFrameView<'_>>,
+        label: &str,
+    ) -> Result<Option<GpuTexture>, CompositorError> {
+        let Some(frame) = frame else { return Ok(None) };
+        let caption_id = InputId::new();
+        validate_frame(caption_id, frame, self.limits.max_texture_dimension_2d)?;
+        if frame.format != crate::CompositorPixelFormat::Rgba8 || frame.planes.len() != 1 {
+            return Err(CompositorError::InvalidFrameLayout {
+                input_id: caption_id,
+                reason: "caption surface must be RGBA8",
+            });
+        }
+        let plane = frame.planes[0];
+        let tex = GpuTexture::new(
+            &self.device,
+            label,
+            frame.width,
+            frame.height,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+        write_full(&self.queue, &tex, &plane.data[plane.offset..], plane.stride);
+        Ok(Some(tex))
     }
 
     /// Retires an input's GPU textures for zero-clear recycling.

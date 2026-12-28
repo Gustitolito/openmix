@@ -83,6 +83,9 @@ pub struct StudioApp {
     pub(crate) call_server: CallServerConfig,
     pub(crate) call_server_draft: CallServerConfig,
     pub(crate) call_cue: String,
+    pub(crate) caption_text: String,
+    pub(crate) caption_speaker: String,
+    pub(crate) caption_draft: Option<openmix_core::CaptionConfig>,
     pub(crate) call_copied: Option<(InputId, f64)>,
     pub(crate) output: Option<OutputSinkConfig>,
     pub(crate) output_base: Option<OutputSinkConfig>,
@@ -138,6 +141,9 @@ impl StudioApp {
             call_server,
             call_server_draft: CallServerConfig::default(),
             call_cue: String::new(),
+            caption_text: String::new(),
+            caption_speaker: String::new(),
+            caption_draft: None,
             call_copied: None,
             output: None,
             output_base: None,
@@ -496,6 +502,18 @@ impl StudioApp {
             }
             if ui.button(tr(Message::RunTitle)).clicked() {
                 self.state.open_modal = Some(ActiveModal::Rundown);
+            }
+            let mut caption_button = egui::Button::new("CC");
+            if snapshot.captions.config.enabled {
+                caption_button = caption_button.fill(egui::Color32::from_rgb(22, 120, 67));
+            }
+            if ui
+                .add(caption_button)
+                .on_hover_text(tr(Message::CaptionsTitle))
+                .clicked()
+            {
+                self.caption_draft = Some(snapshot.captions.config.clone());
+                self.state.open_modal = Some(ActiveModal::Captions);
             }
             self.replay_button(ui, tr(Message::Replay), snapshot.replay.recording);
             if ui.button(tr(Message::Ptz)).clicked() {
@@ -933,6 +951,16 @@ impl StudioApp {
             | FileDialogKind::SelectImageFolder
             | FileDialogKind::SelectAudioFile => {
                 self.added.accept_file(result.kind, &path);
+            }
+            FileDialogKind::SelectCaptionCli => {
+                if let Some(draft) = &mut self.caption_draft {
+                    draft.stt_command_path = path.to_string_lossy().into_owned();
+                }
+            }
+            FileDialogKind::SelectCaptionModel => {
+                if let Some(draft) = &mut self.caption_draft {
+                    draft.stt_model_path = path.to_string_lossy().into_owned();
+                }
             }
             FileDialogKind::SelectRecordDirectory | FileDialogKind::SelectIsoDirectory => {
                 if let Some(output) = &mut self.output {

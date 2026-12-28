@@ -21,6 +21,7 @@ use uuid::Uuid;
 use common::{config, engine, media, transition};
 
 #[test]
+#[allow(clippy::too_many_lines)] // Keep the full stress fixture and allocation window together.
 fn prepares_one_hundred_steady_state_ticks_without_allocating() {
     let mut studio = engine();
     let ids = [1, 2, 3, 4, 5, 6].map(|n| media(&mut studio, n));
@@ -49,6 +50,9 @@ fn prepares_one_hundred_steady_state_ticks_without_allocating() {
     fullscreen.source_2 = OutputRoutingSource::Input(ids[1]);
     snapshot.outputs.dual_canvas.enabled = true;
     snapshot.outputs.dual_canvas.overlay_mask = u8::MAX;
+    snapshot.captions.config.enabled = true;
+    snapshot.captions.config.open_captions_enabled = true;
+    snapshot.captions.config.open_captions_vertical = true;
     snapshot
         .outputs
         .dual_canvas
@@ -66,6 +70,7 @@ fn prepares_one_hundred_steady_state_ticks_without_allocating() {
         ..config()
     };
     let mut plan = CompositorPlan::new(PlanConfig::from_compositor(&config, 256));
+    plan.set_open_captions_residency(true, true);
     for (handle, id) in (0..).zip(ids.into_iter().chain(overlay_media).chain(stinger_media)) {
         plan.set_residency(
             id,
@@ -109,7 +114,7 @@ fn prepares_one_hundred_steady_state_ticks_without_allocating() {
                     .iter()
                     .filter(|p| p.target == TargetRef::VerticalOverlay)
                     .count(),
-                8
+                9
             );
             assert_eq!(stats.uniform_bytes % 256, 0);
             assert_eq!(

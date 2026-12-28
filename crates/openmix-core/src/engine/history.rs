@@ -103,6 +103,8 @@ impl CoreCommand {
             RundownToggleAutoAdvance { .. },
             RundownSetAutoPreviewNext { .. },
             RundownSetCueSkipped { .. },
+            SetCaptionConfig { .. },
+            SetCaptionsEnabled { .. },
             SetDualCanvasConfig { .. },
             SetDualCanvasEnabled { .. },
             SetDualCanvasInputFraming { .. },
@@ -241,6 +243,9 @@ impl StudioEngine {
             .expect("candidate requires a history entry");
         let action = edit.action;
         destination.push_back(edit);
+        if self.state.captions.config != candidate.captions.config {
+            tx.event(StudioEventKind::CaptionsUpdated);
+        }
         if self.state.outputs.dual_canvas != candidate.outputs.dual_canvas {
             tx.event(StudioEventKind::DualCanvasUpdated);
         }
@@ -293,6 +298,9 @@ fn restore(state: &StudioSnapshot, from: &StudioPreset, to: &StudioPreset) -> St
     let mut next = state.clone();
     patch!(next, from, to; production, transitions, audio, dynamic_slots, data_bindings);
     patch!(next.replay, from.replay, to.replay; config);
+    if from.captions != to.captions {
+        next.captions.configure(to.captions.clone());
+    }
     restore_rundown(&mut next.rundown, &from.rundown, &to.rundown);
     restore_inputs(&mut next, state, from, to);
     restore_routes(&mut next, from, to);

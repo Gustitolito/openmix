@@ -84,6 +84,8 @@ pub enum FileDialogKind {
     SelectImageOrFolder,
     SelectImageFolder,
     SelectAudioFile,
+    SelectCaptionCli,
+    SelectCaptionModel,
     SelectTitleTemplate,
     SelectTitleImage,
     SelectDataSourceFile,
@@ -322,6 +324,7 @@ pub enum OutputSettingsTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveModal {
+    Captions,
     Trim,
     Rundown,
     Preflight,

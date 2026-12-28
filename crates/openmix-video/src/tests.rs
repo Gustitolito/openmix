@@ -2251,3 +2251,140 @@ fn iso_muxes_ordered_stereo_bus_tracks_with_titles() {
         }
     }
 }
+
+#[test]
+#[allow(clippy::too_many_lines)] // One real recording exercises all probes and sidecars.
+fn captions_recording_remux_extracts_real_subcc_and_preserves_pcm() {
+    use crate::captions::{
+        cea::{Cea608Channel, Cea608Mode},
+        sidecar::{SidecarFormat, SidecarWriter},
+        ts_inject::TsCaptionInjectorState,
+    };
+    use std::process::Stdio;
+    let Some(backend) = ffmpeg() else {
+        return;
+    };
+    let dir = Fixture::new();
+    let mut config = record_config(&dir, RecordingContainer::Mkv);
+    config.audio_codec = AudioEncoderCodec::PcmS24Le;
+    let mut feed = TsCaptionInjectorState::new(Cea608Channel::Cc1, Cea608Mode::PopOn, false);
+    feed.push_cue("OPENMIX LIVE");
+    feed.push_cue("NEXT CAPTION");
+    let mut recorder = RecordingSink::open_with_captions(
+        config,
+        &production(FPS_30),
+        backend.clone(),
+        mock_disk(),
+        None,
+        false,
+        Some(vec!["Master", "Bus A"]),
+        Some(Arc::new(Mutex::new(feed))),
+    )
+    .unwrap();
+    let path = recorder.path().to_owned();
+    let mut source = synthetic(TestPatternKind::MovingSweep, true, FPS_30);
+    for index in 0..90 {
+        for track in 0..2 {
+            recorder
+                .push_track(track, &[0.; 3200], 48000, index * 1600)
+                .unwrap();
+        }
+        recorder
+            .push_video_frame(CompositorOutputFrame::Pooled(
+                source.poll_frame(tick(index, FPS_30)).unwrap(),
+            ))
+            .unwrap();
+    }
+    recorder.finalize_and_stop().unwrap();
+    for (format, expected) in [
+        (
+            SidecarFormat::WebVtt,
+            "WEBVTT\n\n00:00:00.125 --> 00:00:02.000",
+        ),
+        (SidecarFormat::SubRip, "1\n00:00:00,125 --> 00:00:02,000"),
+    ] {
+        let (mut writer, sibling) = SidecarWriter::create(&path, format).unwrap();
+        writer.write_cue(125, 2000, "OPENMIX LIVE").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(sibling).unwrap(),
+            format!("{expected}\nOPENMIX LIVE\n\n")
+        );
+    }
+    let mut probe_cmd = crate::ffmpeg::command(&backend.ffprobe);
+    let help = crate::ffmpeg::command(&backend.ffprobe)
+        .args(["-h", "full"])
+        .stdout(Stdio::piped())
+        .output()
+        .unwrap();
+    if String::from_utf8_lossy(&help.stdout).contains("-analyze_frames") {
+        probe_cmd.arg("-analyze_frames");
+    }
+    let probe = probe_cmd
+        .args([
+            "-v",
+            "error",
+            "-show_streams",
+            "-show_frames",
+            "-of",
+            "json",
+        ])
+        .arg(&path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(
+        probe.status.success() && probe.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
+    let data: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
+    assert_eq!(data["streams"][0]["closed_captions"], 1);
+    assert!(data["frames"].as_array().unwrap().iter().any(|frame| {
+        frame["side_data_list"]
+            .to_string()
+            .contains("Closed Captions")
+    }));
+    for (index, name) in [(1, "Master"), (2, "Bus A")] {
+        assert_eq!(data["streams"][index]["codec_name"], "pcm_s24le");
+        assert_eq!(data["streams"][index]["tags"]["title"], name);
+    }
+    assert_eq!(stamps(&backend, &path), (0..90).collect::<Vec<_>>());
+    // A relative filename avoids drive-letter escaping in lavfi.
+    let out = backend
+        .ffmpeg()
+        .current_dir(dir.path())
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            &format!(
+                "movie={}[out0+subcc]",
+                path.file_name().unwrap().to_str().unwrap()
+            ),
+            "-map",
+            "0:s:0",
+            "-f",
+            "srt",
+            "pipe:1",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success()
+            && out.stderr.is_empty()
+            && text.lines().any(|l| l
+                .trim()
+                .trim_end_matches("</font>")
+                .rsplit(['>', '}'])
+                .next()
+                == Some("OPENMIX LIVE")),
+        "{text} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

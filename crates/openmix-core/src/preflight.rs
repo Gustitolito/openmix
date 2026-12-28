@@ -40,6 +40,7 @@ pub enum CheckCode {
     DeviceUnknown,
     AudioBusAvailable,
     AudioBusUnavailable,
+    CaptionSttUnavailable,
     DualCanvasDisabledForRoute,
     DestinationWritable,
     DestinationInaccessible,
@@ -65,7 +66,8 @@ impl CheckCode {
             | C::DestinationWritable
             | C::ToolAvailable
             | C::AudioBusAvailable => Severity::Pass,
-            C::DualCanvasDisabledForRoute
+            C::CaptionSttUnavailable
+            | C::DualCanvasDisabledForRoute
             | C::DiskLow
             | C::MediaTrimStale
             | C::RundownTargetMissing
@@ -81,6 +83,7 @@ impl CheckCode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckTarget {
+    Captions,
     InputMedia,
     PlaylistEntry,
     Stinger,

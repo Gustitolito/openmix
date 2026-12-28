@@ -89,6 +89,11 @@ fn scrub_trim(skips: &mut [openmix_core::SkipSegment], cues: &mut [openmix_core:
 }
 
 fn sanitize(preset: &mut StudioPreset) {
+    preset.captions.enabled = false;
+    preset.captions.allow_remote_stt = false;
+    preset.captions.stt_endpoint_url.clear();
+    preset.captions.stt_command_path.clear();
+    preset.captions.stt_model_path.clear();
     // Profiles and labels may contain entire private endpoints.
     "Recovered".clone_into(&mut preset.metadata.name);
     preset.metadata.description.clear();
@@ -199,4 +204,27 @@ pub fn decode(text: &str) -> Option<StudioPreset> {
     sanitize(&mut preset);
     preset.validate().ok()?;
     Some(preset)
+}
+
+#[test]
+fn recovered_captions_are_disarmed_and_private() {
+    let mut snapshot =
+        openmix_core::StudioEngine::new(openmix_core::ProductionSettings::default()).snapshot();
+    snapshot.captions.config = openmix_core::CaptionConfig {
+        enabled: true,
+        allow_remote_stt: true,
+        stt_endpoint_url: "https://secret@example.org/".into(),
+        stt_command_path: "secret-cli".into(),
+        stt_model_path: "secret-model".into(),
+        ..Default::default()
+    };
+    let text = encode(&snapshot).unwrap();
+    assert!(!text.contains("secret"));
+    let config = decode(&text).unwrap().captions;
+    assert!(!config.enabled && !config.allow_remote_stt);
+    assert!(
+        config.stt_endpoint_url.is_empty()
+            && config.stt_command_path.is_empty()
+            && config.stt_model_path.is_empty()
+    );
 }

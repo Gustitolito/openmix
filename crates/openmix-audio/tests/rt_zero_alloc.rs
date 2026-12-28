@@ -69,6 +69,7 @@ fn rt_zero_alloc_process_block() {
         rack: active_dsp(),
     })
     .unwrap();
+    let mut caption = ctl.attach_input_sink(sources[0].input_id()).unwrap();
     let (sink, _consumer) = ctl.attach_bus_sink(AudioBusId::Master).unwrap();
     let mut mix_minus: [_; 4] = std::array::from_fn(|i| {
         ctl.attach_mix_minus_tap(AudioBusId::Master, sources[i].input_id())
@@ -114,11 +115,14 @@ fn rt_zero_alloc_process_block() {
         total.0 += a;
         total.1 += d;
         assert!(left.iter().all(|v| v.is_finite()));
+        assert_eq!(caption.pop_stereo_interleaved(&mut return_pcm), BLOCK);
         for tap in &mut mix_minus {
             assert_eq!(tap.pop_stereo_interleaved(&mut return_pcm), BLOCK);
             assert!(return_pcm.iter().all(|sample| sample.is_finite()));
         }
     }
+    drop(caption);
+    ctl.detach_input_sink(sources[0].input_id()).unwrap();
     drop(mix_minus);
     COUNTS.with(|c| c.set(Some((0, 0))));
     graph.process_block(&mut left, &mut right);
@@ -126,5 +130,5 @@ fn rt_zero_alloc_process_block() {
     total.0 += a;
     total.1 += d;
     assert_eq!(total, (0, 0));
-    assert_eq!(ctl.reclaim_retired(), 7);
+    assert_eq!(ctl.reclaim_retired(), 8);
 }

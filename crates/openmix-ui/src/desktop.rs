@@ -237,6 +237,8 @@ pub fn spawn_file_dialog_in(
                 FileDialogKind::SelectMediaFile
                 | FileDialogKind::SelectImageOrFolder
                 | FileDialogKind::SelectAudioFile
+                | FileDialogKind::SelectCaptionCli
+                | FileDialogKind::SelectCaptionModel
                 | FileDialogKind::RelinkMedia {
                     directory: false, ..
                 } => dialog.pick_file(),

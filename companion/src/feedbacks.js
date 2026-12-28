@@ -569,5 +569,14 @@ export function getFeedbackDefinitions(state) {
 		}
 	}
 
+	if (state.hasCapability('live_captions')) {
+		feedbacks.captions_active = {
+			type: 'boolean', name: 'Captions: Active',
+			description: 'Highlights while live captions are enabled.',
+			defaultStyle: { bgcolor: COLORS.GREEN, color: COLORS.WHITE }, options: [],
+			callback: () => state.captions.enabled,
+		}
+	}
+
 	return feedbacks
 }

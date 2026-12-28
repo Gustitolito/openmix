@@ -194,6 +194,12 @@ impl Preflight {
                     probes::assess(&snapshot, &outputs, job.deadline, &job.stop);
                 if !probes::timed_out(job.deadline, &job.stop) {
                     checks.extend(iso_bus_checks(&snapshot, &outputs, audio.as_ref()));
+                    if !openmix_video::captions::stt::available(&snapshot.captions.config) {
+                        checks.push(Check::new(
+                            CheckCode::CaptionSttUnavailable,
+                            CheckTarget::Captions,
+                        ));
+                    }
                     checks.extend(plugin_checks(&snapshot, &outputs, &plugins));
                 }
                 let checks = checks.into();
@@ -479,7 +485,8 @@ fn find_matches(
 }
 
 pub(crate) fn inputs_changed(previous: &StudioSnapshot, next: &StudioSnapshot) -> bool {
-    previous.production != next.production
+    previous.captions.config != next.captions.config
+        || previous.production != next.production
         || previous.replay.config != next.replay.config
         || previous.outputs.dual_canvas.enabled != next.outputs.dual_canvas.enabled
         || previous.outputs.external.source != next.outputs.external.source

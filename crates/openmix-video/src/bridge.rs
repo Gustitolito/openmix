@@ -85,6 +85,9 @@ pub trait AudioBridgeFactory: Send + Sync + std::fmt::Debug {
     ) -> Option<Box<dyn AudioIngestStream>>;
 
     /// Allocates/attaches an `AudioBusConsumer` tap (`up to MAX_SINKS_PER_BUS = 4` in `SPEC-05` §2.4) for `bus`.
+    fn attach_input_tap(&self, _input: InputId) -> Option<Box<dyn AudioBusTap>> {
+        None
+    }
     fn attach_bus_tap(&self, bus: AudioBusId) -> Option<Box<dyn AudioBusTap>>;
 
     fn attach_mix_minus_tap(

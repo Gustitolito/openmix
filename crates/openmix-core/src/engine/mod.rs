@@ -7,6 +7,7 @@ mod history;
 mod outputs;
 
 pub use history::MAX_UNDO_DEPTH;
+mod captions;
 mod overlays;
 mod playback;
 mod rack;
@@ -36,6 +37,8 @@ use crate::snapshot::StudioSnapshot;
 use self::tx::Tx;
 
 /// Outcome of routing a command to one handler group.
+// Keep routing by value: boxing would allocate once per unmatched handler.
+#[allow(clippy::large_enum_variant)]
 enum Dispatch {
     Handled,
     Unhandled(CoreCommand),
@@ -206,7 +209,11 @@ impl StudioEngine {
         }
         let before = Before::capture(&self.state);
         let mut tx = Tx::default();
-        let runtime_report = matches!(cmd, CoreCommand::ReportReplayRuntime { .. });
+        let runtime_report = matches!(
+            cmd,
+            CoreCommand::ReportReplayRuntime { .. }
+                | CoreCommand::ReportCaptionRuntimeStatus { .. }
+        );
         let action = cmd.config_history_action();
         let checkpoint = action.map(|_| self.config_checkpoint());
         let applying_history = matches!(cmd, CoreCommand::Undo | CoreCommand::Redo);
@@ -310,7 +317,8 @@ impl StudioEngine {
 
     /// Routes a non-`Tick` command to its handler group (`Tick` is handled by `apply`).
     fn dispatch(&mut self, cmd: CoreCommand, tx: &mut Tx) -> Result<(), CoreError> {
-        const ROUTES: [Route; 12] = [
+        const ROUTES: [Route; 13] = [
+            StudioEngine::dispatch_captions,
             StudioEngine::dispatch_ecosystem,
             StudioEngine::dispatch_replay,
             StudioEngine::dispatch_rundown,
@@ -352,6 +360,7 @@ impl StudioEngine {
         if self.config.simulate_playback_on_tick {
             self.tick_playback(dt_us, &mut tx);
         }
+        self.tick_captions(&mut tx);
         self.tick_rundown(dt_us, &mut tx);
         self.commit(tx, &before)
     }

@@ -37,7 +37,7 @@ fn title_error(reason: &str) -> VideoError {
     }
 }
 
-fn parse_tree(svg: &str) -> Result<usvg::Tree, VideoError> {
+pub(crate) fn parse_tree(svg: &str) -> Result<usvg::Tree, VideoError> {
     static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
     let fontdb = FONTS.get_or_init(|| {
         let mut fonts = usvg::fontdb::Database::new();

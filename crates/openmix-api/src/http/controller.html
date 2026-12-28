@@ -52,6 +52,9 @@ button[aria-pressed="true"] { border-color: var(--amber); background: #473618; c
 @media (prefers-reduced-motion: reduce) { #ftb { animation: none !important; } }
 main { display: grid; grid-template-columns: minmax(0, 1fr); gap: .85rem; align-items: start; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: .7rem; padding: .8rem; min-width: 0; }
+.caption-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); gap: .45rem; }
+.caption-controls input { min-width: 0; width: 100%; min-height: 44px; padding: .5rem; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: .4rem; }
+#captions-status[data-state="live"] { background: var(--green); }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .7rem; }
 h1, h2, p { margin: 0; }
 h2 { font-size: 1rem; }
@@ -255,6 +258,15 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
     <button type="button" data-view="ptz" data-text="ptz" aria-controls="ptz" aria-pressed="false">PTZ</button>
     <button type="button" data-view="rundown" data-text="runTitle" aria-controls="rundown" aria-pressed="false">Show rundown</button>
   </nav>
+  <section class="panel" id="captions" aria-labelledby="captions-title">
+    <div class="section-head"><h2 id="captions-title" data-text="captionsTitle">Live Captions</h2><span class="status" id="captions-status">OFF</span></div>
+    <div class="caption-controls">
+      <button type="button" id="captions-toggle" data-text="captionsEnabled" disabled>Enable captions</button>
+      <button type="button" id="captions-clear" data-text="captionsClear" disabled>Clear</button>
+      <input id="captions-text" data-text-placeholder="captionsLiveText" placeholder="Live text" maxlength="512" disabled>
+      <button type="button" id="captions-send" data-text="captionsSend" disabled>Send</button>
+    </div>
+  </section>
   <section class="panel" id="switcher" aria-labelledby="switcher-title">
     <div class="section-head">
       <h2 id="switcher-title" data-text="switcher">Switcher</h2>
@@ -557,6 +569,19 @@ function renderOutputs() {
     control.disabled = !online();
     pressed(control, Boolean(studio && active(studio.outputs)));
   }
+}
+function renderCaptions() {
+  const available = Boolean(studio?.captions) || Boolean(studio?.capabilities?.includes?.('live_captions'));
+  const active = Boolean(studio?.captions?.config?.enabled);
+  const ready = online() && available;
+  const status = $('captions-status');
+  status.textContent = active ? 'CC ' + t('active') : t('off');
+  status.dataset.state = active ? 'live' : 'off';
+  $('captions-toggle').disabled = !ready;
+  $('captions-clear').disabled = !ready;
+  $('captions-text').disabled = !ready;
+  $('captions-send').disabled = !ready;
+  pressed($('captions-toggle'), active);
 }
 function effectName(effect) {
   if (effect === 'Cut') return t('cut');
@@ -1311,6 +1336,7 @@ function renderSnapshot() {
   if (studio && ((!sources.length && studio.data_sources?.length) || (titleViews.size && !templates))) loadSources();
   $('empty').hidden = !studio || ordered.length > 0;
   renderOutputs();
+  renderCaptions();
   renderSwitcher();
   renderMeters();
 }
@@ -1678,6 +1704,7 @@ function localize() {
   decimal = numbers(1);
   hundredths = numbers(2);
   for (const item of document.querySelectorAll('[data-text]')) item.textContent = t(item.dataset.text);
+  for (const item of document.querySelectorAll('[data-text-placeholder]')) item.placeholder = t(item.dataset.textPlaceholder);
   for (const { control, description } of transports) {
     if (description === 'stream') control.textContent = t(description);
     label(control, t(description));
@@ -1703,12 +1730,20 @@ function localize() {
   renderPtz();
   renderRundown();
   renderVirtualCamera();
+  renderCaptions();
   for (const strip of strips.values()) {
     localizeStrip(strip);
     renderDb(strip);
   }
   for (const card of inputCards.values()) localizeMeter(card.peaks);
 }
+$('captions-toggle').onclick = () => run('ToggleCaptions', {}, () => requestRefresh());
+$('captions-clear').onclick = () => run('ClearCaptions', {}, () => requestRefresh());
+$('captions-send').onclick = () => {
+  const text = $('captions-text').value.trim();
+  if (text && run('PushCaptionText', { Value: text }, () => requestRefresh())) $('captions-text').value = '';
+};
+$('captions-text').onkeydown = (event) => { if (event.key === 'Enter') { event.preventDefault(); $('captions-send').click(); } };
 $('language').onchange = () => {
   const selected = $('language').value;
   lang = Object.hasOwn(labels, selected) ? selected : 'en';

@@ -81,6 +81,8 @@ pub(crate) enum Command {
     Attach(SlotIndex, Box<InputStrip>),
     Bind(SlotIndex, Box<Ingest>),
     Detach(SlotIndex),
+    AddInputSink(SlotIndex, BusSink),
+    RemoveInputSink(SlotIndex),
     AddSink(usize, usize, BusSink),
     AddMixMinusSink(usize, usize, SlotIndex, BusSink),
     RemoveSink(usize, usize),
@@ -404,6 +406,7 @@ impl Matrix {
 
 #[derive(Debug)]
 pub(crate) struct InputStrip {
+    sink: Option<BusSink>,
     id: InputId,
     pub(crate) ingest: Option<Box<Ingest>>,
     controls: LevelsAndGain,
@@ -433,6 +436,7 @@ impl InputStrip {
         );
         Self {
             id,
+            sink: None,
             ingest: None,
             controls: LevelsAndGain::new(p.strip, t),
             params: p,
@@ -557,6 +561,9 @@ impl InputStrip {
             );
         }
         let pre = self.controls.pre(raw, t);
+        if let Some(sink) = &mut self.sink {
+            sink.push(pre);
+        }
         self.pre.tick(pre, 0.0, m, false);
         let (y, comp) = self.dsp.tick(pre);
         let (y, lim) = self.dsp.limiter.tick(y);
@@ -791,6 +798,20 @@ impl AudioGraph {
             self.held_reclaim = Some(value);
         }
     }
+    fn update_input_sink(&mut self, slot: SlotIndex, sink: Option<BusSink>) {
+        let old = if let Some(strip) = &mut self.slots[usize::from(slot.0)] {
+            // A replacement tap may have arrived before the old consumer retired.
+            if sink.is_none() && !strip.sink.as_ref().is_some_and(BusSink::is_abandoned) {
+                return;
+            }
+            std::mem::replace(&mut strip.sink, sink)
+        } else {
+            sink
+        };
+        if let Some(old) = old {
+            self.recycle(Reclaimed::Sink(old));
+        }
+    }
     fn drain(&mut self) {
         if let Some(value) = self.held_reclaim.take() {
             self.recycle(value);
@@ -843,6 +864,8 @@ impl AudioGraph {
                         }
                     }
                 }
+                Command::AddInputSink(slot, sink) => self.update_input_sink(slot, Some(sink)),
+                Command::RemoveInputSink(slot) => self.update_input_sink(slot, None),
                 Command::AddSink(bus, index, sink) => {
                     if let Some(old) = self.sinks(bus)[index].replace(sink) {
                         self.recycle(Reclaimed::Sink(old));

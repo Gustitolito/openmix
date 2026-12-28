@@ -342,12 +342,27 @@ impl AudioBridgeFactory for AudioBridge {
         }
     }
 
+    fn attach_input_tap(&self, input: InputId) -> Option<Box<dyn AudioBusTap>> {
+        let session = self.session.load_full();
+        let consumer = session
+            .engine
+            .lock()
+            .controller()
+            .attach_input_sink(input)
+            .ok()?;
+        Some(Box::new(BusTap {
+            consumer,
+            detach: None,
+            _input: Some(InputDetach(input, Arc::downgrade(&session))),
+        }))
+    }
     fn attach_bus_tap(&self, bus: AudioBusId) -> Option<Box<dyn AudioBusTap>> {
         let session = self.session.load_full();
         let tap = session.engine.lock().controller().attach_bus_sink(bus);
         match tap {
             Ok((id, consumer)) => Some(Box::new(BusTap {
                 consumer,
+                _input: None,
                 detach: Some((id, Arc::downgrade(&session))),
             })),
             Err(error) => {
@@ -372,6 +387,7 @@ impl AudioBridgeFactory for AudioBridge {
         match tap {
             Ok(consumer) => Some(Box::new(BusTap {
                 consumer,
+                _input: None,
                 detach: None,
             })),
             Err(error) => {
@@ -407,8 +423,19 @@ impl AudioIngestStream for Ingest {
 }
 
 #[derive(Debug)]
+struct InputDetach(InputId, Weak<Session>);
+impl Drop for InputDetach {
+    fn drop(&mut self) {
+        if let Some(session) = self.1.upgrade() {
+            let _ = session.engine.lock().controller().detach_input_sink(self.0);
+        }
+    }
+}
+#[derive(Debug)]
 struct BusTap {
     consumer: AudioBusConsumer,
+    // Fields drop in order. The renderer checks abandonment before detaching.
+    _input: Option<InputDetach>,
     detach: Option<(u16, Weak<Session>)>,
 }
 

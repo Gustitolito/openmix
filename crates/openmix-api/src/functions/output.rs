@@ -18,18 +18,15 @@ pub(super) fn commands(r: &Resolve<'_>) -> Result<Vec<C>, ApiError> {
     let name = r.name;
     let state = &r.snapshot.outputs;
     Ok(vec![match name {
-        "SetDualCanvasEnabled"
+        "SetCaptionsEnabled"
+        | "ToggleCaptions"
+        | "ClearCaptions"
+        | "PushCaptionText"
+        | "SetDualCanvasEnabled"
         | "ToggleDualCanvas"
         | "SetDualCanvasProgram"
-        | "SetDualCanvasSafeArea" => dual_canvas(r)?,
-        "SetMultiviewLayout" => {
-            let layout = openmix_core::MultiviewLayout::ALL
-                .into_iter()
-                .find(|layout| format!("{layout:?}").eq_ignore_ascii_case(r.value.trim()))
-                .ok_or_else(|| ApiError::invalid("Value", "expected a MultiView layout name"))?;
-            C::SetMultiviewLayout { layout }
-        }
-
+        | "SetDualCanvasSafeArea"
+        | "SetMultiviewLayout" => display_command(r)?,
         _ if name.ends_with("Recording") => C::SetRecording {
             active: active(name, state.recording.active),
         },
@@ -117,15 +114,31 @@ pub(super) fn commands(r: &Resolve<'_>) -> Result<Vec<C>, ApiError> {
     }])
 }
 
-fn dual_canvas(r: &Resolve<'_>) -> Result<C, ApiError> {
+fn display_command(r: &Resolve<'_>) -> Result<C, ApiError> {
     let state = &r.snapshot.outputs;
     Ok(match r.name {
+        "SetMultiviewLayout" => {
+            let layout = openmix_core::MultiviewLayout::ALL
+                .into_iter()
+                .find(|layout| format!("{layout:?}").eq_ignore_ascii_case(r.value.trim()))
+                .ok_or_else(|| ApiError::invalid("Value", "expected a MultiView layout name"))?;
+            C::SetMultiviewLayout { layout }
+        }
+
+        "SetCaptionsEnabled" => C::SetCaptionsEnabled {
+            enabled: enabled_value(r.value)?,
+        },
+        "ToggleCaptions" => C::SetCaptionsEnabled {
+            enabled: !r.snapshot.captions.config.enabled,
+        },
+        "ClearCaptions" => C::ClearCaptions,
+        "PushCaptionText" => C::PushCaptionText {
+            text: r.value.to_owned(),
+            is_final: true,
+            speaker: Some(r.params.selected_name.clone()),
+        },
         "SetDualCanvasEnabled" => C::SetDualCanvasEnabled {
-            enabled: match r.value.trim().to_ascii_lowercase().as_str() {
-                "true" | "1" | "on" => true,
-                "false" | "0" | "off" => false,
-                _ => return Err(ApiError::invalid("Value", "expected a boolean")),
-            },
+            enabled: enabled_value(r.value)?,
         },
         "ToggleDualCanvas" => C::SetDualCanvasEnabled {
             enabled: !state.dual_canvas.enabled,
@@ -227,4 +240,12 @@ impl ApiDispatcher {
             }
         }
     }
+}
+
+fn enabled_value(value: &str) -> Result<bool, ApiError> {
+    Ok(match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "on" => true,
+        "false" | "0" | "off" => false,
+        _ => return Err(ApiError::invalid("Value", "expected a boolean")),
+    })
 }

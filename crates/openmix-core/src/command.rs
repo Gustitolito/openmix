@@ -29,6 +29,22 @@ use crate::visual::{
 /// All studio state mutations pass through `CoreCommand`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CoreCommand {
+    SetCaptionConfig {
+        config: crate::CaptionConfig,
+    },
+    SetCaptionsEnabled {
+        enabled: bool,
+    },
+    PushCaptionText {
+        text: String,
+        is_final: bool,
+        speaker: Option<String>,
+    },
+    ClearCaptions,
+    ReportCaptionRuntimeStatus {
+        stt_status: crate::CaptionSttStatus,
+        cea608_packets_emitted: Option<u64>,
+    },
     SetExternalOutputSource {
         source: crate::OutputRoutingSource,
     },

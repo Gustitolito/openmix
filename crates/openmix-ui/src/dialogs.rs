@@ -1,6 +1,7 @@
 mod add;
 mod browser;
 mod call;
+mod captions;
 mod data;
 mod output;
 pub(crate) mod preflight;
@@ -36,6 +37,7 @@ impl StudioApp {
             return;
         };
         let title = match modal {
+            ActiveModal::Captions => Message::CaptionsTitle,
             ActiveModal::Trim => Message::TrimTitle,
             ActiveModal::Rundown => Message::RunTitle,
             ActiveModal::Preflight => Message::PreflightTitle,
@@ -95,6 +97,9 @@ impl StudioApp {
                     });
             });
         if !open {
+            if matches!(modal, ActiveModal::Captions) {
+                self.caption_draft = None;
+            }
             self.state.open_modal = None;
             self.state.modal_key_capture_active = false;
             if matches!(
@@ -130,6 +135,7 @@ impl StudioApp {
     fn modal_body(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, modal: ActiveModal) {
         match modal {
             ActiveModal::Trim => self.trim_panel(ui, snapshot),
+            ActiveModal::Captions => self.captions_panel(ui, snapshot),
             ActiveModal::Rundown => self.rundown_panel(ui, snapshot),
             ActiveModal::Preflight => self.preflight_panel(ui, snapshot),
             ActiveModal::ConfirmInterrupt | ActiveModal::ProtectedInput => {

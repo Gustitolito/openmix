@@ -1598,5 +1598,36 @@ export function getActionDefinitions(controller) {
 		}
 	}
 
+	// --- Optional v1.5.0 extension: Live Captions (#38) ---
+	if (state.hasCapability('live_captions')) {
+		actions.captions_toggle = {
+			name: 'Captions: Toggle',
+			description: 'Toggles live captions on Program and configured vertical output.',
+			options: [],
+			callback: async () => runFn('ToggleCaptions', {}, { refreshAfter: true }),
+		}
+		actions.captions_set_enabled = {
+			name: 'Captions: Set Enabled',
+			description: 'Explicitly enables or disables live captions.',
+			options: [{ type: 'dropdown', id: 'enabled', label: 'Enabled', default: 'true', choices: [
+				{ id: 'true', label: 'Enable' }, { id: 'false', label: 'Disable' },
+			] }],
+			callback: async (event) => runFn('SetCaptionsEnabled', { Value: event.options.enabled }, { refreshAfter: true }),
+		}
+		actions.captions_push_text = {
+			name: 'Captions: Push Live Text',
+			description: 'Publishes final live caption text; speaker is optional.',
+			options: [
+				{ type: 'textinput', id: 'text', label: 'Caption text', default: '', useVariables: true },
+				{ type: 'textinput', id: 'speaker', label: 'Speaker (optional)', default: '', useVariables: true },
+			],
+			callback: async (event) => runFn('PushCaptionText', { Value: event.options.text, SelectedName: event.options.speaker }, { refreshAfter: true }),
+		}
+		actions.captions_clear = {
+			name: 'Captions: Clear', description: 'Clears active and interim captions immediately.', options: [],
+			callback: async () => runFn('ClearCaptions', {}, { refreshAfter: true }),
+		}
+	}
+
 	return actions
 }

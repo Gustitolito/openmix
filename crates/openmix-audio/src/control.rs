@@ -833,6 +833,22 @@ impl AudioController {
         Ok(producer)
     }
 
+    pub fn attach_input_sink(&mut self, input: InputId) -> Result<AudioBusConsumer, AudioError> {
+        let slot = SlotIndex(self.state.index(input)? as u16);
+        self.reclaim_retired();
+        let (sink, consumer) = BusSink::pair(AudioBusId::Master, self.config.sample_rate);
+        self.commands
+            .push(Command::AddInputSink(slot, sink))
+            .map_err(|_| AudioError::CommandQueueFull)?;
+        Ok(consumer)
+    }
+    /// Call after dropping the tap consumer.
+    pub fn detach_input_sink(&mut self, input: InputId) -> Result<(), AudioError> {
+        let slot = SlotIndex(self.state.index(input)? as u16);
+        self.commands
+            .push(Command::RemoveInputSink(slot))
+            .map_err(|_| AudioError::CommandQueueFull)
+    }
     pub fn attach_bus_sink(
         &mut self,
         bus: AudioBusId,

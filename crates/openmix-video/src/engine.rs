@@ -925,6 +925,9 @@ struct ActiveRecording {
     sink: RecordingSink,
     route: OutputRoutingSource,
     audio: Vec<BusReader>,
+    sidecars: crate::captions::sidecar::RecordingSidecars,
+    last_caption_cue: u64,
+    caption_feed: Option<crate::captions::ts_inject::CaptionFeed>,
 }
 
 struct ActiveExternal {
@@ -933,6 +936,29 @@ struct ActiveExternal {
     route: OutputRoutingSource,
     audio: BusReader,
     sink: Box<dyn VideoSink>,
+}
+
+fn caption_feed_config(
+    snapshot: &StudioSnapshot,
+) -> Option<crate::captions::ts_inject::CaptionFeedConfig> {
+    let config = &snapshot.captions.config;
+    if !(config.enabled && config.closed_captions_enabled) {
+        return None;
+    }
+    let channel = crate::captions::cea::Cea608Channel::try_from(config.cea608_channel).ok()?;
+    let mode = match config.cea608_mode {
+        openmix_core::ClosedCaptionMode::RollUp2 => crate::captions::cea::Cea608Mode::RollUp2,
+        openmix_core::ClosedCaptionMode::RollUp3 => crate::captions::cea::Cea608Mode::RollUp3,
+        openmix_core::ClosedCaptionMode::RollUp4 => crate::captions::cea::Cea608Mode::RollUp4,
+        openmix_core::ClosedCaptionMode::PopOn => crate::captions::cea::Cea608Mode::PopOn,
+    };
+    let fps_at_least_50 = u64::from(snapshot.production.frame_rate.num)
+        >= 50 * u64::from(snapshot.production.frame_rate.den);
+    Some(crate::captions::ts_inject::CaptionFeedConfig::new(
+        channel,
+        mode,
+        fps_at_least_50,
+    ))
 }
 
 impl ActiveExternal {
@@ -957,6 +983,7 @@ impl ActiveExternal {
     }
 }
 struct Coordinator {
+    stt: crate::captions::stt::Worker,
     registry: crate::plugins::PluginRegistry,
     plugin_scan: Option<JoinHandle<crate::plugins::PluginRegistry>>,
     ptz: crate::ptz::PtzController,
@@ -1002,6 +1029,10 @@ struct Coordinator {
     calls: Option<CallManager>,
     call_encoders: Arc<CallReturnEncoders>,
     call_frame_phase: u64,
+    caption_config: Option<crate::captions::ts_inject::CaptionFeedConfig>,
+    last_caption_feed_cue: u64,
+    last_caption_feed_revision: u64,
+    caption_packets: u64,
 }
 
 struct DeviceDiscovery {
@@ -1019,12 +1050,14 @@ impl Coordinator {
         stop: Arc<AtomicBool>,
     ) -> Self {
         let backend = FfmpegCliBackend::new(builder.ffmpeg);
-        let streams = StreamSinkManager::new(
+        let mut streams = StreamSinkManager::new(
             backend.clone(),
             snapshot.production.clone(),
             builder.core.clone(),
             Some(events.clone()),
         );
+        let caption_config = caption_feed_config(snapshot);
+        streams.set_caption_config(caption_config);
         let audio_relay = Arc::new(crate::iso_audio::InputAudioRelay::default());
         let replay = crate::replay::ReplayCoordinator::new();
         let registry = crate::plugins::PluginRegistry::with_defaults(
@@ -1060,6 +1093,7 @@ impl Coordinator {
             context,
             replay,
             mode: builder.clock_mode,
+            stt: crate::captions::stt::Worker::default(),
             ptz: crate::ptz::PtzController::new(builder.core.clone()),
             core: builder.core,
             compositor: builder.compositor,
@@ -1098,6 +1132,10 @@ impl Coordinator {
             calls: None,
             call_encoders: Arc::default(),
             call_frame_phase: 0,
+            caption_config,
+            last_caption_feed_cue: 0,
+            last_caption_feed_revision: 0,
+            caption_packets: 0,
         }
     }
 
@@ -1419,11 +1457,16 @@ impl Coordinator {
             self.core.clone(),
             Some(self.context.events.clone()),
         );
+        self.streams.set_caption_config(self.caption_config);
     }
 
     fn sync_snapshot(&mut self, snapshot: &Arc<StudioSnapshot>, clock: &mut MasterClock) {
         let new_session = self.session_revision != snapshot.session_revision;
         if new_session {
+            self.last_caption_feed_cue = 0;
+            self.caption_packets = 0;
+            self.last_caption_feed_revision = 0;
+            self.streams.clear_caption_cues();
             if let Some(sink) = &self.compositor {
                 for channel in openmix_core::ReplayChannel::ALL {
                     sink.clear_input(channel.quad_surface_id());
@@ -1439,10 +1482,29 @@ impl Coordinator {
             self.reconfigure(&snapshot.production);
             *clock = MasterClock::new(snapshot.production.frame_rate, self.mode);
         }
+        let captions = caption_feed_config(snapshot);
+        if self.caption_config != captions {
+            self.caption_config = captions;
+            self.streams.set_caption_config(captions);
+            if let Some(config) = captions {
+                for feed in self
+                    .recording
+                    .iter()
+                    .flatten()
+                    .filter_map(|rec| rec.caption_feed.as_ref())
+                {
+                    feed.lock().configure(config);
+                }
+            } else {
+                self.clear_embedded();
+            }
+        }
         self.sync_external_config(snapshot);
         self.ptz.sync(snapshot);
         self.sync_calls(snapshot);
         self.sync_sources(snapshot, new_session);
+        self.stt
+            .sync(snapshot, self.context.audio.as_ref(), self.core.as_ref());
         self.session_revision = snapshot.session_revision;
         self.active_snapshot = Some(snapshot.clone());
     }
@@ -1756,7 +1818,10 @@ impl Coordinator {
                     .chain(config.additional_audio_buses.iter().copied())
                     .map(|bus| BusReader::new(bus, self.context.audio.as_ref()))
                     .collect();
-                match RecordingSink::open_with(
+                let caption_feed = self
+                    .caption_config
+                    .map(crate::captions::ts_inject::CaptionFeedConfig::feed);
+                match RecordingSink::open_with_captions(
                     config,
                     &snapshot.production,
                     self.context.backend.clone(),
@@ -1764,10 +1829,23 @@ impl Coordinator {
                     Some(self.context.events.clone()),
                     index == 1,
                     None,
+                    caption_feed.clone(),
                 ) {
                     Ok(mut sink) => {
                         sink.set_shutdown_signal(self.stop.clone());
-                        self.recording[index] = Some(ActiveRecording { sink, route, audio });
+                        self.recording[index] = Some(ActiveRecording {
+                            sink,
+                            route,
+                            audio,
+                            sidecars: crate::captions::sidecar::RecordingSidecars::default(),
+                            last_caption_cue: snapshot
+                                .captions
+                                .runtime
+                                .recent_cues
+                                .last()
+                                .map_or(0, |cue| cue.id),
+                            caption_feed,
+                        });
                     }
                     Err(_) if index == 0 => {
                         self.report(CoreCommand::SetRecording { active: false });
@@ -2050,6 +2128,8 @@ impl Coordinator {
             tick.missed_ticks.saturating_add(1).min(120),
             &snapshot.outputs.iso_recorder.selected_inputs,
         );
+        self.flush_caption_sidecars(snapshot);
+        self.publish_caption_feed(snapshot);
         let disk_full = self
             .recording
             .iter_mut()
@@ -2062,6 +2142,121 @@ impl Coordinator {
         if self.iso.check_disks() {
             self.stop_iso(GRACEFUL_DRAIN_TIMEOUT);
             self.report(CoreCommand::SetIsoRecorder { active: false });
+        }
+    }
+
+    fn clear_embedded(&mut self) {
+        self.streams.clear_caption_cues();
+        for feed in self
+            .recording
+            .iter()
+            .flatten()
+            .filter_map(|rec| rec.caption_feed.as_ref())
+        {
+            feed.lock().clear();
+        }
+    }
+
+    fn publish_caption_feed(&mut self, snapshot: &StudioSnapshot) {
+        let r = &snapshot.captions.runtime;
+        if self.last_caption_feed_revision == r.revision {
+            return;
+        }
+        self.last_caption_feed_revision = r.revision;
+        let last = self.last_caption_feed_cue;
+        self.last_caption_feed_cue = r.recent_cues.last().map_or(last, |cue| cue.id);
+        if self.caption_config.is_none() {
+            return;
+        }
+        if r.active_lines.is_empty() {
+            self.clear_embedded();
+            return;
+        }
+        for cue in r.recent_cues.iter().filter(|cue| cue.id > last) {
+            let text = cue.display_text();
+            self.streams.push_caption_cue(&text);
+            if !snapshot.outputs.recording.paused {
+                for feed in self
+                    .recording
+                    .iter()
+                    .flatten()
+                    .filter_map(|rec| rec.caption_feed.as_ref())
+                {
+                    feed.lock().push_cue(&text);
+                }
+            }
+        }
+    }
+
+    fn flush_caption_sidecars(&mut self, snapshot: &StudioSnapshot) {
+        let state = &snapshot.outputs.recording;
+        for recording in self.recording.iter_mut().flatten() {
+            let last = recording.last_caption_cue;
+            let captions = &snapshot.captions;
+            recording.last_caption_cue = captions
+                .runtime
+                .recent_cues
+                .last()
+                .map_or(last, |cue| cue.id);
+            let format = if captions.config.enabled {
+                captions.config.sidecar_export
+            } else {
+                openmix_core::CaptionSidecarFormat::None
+            };
+            let Some((sidecar, elapsed)) =
+                recording
+                    .sidecars
+                    .select(recording.sink.path(), state.elapsed_ms, format)
+            else {
+                continue;
+            };
+            if state.paused {
+                continue;
+            }
+            for cue in snapshot
+                .captions
+                .runtime
+                .recent_cues
+                .iter()
+                .filter(|cue| cue.id > last)
+            {
+                let age_ms = snapshot.clock_us.saturating_sub(cue.clock_us) / 1000;
+                let start = elapsed.saturating_sub(age_ms);
+                let duration = match snapshot.captions.config.clear_after_ms {
+                    0 => 6000,
+                    d => u64::from(d),
+                };
+                if let Err(error) =
+                    sidecar.write_cue(start, start.saturating_add(duration), &cue.display_text())
+                {
+                    tracing::warn!(%error,"Caption sidecar write failed");
+                    break;
+                }
+            }
+        }
+    }
+
+    fn report_caption_packets(&mut self) {
+        let count = self.streams.caption_packets()
+            + self
+                .recording
+                .iter()
+                .flatten()
+                .filter_map(|rec| rec.caption_feed.as_ref())
+                .map(|feed| feed.lock().take_packets())
+                .sum::<u64>();
+        self.caption_packets = self.caption_packets.saturating_add(count);
+        if let (Some(snapshot), Some(sender)) = (&self.active_snapshot, &self.core) {
+            let runtime = &snapshot.captions.runtime;
+            if self.caption_packets > runtime.cea608_packets_emitted {
+                let _ = sender.try_send_core_in_session(
+                    self.session_revision,
+                    CoreCommand::ReportCaptionRuntimeStatus {
+                        stt_status: runtime.stt_status.clone(),
+                        cea608_packets_emitted: Some(self.caption_packets),
+                    },
+                );
+            }
         }
     }
 
@@ -2194,6 +2389,7 @@ impl Coordinator {
     }
 
     fn publish(&mut self, shared: &EngineShared) {
+        self.report_caption_packets();
         if self.external.is_none() && self.external_requested {
             self.flush_external_failure();
         }

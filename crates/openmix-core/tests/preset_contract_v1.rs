@@ -174,6 +174,7 @@ fn schema_declares_the_serialized_top_level_fields_and_legacy_defaults() {
         channel: OverlayChannel::Channel5,
         ..preset.overlays[0].clone()
     });
+    preset.captions.enabled = true;
     preset.rundown.name = "Studio A".into();
     let serialized = serde_json::to_value(preset).unwrap();
     assert_eq!(serialized["rundown"]["name"], "Studio A");

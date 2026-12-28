@@ -26,7 +26,7 @@ All paths in the HTTP tables are relative to `/api/v1`.
 | `POST /ws-ticket` | Issue a single-use WebSocket ticket. Returns `ticket` and `expires_in_secs` (30). |
 | `GET /ws` | Upgrade to WebSocket. See framing below. |
 
-The `capabilities` array advertises contract support for `switcher`, `overlays`, `extended_overlays`, `audio_mixer`, `recording`, `iso_recording`, `streaming`, `openmix_call`, `fullscreen_outputs`, `web_controller`, `animated_titles`, `live_data_sources`, `instant_replay`, `virtual_camera`, `web_browser`, `ptz`, `media_plugins`, `app_audio`, `multiview_24`, `iso_audio_buses`, `dual_canvas`, `omt_transport` (built-in Open Media Transport inputs and outputs) and `reference_plugins` (the C ABI v1 reference adapters and the `/outputs/external` control). Runtime availability of platform backends is reported by their corresponding endpoints.
+The `capabilities` array advertises contract support for `switcher`, `overlays`, `extended_overlays`, `audio_mixer`, `recording`, `iso_recording`, `streaming`, `openmix_call`, `fullscreen_outputs`, `web_controller`, `animated_titles`, `live_data_sources`, `instant_replay`, `virtual_camera`, `web_browser`, `ptz`, `media_plugins`, `app_audio`, `multiview_24`, `iso_audio_buses`, `dual_canvas`, `live_captions`, `closed_captions_cea608`, `omt_transport` (built-in Open Media Transport inputs and outputs) and `reference_plugins` (the C ABI v1 reference adapters and the `/outputs/external` control). Runtime availability of platform backends is reported by their corresponding endpoints.
 
 Diagnostics returns string fields `app_version` and `api_version`. Its integer fields are `uptime_ms` (monotonic elapsed milliseconds since server startup), `revision`, `clock_us` (studio clock), `input_count`, `ws_clients`, `tcp_clients` and `streaming_active_channels` (connecting, live or reconnecting). `active_program_input` is the Main Program input UUID or null. `recording_active`, `iso_active`, `virtual_camera_active`, `replay_recording` and `replay_playing` are booleans. Replay playback is active when either channel is playing.
 
@@ -243,3 +243,19 @@ Canvas mutations return `ok`, `revision` and `events`. Disabling or resizing a l
 | `ToggleDualCanvas` | None |
 | `SetDualCanvasProgram` | `Input` selector or empty to clear the independent selection. Set `follow_main_program` to false to use it. |
 | `SetDualCanvasSafeArea` | `Value` of `None`, `Reels`, `TikTok`, `Shorts` or `Broadcast9x16` |
+
+## Live captions
+
+Version 1 advertises `live_captions` and `closed_captions_cea608`. Authenticated
+`GET /api/v1/captions` returns `config` and ephemeral `runtime`. Endpoint userinfo,
+query and fragment are omitted from public snapshots. Keep the original URL for edits.
+
+| POST route | JSON body |
+| --- | --- |
+| `/api/v1/captions/config` | Replacement CaptionConfig from preset v1. Missing fields use defaults. |
+| `/api/v1/captions/text` | Required string `text`, optional string `speaker` and boolean `is_final` (defaults to true) |
+| `/api/v1/captions/clear` | Empty |
+
+Commands return `ok`, `revision` and `events`. Named functions are
+`SetCaptionsEnabled` (boolean Value), `ToggleCaptions`, `PushCaptionText`
+(final Value, optional SelectedName speaker) and `ClearCaptions`.

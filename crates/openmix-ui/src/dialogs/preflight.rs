@@ -295,6 +295,7 @@ const fn check_message(code: CheckCode) -> M {
         C::DevicePermissionDenied => M::PreflightDevicePermission,
         C::DeviceUnknown => M::PreflightDeviceUnknown,
         C::AudioBusAvailable => M::PreflightAudioBusAvailable,
+        C::CaptionSttUnavailable => M::CaptionSttUnavailable,
         C::DualCanvasDisabledForRoute => M::DualCanvasDisabledForRoute,
         C::AudioBusUnavailable => M::PreflightAudioBusUnavailable,
         C::DestinationWritable => M::PreflightDiskWritable,
@@ -330,6 +331,7 @@ const fn target_message(target: CheckTarget) -> M {
         T::Ffprobe => M::PreflightFfprobe,
         T::RundownCue => M::RunCue,
         T::ReplayStorage => M::PreflightReplayStorage,
+        T::Captions => M::CaptionsTitle,
         T::Plugin => M::PreflightPlugin,
     }
 }

@@ -1,3 +1,4 @@
+use crate::captions::ts_inject::{CaptionFeed, TsCaptionInjector};
 use std::{
     collections::BTreeMap,
     io::{BufReader, Read, Write},
@@ -126,6 +127,7 @@ pub(crate) trait TransportReader: Send + Sync + std::fmt::Debug {
 #[derive(Debug, Clone)]
 pub(crate) enum EncodeTarget {
     File {
+        captions: Option<CaptionFeed>,
         path: PathBuf,
         container: RecordingContainer,
     },
@@ -291,6 +293,7 @@ struct EncodeJob {
 }
 
 impl EncodeJob {
+    #[allow(clippy::too_many_lines)] // Both encoders share one scoped process and pipe lifetime.
     fn run(
         &self,
         video: &Receiver<CompositorOutputFrame>,
@@ -332,16 +335,47 @@ impl EncodeJob {
             .map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| encoder_error("could not bind audio pipe"))?;
+        let remux = self
+            .caption_feed()
+            .map(|feed| {
+                self.remux_command(selected.1, &listeners)
+                    .map(|cmd| (feed.clone(), cmd))
+            })
+            .transpose()?;
         let mut cmd = self.command(geometry, selected, &listeners)?;
         cmd.stderr(Stdio::piped());
         let mut child = cmd
             .spawn()
             .map_err(|_| encoder_error("ffmpeg executable could not start"))?;
         let stdin = child.stdin.take().expect("piped video");
-        let stdout = child.stdout.take();
+        let mut stdout = child.stdout.take();
+        let remux = if let Some((feed, mut cmd)) = remux {
+            let Ok(process) = cmd.spawn() else {
+                kill_child(&mut child);
+                return Err(encoder_error("caption remuxer failed to start"));
+            };
+            Some((feed, process, stdout.take().expect("TS stdout")))
+        } else {
+            None
+        };
         let stderr = child.stderr.take();
         *self.process.lock() = Some(child);
         thread::scope(|scope| {
+            let mux = remux.map(|(feed, mut process, out)| {
+                let mut pipe = process.stdin.take().expect("remux stdin");
+                let transfer = scope.spawn(move || {
+                    let mut input = TsCaptionInjector::new(BufReader::new(out), feed);
+                    std::io::copy(&mut input, &mut pipe)
+                });
+                scope.spawn(move || {
+                    let result = self.watch_remux(&mut process);
+                    let copy = transfer
+                        .join()
+                        .map_err(|_| encoder_error("caption transfer failed"))?;
+                    result?;
+                    copy.map_err(|_| encoder_error("caption remux pipe closed"))
+                })
+            });
             let output = match (&self.target, stdout) {
                 (EncodeTarget::Transport(reader), Some(out)) => {
                     Some(scope.spawn(move || reader.read(&mut BufReader::new(out))))
@@ -373,6 +407,13 @@ impl EncodeJob {
                 .collect::<Vec<_>>();
             let writer = scope.spawn(move || self.write_video(stdin, first, video, geometry));
             let mut result = self.watch_child(&writer);
+            if result.is_err() {
+                self.cancel.store(true, Ordering::Relaxed);
+            }
+            if let Some(mux) = mux {
+                let mux_result = mux.join().unwrap_or(Err(VideoError::EngineDisconnected));
+                result = result.and(mux_result.map(|_| ()));
+            }
             self.cancel.store(true, Ordering::Relaxed);
             let _ = writer.join();
             for task in pcm {
@@ -430,6 +471,27 @@ impl EncodeJob {
         let _ = pipe.flush();
     }
 
+    fn watch_remux(&self, child: &mut Child) -> Result<(), VideoError> {
+        loop {
+            match child.try_wait() {
+                Ok(Some(exit)) if exit.success() => return Ok(()),
+                Ok(Some(_)) => return Err(encoder_error("caption remuxer failed")),
+                Ok(None)
+                    if !self.cancel.load(Ordering::Relaxed)
+                        && !self
+                            .closed_at
+                            .lock()
+                            .is_some_and(|t| t.elapsed() >= GRACEFUL_DRAIN_TIMEOUT) =>
+                {
+                    thread::sleep(Duration::from_millis(4));
+                }
+                _ => {
+                    kill_child(child);
+                    return Err(encoder_error("caption remuxer aborted"));
+                }
+            }
+        }
+    }
     fn watch_child(&self, writer: &thread::ScopedJoinHandle<'_, ()>) -> Result<(), VideoError> {
         let began = Instant::now();
         loop {
@@ -499,6 +561,41 @@ impl EncodeJob {
             "pipe:0",
         ])
         .stdin(Stdio::piped());
+        if self.caption_feed().is_some() {
+            let video_only = EncoderOptions {
+                audio_tracks: 0,
+                ..self.options.clone()
+            };
+            apply_encoding(&mut cmd, &video_only, selected, geometry)?;
+            cmd.args([
+                "-an",
+                "-f",
+                "mpegts",
+                "-mpegts_flags",
+                "+resend_headers",
+                "-pcr_period",
+                "20",
+                "-muxdelay",
+                "0",
+                "-flush_packets",
+                "1",
+                "pipe:1",
+            ])
+            .stdout(Stdio::piped());
+            return Ok(cmd);
+        }
+        Self::audio_inputs(&mut cmd, listeners)?;
+        apply_encoding(&mut cmd, &self.options, selected, geometry)?;
+        self.destination(&mut cmd, selected.1);
+        Ok(cmd)
+    }
+    fn caption_feed(&self) -> Option<&CaptionFeed> {
+        match &self.target {
+            EncodeTarget::File { captions, .. } => captions.as_ref(),
+            EncodeTarget::Transport(_) => None,
+        }
+    }
+    fn audio_inputs(cmd: &mut Command, listeners: &[TcpListener]) -> Result<(), VideoError> {
         for listener in listeners {
             let addr = listener
                 .local_addr()
@@ -522,7 +619,9 @@ impl EncodeJob {
         for index in 1..=listeners.len() {
             cmd.args(["-map", &format!("{index}:a:0")]);
         }
-        apply_encoding(&mut cmd, &self.options, selected, geometry)?;
+        Ok(())
+    }
+    fn destination(&self, cmd: &mut Command, encoder: &str) {
         for (track, title) in self.options.audio_titles.iter().enumerate() {
             let stream = format!("-metadata:s:a:{track}");
             cmd.args([&stream, &format!("title={title}")]);
@@ -530,8 +629,10 @@ impl EncodeJob {
             cmd.args([&stream, &format!("handler_name={title}")]);
         }
         match &self.target {
-            EncodeTarget::File { path, container } => {
-                if selected.1 == "hevc_videotoolbox" && *container != RecordingContainer::Mkv {
+            EncodeTarget::File {
+                path, container, ..
+            } => {
+                if encoder == "hevc_videotoolbox" && *container != RecordingContainer::Mkv {
                     cmd.args(["-tag:v", "hvc1"]);
                 }
                 match container {
@@ -574,6 +675,34 @@ impl EncodeJob {
                 .stdout(Stdio::piped());
             }
         }
+    }
+    fn remux_command(
+        &self,
+        encoder: &str,
+        listeners: &[TcpListener],
+    ) -> Result<Command, VideoError> {
+        let mut cmd = self.backend.ffmpeg();
+        cmd.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-y",
+            "-probesize",
+            "32768",
+            "-analyzeduration",
+            "1",
+            "-f",
+            "mpegts",
+            "-i",
+            "pipe:0",
+        ])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::null());
+        Self::audio_inputs(&mut cmd, listeners)?;
+        cmd.args(["-c:v", "copy"]);
+        audio_encoding(&mut cmd, &self.options);
+        self.destination(&mut cmd, encoder);
         Ok(cmd)
     }
 }
@@ -713,6 +842,11 @@ fn apply_encoding(
             }
         }
     }
+    audio_encoding(cmd, options);
+    Ok(())
+}
+
+fn audio_encoding(cmd: &mut Command, options: &EncoderOptions) {
     if options.audio_tracks > 0 {
         cmd.args([
             "-c:a",
@@ -728,7 +862,6 @@ fn apply_encoding(
             "200000",
         ]);
     }
-    Ok(())
 }
 
 #[test]
@@ -844,6 +977,7 @@ fn recording_and_streaming_build_lgpl_encoder_commands() {
                     EncodeTarget::Transport(Arc::new(Transport))
                 } else {
                     EncodeTarget::File {
+                        captions: None,
                         path: "recording.mov".into(),
                         container: RecordingContainer::Mov,
                     }
@@ -1004,6 +1138,7 @@ fn encoder_error(reason: &str) -> VideoError {
 
 #[derive(Debug)]
 pub struct RecordingSink {
+    captions: Option<CaptionFeed>,
     config: RecordingConfig,
     pool_options: EncoderOptions,
     backend: FfmpegCliBackend,
@@ -1041,6 +1176,28 @@ impl RecordingSink {
         dual: bool,
         audio_titles: Option<Vec<&'static str>>,
     ) -> Result<Self, VideoError> {
+        Self::open_with_captions(
+            config,
+            production,
+            backend,
+            space,
+            events,
+            dual,
+            audio_titles,
+            None,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn open_with_captions(
+        config: RecordingConfig,
+        production: &ProductionSettings,
+        backend: FfmpegCliBackend,
+        space: Arc<dyn DiskSpace>,
+        events: Option<Sender<VideoEvent>>,
+        dual: bool,
+        audio_titles: Option<Vec<&'static str>>,
+        captions: Option<CaptionFeed>,
+    ) -> Result<Self, VideoError> {
         std::fs::create_dir_all(&config.directory)
             .map_err(|_| recording_error(&config.directory, "directory is not writable"))?;
         let guard = DiskGuard::new(space);
@@ -1057,9 +1214,18 @@ impl RecordingSink {
             audio_bitrate: config.audio_bitrate_kbps,
             events,
         };
-        let writer = open_writer(&backend, &pool_options, &path, config.container);
+        let captions =
+            captions.filter(|_| matches!(config.video.codec, VideoCodec::H264 | VideoCodec::Hevc));
+        let writer = open_writer(
+            &backend,
+            &pool_options,
+            &path,
+            config.container,
+            captions.clone(),
+        );
         let now = Instant::now();
         let sink = Self {
+            captions,
             config,
             sample_offsets: vec![0; pool_options.audio_tracks],
             pool_options,
@@ -1203,6 +1369,7 @@ impl RecordingSink {
             &self.pool_options,
             &self.path,
             self.config.container,
+            self.captions.clone(),
         );
         self.sample_offsets.fill(0);
 
@@ -1280,6 +1447,7 @@ fn open_writer(
     options: &EncoderOptions,
     path: &Path,
     container: RecordingContainer,
+    captions: Option<CaptionFeed>,
 ) -> EncoderWorker {
     EncoderWorker::start(
         backend.clone(),
@@ -1287,6 +1455,7 @@ fn open_writer(
         EncodeTarget::File {
             path: path.to_owned(),
             container,
+            captions,
         },
         ENCODER_VIDEO_QUEUE_CAPACITY,
     )

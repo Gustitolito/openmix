@@ -20,6 +20,11 @@ pub struct StudioEvent {
 /// Every kind of studio state-change notification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum StudioEventKind {
+    CaptionsUpdated,
+    CaptionCuePublished {
+        cue_id: u64,
+        is_final: bool,
+    },
     ConfigHistoryApplied {
         action: String,
         undo: bool,

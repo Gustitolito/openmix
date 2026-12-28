@@ -205,6 +205,8 @@ pub struct ReplayPreset {
 /// Complete persisted studio production.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StudioPreset {
+    #[serde(default, skip_serializing_if = "crate::CaptionConfig::is_default")]
+    pub captions: crate::CaptionConfig,
     #[serde(default)]
     pub replay: ReplayPreset,
     pub metadata: PresetMetadata,
@@ -319,6 +321,7 @@ impl StudioPreset {
                 fullscreen_monitor_1: outputs.fullscreen.monitor_1,
                 fullscreen_monitor_2: outputs.fullscreen.monitor_2,
             },
+            captions: snapshot.captions.config.clone(),
             rundown: (*snapshot.rundown.definition).clone(),
         }
     }
@@ -538,6 +541,22 @@ fn overlay_is_default(overlay: &OverlayPreset) -> bool {
 }
 
 fn visit_floats(preset: &mut StudioPreset, f: &mut FloatVisitor<'_>) -> Result<(), CoreError> {
+    f(
+        "captions.vad_threshold_db",
+        &mut preset.captions.vad_threshold_db,
+    )?;
+    f(
+        "captions.style.background_opacity",
+        &mut preset.captions.style.background_opacity,
+    )?;
+    f(
+        "captions.style.custom_y_pct",
+        &mut preset.captions.style.custom_y_pct,
+    )?;
+    f(
+        "captions.style.safe_margin_pct",
+        &mut preset.captions.style.safe_margin_pct,
+    )?;
     for framing in preset
         .outputs_config
         .dual_canvas
@@ -680,6 +699,7 @@ fn check_ref(ids: &BTreeSet<InputId>, id: InputId) -> Result<(), CoreError> {
 }
 
 fn check_input_refs(preset: &StudioPreset, ids: &BTreeSet<InputId>) -> Result<(), CoreError> {
+    preset.captions.validate(|id| check_ref(ids, id))?;
     preset.replay.config.validate()?;
     if usize::from(preset.replay.selected_bank) >= crate::MAX_REPLAY_BANKS {
         return Err(invalid("invalid replay bank"));
@@ -932,6 +952,7 @@ pub(crate) fn build_state(mut preset: StudioPreset) -> Result<StudioSnapshot, Co
     outputs.fullscreen.monitor_1 = config.fullscreen_monitor_1;
     outputs.fullscreen.monitor_2 = config.fullscreen_monitor_2;
     state.outputs = outputs;
+    state.captions.config = preset.captions;
     state.rundown = crate::RundownState::from_definition(preset.rundown);
     crate::RundownState::refresh_health(&mut state);
     Ok(state)

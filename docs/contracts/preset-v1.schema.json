@@ -42,6 +42,7 @@
     "audio": {"$ref": "#/$defs/AudioControlState"},
     "dynamic_slots": {"$ref": "#/$defs/DynamicSlotsState"},
     "outputs_config": {"$ref": "#/$defs/OutputsConfigPreset"},
+    "captions": {"$ref": "#/$defs/CaptionConfig"},
     "rundown": {
       "$ref": "#/$defs/RundownDefinition",
       "description": "Optional live show rundown definition (alias RundownPreset); defaults to the empty default rundown when omitted and is omitted on serialization when matching RundownDefinition::default()."
@@ -71,6 +72,208 @@
     "AspectFitMode": {
       "type": "string",
       "enum": ["Letterbox", "Cover", "Stretch", "PixelExact"]
+    },
+    "CaptionSourceMode": {
+      "type": "string",
+      "enum": [
+        "LiveText",
+        "LocalHttpStt",
+        "LocalCommandStt"
+      ]
+    },
+    "CaptionAudioSource": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Master"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Bus": {
+              "$ref": "#/$defs/AudioBusId"
+            }
+          },
+          "required": [
+            "Bus"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Input": {
+              "$ref": "#/$defs/InputId"
+            }
+          },
+          "required": [
+            "Input"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "CaptionPosition": {
+      "type": "string",
+      "enum": [
+        "Bottom",
+        "Top",
+        "CustomY"
+      ]
+    },
+    "CaptionAlignment": {
+      "type": "string",
+      "enum": [
+        "Center",
+        "Left",
+        "Right"
+      ]
+    },
+    "ClosedCaptionMode": {
+      "type": "string",
+      "enum": [
+        "RollUp2",
+        "RollUp3",
+        "RollUp4",
+        "PopOn"
+      ]
+    },
+    "CaptionSidecarFormat": {
+      "type": "string",
+      "enum": [
+        "None",
+        "WebVtt",
+        "SubRip"
+      ]
+    },
+    "OpenCaptionStyle": {
+      "type": "object",
+      "properties": {
+        "position": {
+          "$ref": "#/$defs/CaptionPosition"
+        },
+        "custom_y_pct": {
+          "type": "number",
+          "minimum": 0.05,
+          "maximum": 0.95
+        },
+        "alignment": {
+          "$ref": "#/$defs/CaptionAlignment"
+        },
+        "font_size_px": {
+          "type": "integer",
+          "minimum": 16.0,
+          "maximum": 120.0
+        },
+        "max_lines": {
+          "type": "integer",
+          "minimum": 1.0,
+          "maximum": 4.0
+        },
+        "max_chars_per_line": {
+          "type": "integer",
+          "minimum": 16.0,
+          "maximum": 80.0
+        },
+        "text_color": {
+          "type": "string",
+          "pattern": "^#[A-Fa-f0-9]{6}([A-Fa-f0-9]{2})?$"
+        },
+        "background_color": {
+          "type": "string",
+          "pattern": "^#[A-Fa-f0-9]{6}$"
+        },
+        "background_opacity": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "safe_margin_pct": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 0.25
+        }
+      },
+      "additionalProperties": false
+    },
+    "CaptionConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "open_captions_enabled": {
+          "type": "boolean"
+        },
+        "open_captions_vertical": {
+          "type": "boolean"
+        },
+        "closed_captions_enabled": {
+          "type": "boolean"
+        },
+        "source_mode": {
+          "$ref": "#/$defs/CaptionSourceMode"
+        },
+        "audio_source": {
+          "$ref": "#/$defs/CaptionAudioSource"
+        },
+        "language": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9-]{1,16}$"
+        },
+        "stt_endpoint_url": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "allow_remote_stt": {
+          "type": "boolean"
+        },
+        "stt_command_path": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "stt_model_path": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "vad_threshold_db": {
+          "type": "number",
+          "minimum": -70.0,
+          "maximum": -6.0
+        },
+        "chunk_duration_ms": {
+          "type": "integer",
+          "minimum": 500.0,
+          "maximum": 10000.0
+        },
+        "silence_flush_ms": {
+          "type": "integer",
+          "minimum": 150.0,
+          "maximum": 3000.0
+        },
+        "clear_after_ms": {
+          "type": "integer",
+          "minimum": 0.0,
+          "maximum": 60000.0
+        },
+        "style": {
+          "$ref": "#/$defs/OpenCaptionStyle"
+        },
+        "cea608_channel": {
+          "type": "integer",
+          "minimum": 1.0,
+          "maximum": 4.0
+        },
+        "cea608_mode": {
+          "$ref": "#/$defs/ClosedCaptionMode"
+        },
+        "sidecar_export": {
+          "$ref": "#/$defs/CaptionSidecarFormat"
+        }
+      },
+      "additionalProperties": false
     },
     "AudioBusId": {
       "type": "string",

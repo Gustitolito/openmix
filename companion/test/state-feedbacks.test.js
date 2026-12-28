@@ -24,7 +24,8 @@ async function waitUntil(predicate, timeoutMs = 1500) {
 }
 
 test('full state seeding, TCP tally/activator updates, HTTP reconciliation, feedbacks, presets, and variables', async (t) => {
-	const studio = new MockOpenMixStudio({ capabilities: [...createBaseCapabilities(), 'dual_canvas'] })
+	const studio = new MockOpenMixStudio({ capabilities: [...createBaseCapabilities(), 'dual_canvas', 'live_captions'] })
+	studio.snapshot.captions = { config: { enabled: true }, runtime: { active_lines: ['Live', 'text'] } }
 	studio.snapshot.outputs.dual_canvas = { enabled: true, safe_area: 'Reels', program_input: INPUT_1_ID }
 	await studio.start()
 	t.after(() => studio.stop())
@@ -44,6 +45,13 @@ test('full state seeding, TCP tally/activator updates, HTTP reconciliation, feed
 	})
 
 	assert.equal(host.currentStatus, STATUS.Ok)
+	assert.equal(host.evalFeedback('captions_active', {}), true)
+	assert.equal(host.variableValues.captions_enabled, 'true')
+	assert.equal(host.variableValues.captions_live_text, 'Live text')
+	for (const id of ['captions_toggle', 'captions_clear', 'captions_set_enabled', 'captions_push_text']) {
+		assert.ok(host.actions[id])
+	}
+	assert.equal(host.presets.captions_toggle.steps[0].down[0].actionId, 'captions_toggle')
 	assert.equal(host.evalFeedback('dual_canvas_enabled', {}), true)
 	assert.equal(host.variableValues.dual_canvas_safe_area, 'Reels')
 	assert.equal(host.variableValues.dual_canvas_program, INPUT_1_ID)
@@ -204,6 +212,10 @@ test('full state seeding, TCP tally/activator updates, HTTP reconciliation, feed
 			}
 		}
 	}
+	await host.runAction('captions_push_text', { text: 'Hello', speaker: 'Ana' })
+	assert.deepEqual(studio.dispatchedCommands.at(-1).body, {
+		kind: 'function', function: 'PushCaptionText', params: { Value: 'Hello', SelectedName: 'Ana' },
+	})
 })
 
 test('HTTP reconciliation preserves TCP Main tally and reports unskipped cue faults', async (t) => {

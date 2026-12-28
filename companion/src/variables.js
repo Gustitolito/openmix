@@ -94,6 +94,13 @@ export function getVariableDefinitions(state) {
 		)
 	}
 
+	if (state.hasCapability('live_captions')) {
+		defs.push(
+			{ variableId: 'captions_enabled', name: 'Live captions enabled' },
+			{ variableId: 'captions_live_text', name: 'Current live caption text' },
+		)
+	}
+
 	return Object.fromEntries(defs.map(({ variableId, name }) => [variableId, { name }]))
 }
 
@@ -193,6 +200,11 @@ export function computeVariableValues(state) {
 		}
 		values.rundown_show_elapsed = formatDurationMs(rd.showElapsedMs, { alwaysHours: true })
 		values.rundown_show_variance = formatSignedMs(rd.showVarianceMs)
+	}
+
+	if (state.hasCapability('live_captions')) {
+		values.captions_enabled = String(state.captions.enabled)
+		values.captions_live_text = state.captions.liveText
 	}
 
 	return values
