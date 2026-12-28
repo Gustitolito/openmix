@@ -248,10 +248,10 @@ impl StudioEngine {
         }
         let replay_changed = self.state.replay.config != candidate.replay.config;
         let auto_changed = self.state.auto_switch.config != candidate.auto_switch.config;
-        let auto_was_enabled = self.state.auto_switch.config.enabled;
+        let prev_auto = self.state.auto_switch.config.clone();
         self.state = candidate;
         if auto_changed {
-            self.reconcile_auto_switch(auto_was_enabled, tx);
+            self.reconcile_auto_switch(&prev_auto, tx);
         }
         self.timers
             .playback

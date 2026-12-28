@@ -196,6 +196,7 @@ impl StudioEngine {
     /// input still runs its `auto_restart_on_transition` / `auto_play_on_transition`
     /// hooks and the cut still commits (`TransitionCompleted` + `TallyChanged`).
     fn instant_cut(&mut self, mix: MixId, kind: TransitionKind, flip_tbar: bool, tx: &mut Tx) {
+        self.auto_transition[mix.index()] = false;
         let bus = self.mix_mut(mix);
         let old_program = bus.program;
         let new_program = bus.preview;
@@ -222,12 +223,14 @@ impl StudioEngine {
 
     /// Completes the active transition: `program = to`, `preview = from`.
     pub(super) fn finish_active_transition(&mut self, mix: MixId, flip_tbar: bool, tx: &mut Tx) {
+        let auto_origin = std::mem::take(&mut self.auto_transition[mix.index()]);
         let bus = self.mix_mut(mix);
         let Some(transition) = bus.active_transition.take() else {
             return;
         };
         // A timed transition can finish during tick(), outside apply().
-        if bus.program != transition.to || bus.preview != transition.from {
+        // Voice auto-switched transitions never mark the preset dirty.
+        if !auto_origin && (bus.program != transition.to || bus.preview != transition.from) {
             tx.dirty();
         }
         bus.program = transition.to;
@@ -256,6 +259,7 @@ impl StudioEngine {
 
     /// Cancels the active transition without swapping Program/Preview.
     pub(super) fn cancel_active_transition(&mut self, mix: MixId, tx: &mut Tx) {
+        self.auto_transition[mix.index()] = false;
         let bus = self.mix_mut(mix);
         let Some(transition) = bus.active_transition.take() else {
             return;
@@ -350,6 +354,7 @@ impl StudioEngine {
     ) {
         match plan {
             TransitionPlan::Takeover { duration_ms } => {
+                self.auto_transition[mix.index()] = false;
                 let Some(transition) = self.mix_mut(mix).active_transition.as_mut() else {
                     return;
                 };
@@ -390,6 +395,8 @@ impl StudioEngine {
     ) {
         let bus = self.mix_mut(mix);
         let (from, to) = (bus.program, bus.preview);
+        self.auto_transition[mix.index()] = false;
+        let bus = self.mix_mut(mix);
         bus.active_transition = Some(ActiveTransition {
             from,
             to,

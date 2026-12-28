@@ -366,6 +366,9 @@ pub struct AutoSwitchRuntimeState {
 /// Converts a linear RMS into dBFS clamped to `[-120, 0]`.
 #[must_use]
 pub fn rms_to_db(rms: f32) -> f32 {
+    if !rms.is_finite() || rms <= 0.0 {
+        return SILENT_DB;
+    }
     (20.0 * rms.max(1e-6).log10()).clamp(SILENT_DB, 0.0)
 }
 
@@ -405,9 +408,8 @@ impl AutoSwitchMachine {
         self.override_hold
     }
 
-    /// Clears all timers and gates; the manual-override flag survives only when
-    /// `keep_override` is set.
-    pub(crate) fn reset(&mut self, keep_override: bool) {
+    /// Clears all timers, gates, and any manual-override hold.
+    pub(crate) fn reset_all(&mut self) {
         let (status, reason, count) = (
             self.rt.status,
             self.rt.last_switch_reason,
@@ -425,8 +427,70 @@ impl AutoSwitchMachine {
         self.gates.clear();
         self.remainder_us = 0;
         self.has_spoken = false;
-        if !keep_override {
-            self.override_hold = false;
+        self.override_hold = false;
+    }
+
+    /// Reconciles live director state across a configuration edit, Undo/Redo, or
+    /// input removal without dropping an active manual-override countdown or
+    /// needlessly regressing `Active` to `Armed` on threshold/weight tweaks.
+    pub(crate) fn reconcile_config(&mut self, prev: &AutoSwitchConfig, next: &AutoSwitchConfig) {
+        if !prev.enabled || !next.enabled {
+            self.reset_all();
+            return;
+        }
+        if self.override_hold {
+            self.rt.override_remaining_ms = match next.manual_override_mode {
+                ManualOverrideMode::PauseForDuration => {
+                    if prev.manual_override_mode == ManualOverrideMode::PauseForDuration {
+                        self.rt
+                            .override_remaining_ms
+                            .min(next.manual_override_hold_ms)
+                    } else {
+                        next.manual_override_hold_ms
+                    }
+                }
+                ManualOverrideMode::HoldUntilNextSpeaker | ManualOverrideMode::Disarm => 0,
+            };
+            if next.manual_override_mode == ManualOverrideMode::Disarm {
+                self.override_hold = false;
+            }
+        }
+        // Remap Schmitt gates to matching (camera, audio) rules; new rules start silent.
+        let old_gates = std::mem::take(&mut self.gates);
+        self.gates = next
+            .speakers
+            .iter()
+            .map(|rule| {
+                prev.speakers
+                    .iter()
+                    .position(|old| {
+                        old.camera_input == rule.camera_input && old.audio_input == rule.audio_input
+                    })
+                    .and_then(|idx| old_gates.get(idx).copied())
+                    .unwrap_or(false)
+            })
+            .collect();
+        if prev.mix != next.mix {
+            self.rt.active_camera = None;
+            self.clear_timers();
+        } else if prev.speakers != next.speakers {
+            self.rt.candidate_camera = None;
+            self.rt.candidate_hold_ms = 0;
+            self.rt.multi_speaker_elapsed_ms = 0;
+            self.rt.silence_elapsed_ms = 0;
+            self.rt.speaker_levels.clear();
+        }
+    }
+
+    /// Clears stale camera references when a rack input is removed.
+    pub(crate) fn on_input_removed(&mut self, id: InputId) {
+        if self.rt.active_camera == Some(id) {
+            self.rt.active_camera = None;
+            self.rt.current_shot_elapsed_ms = 0;
+        }
+        if self.rt.candidate_camera == Some(id) {
+            self.rt.candidate_camera = None;
+            self.rt.candidate_hold_ms = 0;
         }
     }
 
@@ -516,14 +580,9 @@ impl AutoSwitchMachine {
         }
         self.has_spoken |= self.rt.speaker_levels.iter().any(|s| s.is_speaking);
 
-        if self.override_hold && config.manual_override_mode == ManualOverrideMode::PauseForDuration
-        {
-            self.rt.override_remaining_ms = self.rt.override_remaining_ms.saturating_sub(tick_ms);
-            if self.rt.override_remaining_ms == 0 {
-                self.end_override();
-            }
-        }
-        let status = self.guard_status(state);
+        // Evaluate higher-priority guards (FTB, active transition, no rules)
+        // BEFORE decrementing PauseForDuration so override hold freezes cleanly.
+        let mut status = self.guard_status(state);
         match status {
             AutoSwitchStatus::Disabled
             | AutoSwitchStatus::PausedByFtb
@@ -536,6 +595,15 @@ impl AutoSwitchMachine {
                 return self.finish(state, None);
             }
             _ => {}
+        }
+        if status == AutoSwitchStatus::ManualOverrideHold
+            && config.manual_override_mode == ManualOverrideMode::PauseForDuration
+        {
+            self.rt.override_remaining_ms = self.rt.override_remaining_ms.saturating_sub(tick_ms);
+            if self.rt.override_remaining_ms == 0 {
+                self.end_override();
+                status = self.guard_status(state);
+            }
         }
         self.rt.current_shot_elapsed_ms = self.rt.current_shot_elapsed_ms.saturating_add(tick_ms);
         let hold_only = status == AutoSwitchStatus::ManualOverrideHold;
@@ -702,6 +770,7 @@ impl AutoSwitchMachine {
             return wide
                 .filter(|wide| {
                     config.max_shot_duration_ms > 0
+                        && shot >= config.min_shot_duration_ms
                         && shot >= config.max_shot_duration_ms
                         && *wide != target
                 })

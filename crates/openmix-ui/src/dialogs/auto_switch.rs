@@ -115,7 +115,7 @@ impl StudioApp {
             .id_salt("auto switch body")
             .max_height(body_max_height)
             .show(ui, |ui| {
-                auto_switch_presets(ui, &mut draft.config, &mut commands);
+                auto_switch_presets(ui, saved, &mut draft.config, &mut commands);
                 ui.separator();
                 draw_routing(ui, &mut draft.config);
                 ui.separator();
@@ -156,11 +156,13 @@ impl StudioApp {
             }
         });
         for command in commands {
-            if let CoreCommand::SetAutoSwitchConfig { config } = &command {
-                draft.baseline.clone_from(config);
-                draft.config.clone_from(config);
+            let applied = self.core(command.clone());
+            if applied && let CoreCommand::SetAutoSwitchConfig { config } = command {
+                draft.baseline.clone_from(&config);
+                if draft.config == *saved {
+                    draft.config = config;
+                }
             }
-            self.core(command);
         }
         self.auto_switch_draft = Some(draft);
     }
@@ -205,7 +207,8 @@ impl StudioApp {
 
 fn auto_switch_presets(
     ui: &mut Ui,
-    config: &mut AutoSwitchConfig,
+    saved: &AutoSwitchConfig,
+    draft: &mut AutoSwitchConfig,
     commands: &mut Vec<CoreCommand>,
 ) {
     ui.label(tr(Message::AutoPresets));
@@ -232,17 +235,22 @@ fn auto_switch_presets(
             presets
         {
             if ui.button(tr(name)).clicked() {
-                config.activation_threshold_db = activation;
-                config.release_hysteresis_db = hysteresis;
-                config.dominance_margin_db = dominance;
-                config.attack_hold_ms = attack;
-                config.min_shot_duration_ms = min;
-                config.max_shot_duration_ms = max;
-                config.multi_speaker_window_ms = window;
-                config.silence_fallback_ms = silence;
-                commands.push(CoreCommand::SetAutoSwitchConfig {
-                    config: config.clone(),
-                });
+                // Apply timing preset onto saved config so unrelated unsaved draft edits
+                // (e.g. half-edited speakers) are not silently committed.
+                let mut next = saved.clone();
+                for target in [&mut next, draft] {
+                    target.activation_threshold_db = activation;
+                    target.release_hysteresis_db = hysteresis;
+                    target.dominance_margin_db = dominance;
+                    target.attack_hold_ms = attack;
+                    target.min_shot_duration_ms = min;
+                    target.max_shot_duration_ms = max;
+                    target.multi_speaker_window_ms = window;
+                    target.silence_fallback_ms = silence;
+                }
+                if next.validate(|_| Ok(())).is_ok() {
+                    commands.push(CoreCommand::SetAutoSwitchConfig { config: next });
+                }
             }
         }
     });

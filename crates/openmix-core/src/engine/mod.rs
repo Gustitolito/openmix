@@ -144,6 +144,7 @@ pub struct StudioEngine {
     history: history::History,
     recovered: bool,
     auto_machine: crate::auto_switch::AutoSwitchMachine,
+    auto_transition: [bool; 4],
 }
 
 impl StudioEngine {
@@ -194,6 +195,7 @@ impl StudioEngine {
             preset_revision: 0,
             recovered: false,
             auto_machine: crate::auto_switch::AutoSwitchMachine::default(),
+            auto_transition: [false; 4],
         })
     }
 
@@ -214,9 +216,14 @@ impl StudioEngine {
         let checkpoint = action.map(|_| self.config_checkpoint());
         let applying_history = matches!(cmd, CoreCommand::Undo | CoreCommand::Redo);
         let manual_switch = self.is_manual_switch(&cmd);
+        let is_set_ftb = matches!(cmd, CoreCommand::SetFadeToBlack { .. });
+        let ftb_active_before = self.state.mix(MixId::Main).fade_to_black.active;
         self.dispatch(cmd, &mut tx)?;
         // Only after the command succeeded, so rejected commands never override.
-        if manual_switch && tx.mutated {
+        // Changing FTB duration alone without toggling FTB state is not a manual switch.
+        let ftb_changed =
+            !is_set_ftb || self.state.mix(MixId::Main).fade_to_black.active != ftb_active_before;
+        if manual_switch && tx.mutated && ftb_changed {
             self.on_manual_override(&mut tx);
         }
         if tx.mutated && !applying_history {

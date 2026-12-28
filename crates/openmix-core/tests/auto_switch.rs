@@ -590,8 +590,14 @@ fn auto_transitions_use_the_configured_kind_and_duration() {
     )));
     assert_eq!(rig.status(), AutoSwitchStatus::PausedByTransition);
     assert_eq!(rig.program(), Some(cam1));
+    apply(&mut rig.engine, CoreCommand::MarkPresetSaved);
+    assert!(!rig.engine.state().preset_dirty);
     rig.engine.tick(std::time::Duration::from_millis(500));
     assert_eq!(rig.program(), Some(cam2));
+    assert!(
+        !rig.engine.state().preset_dirty,
+        "timed auto-switch transition completion must not mark preset_dirty"
+    );
 }
 
 #[test]
@@ -783,4 +789,140 @@ fn loading_a_preset_or_resetting_clears_the_runtime() {
         },
     );
     assert_eq!(rig.status(), AutoSwitchStatus::Armed);
+}
+
+#[test]
+fn live_config_edit_preserves_override_countdown_and_active_state() {
+    let mut rig = manual_hold_rig(ManualOverrideMode::PauseForDuration);
+    let (cam1, cam2) = (rig.cam1, rig.cam2);
+    apply(
+        &mut rig.engine,
+        CoreCommand::CutDirect {
+            mix: MixId::Main,
+            input: cam2,
+        },
+    );
+    assert_eq!(rig.status(), AutoSwitchStatus::ManualOverrideHold);
+    rig.run(&[(cam1, -15.0)], 1_000);
+    let remaining_before = rig.engine.auto_switch_runtime().override_remaining_ms;
+    assert_eq!(remaining_before, 7_000);
+
+    // Live weight tweak must NOT wipe override_remaining_ms or cancel override.
+    let mut cfg = rig.engine.state().auto_switch.config.clone();
+    cfg.speakers[0].weight_db = 2.0;
+    apply(
+        &mut rig.engine,
+        CoreCommand::SetAutoSwitchConfig { config: cfg },
+    );
+    assert_eq!(rig.status(), AutoSwitchStatus::ManualOverrideHold);
+    assert_eq!(
+        rig.engine.auto_switch_runtime().override_remaining_ms,
+        remaining_before
+    );
+
+    // Must still remain held for another 6_500 ms (500 ms left), then expire cleanly.
+    rig.run(&[(cam1, -15.0)], 6_500);
+    assert_eq!(rig.status(), AutoSwitchStatus::ManualOverrideHold);
+    assert_eq!(rig.program(), Some(cam2));
+    rig.run(&[(cam1, -15.0)], 600);
+    assert_eq!(rig.status(), AutoSwitchStatus::Active);
+}
+
+#[test]
+fn ftb_freezes_override_countdown_and_duration_only_ftb_does_not_override() {
+    let mut rig = Rig::new(|c| {
+        c.manual_override_mode = ManualOverrideMode::PauseForDuration;
+        c.manual_override_hold_ms = 2_000;
+    });
+    rig.enable();
+    let (cam1, cam2) = (rig.cam1, rig.cam2);
+    rig.run(&[(cam1, -20.0)], 500);
+    assert_eq!(rig.status(), AutoSwitchStatus::Active);
+
+    // Duration-only SetFadeToBlack while FTB remains inactive must NOT trigger override.
+    apply(
+        &mut rig.engine,
+        CoreCommand::SetFadeToBlack {
+            active: false,
+            duration_ms: Some(750),
+        },
+    );
+    assert_eq!(rig.status(), AutoSwitchStatus::Active);
+
+    // Real manual cut enters PauseForDuration (2000 ms), then FTB freezes the timer.
+    apply(
+        &mut rig.engine,
+        CoreCommand::CutDirect {
+            mix: MixId::Main,
+            input: cam2,
+        },
+    );
+    assert_eq!(rig.status(), AutoSwitchStatus::ManualOverrideHold);
+    rig.run(&[(cam1, -15.0)], 500);
+    assert_eq!(
+        rig.engine.auto_switch_runtime().override_remaining_ms,
+        1_500
+    );
+
+    apply(
+        &mut rig.engine,
+        CoreCommand::SetFadeToBlack {
+            active: true,
+            duration_ms: Some(0),
+        },
+    );
+    // Re-engaging FTB is also a manual switch, refreshing hold to 2_000 ms, then FTB freezes it.
+    rig.run(&[(cam1, -15.0)], 5_000);
+    assert_eq!(rig.status(), AutoSwitchStatus::PausedByFtb);
+    assert_eq!(
+        rig.engine.auto_switch_runtime().override_remaining_ms,
+        2_000
+    );
+}
+
+#[test]
+fn non_finite_rms_is_silent_and_max_shot_respects_min_shot_and_input_removal_clears_active() {
+    assert_eq!(openmix_core::auto_switch::rms_to_db(f32::INFINITY), -120.0);
+    assert_eq!(
+        openmix_core::auto_switch::rms_to_db(f32::NEG_INFINITY),
+        -120.0
+    );
+    assert_eq!(openmix_core::auto_switch::rms_to_db(f32::NAN), -120.0);
+
+    let mut rig = Rig::new(|c| {
+        c.min_shot_duration_ms = 3_000;
+        c.max_shot_duration_ms = 1_000; // shorter than min_shot_duration_ms
+    });
+    rig.enable();
+    let (cam1, cam2, wide) = (rig.cam1, rig.cam2, rig.wide);
+
+    // MaxShotVariety must wait for min_shot_duration_ms (3000 ms), not cut at 1000 ms.
+    let early = rig.run(&[(cam1, -20.0)], 2_000);
+    assert_eq!(switched(&early), []);
+    let late = rig.run(&[(cam1, -20.0)], 1_200);
+    assert_eq!(switched(&late), [(wide, AutoSwitchReason::MaxShotVariety)]);
+
+    // +Inf sample on cam2 must NOT trigger a switch.
+    let inf_samples = [openmix_core::AutoSwitchMeterSample {
+        input_id: cam2,
+        pre_fader_rms: f32::INFINITY,
+        post_fader_rms: f32::INFINITY,
+    }];
+    for _ in 0..40 {
+        let _ = rig.engine.step_auto_switch(&inf_samples, 100_000);
+    }
+    assert_eq!(rig.program(), Some(wide));
+
+    // Removing an unreferenced program input clears runtime.active_camera immediately.
+    let extra = add_video(&mut rig.engine, 5, "Extra");
+    apply(
+        &mut rig.engine,
+        CoreCommand::CutDirect {
+            mix: MixId::Main,
+            input: extra,
+        },
+    );
+    assert_eq!(rig.engine.auto_switch_runtime().active_camera, Some(extra));
+    apply(&mut rig.engine, CoreCommand::RemoveInput { id: extra });
+    assert_eq!(rig.engine.auto_switch_runtime().active_camera, None);
 }

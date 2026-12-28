@@ -87,6 +87,9 @@ impl StudioEngine {
             },
             tx,
         )?;
+        if !instant && self.state.mix(mix).active_transition.is_some() {
+            self.auto_transition[mix.index()] = true;
+        }
         tx.event(StudioEventKind::AutoSwitchSwitched {
             mix,
             target_input: decision.target,
@@ -106,9 +109,9 @@ impl StudioEngine {
 
     /// Re-derives machine state after the configuration changed (command, undo,
     /// input removal). The manual-override hold survives only while armed.
-    pub(super) fn reconcile_auto_switch(&mut self, was_enabled: bool, tx: &mut Tx) {
-        let keep = was_enabled && self.state.auto_switch.config.enabled;
-        self.auto_machine.reset(keep);
+    pub(super) fn reconcile_auto_switch(&mut self, prev: &crate::AutoSwitchConfig, tx: &mut Tx) {
+        self.auto_machine
+            .reconcile_config(prev, &self.state.auto_switch.config);
         let status = self.auto_machine.guard_status(&self.state);
         self.set_auto_status(status);
         tx.event(StudioEventKind::AutoSwitchUpdated);
@@ -117,6 +120,7 @@ impl StudioEngine {
     /// Fresh machine for a replaced session (`LoadPreset`, `ResetStudio`, recovery).
     pub(super) fn reset_auto_switch_session(&mut self) {
         self.auto_machine = crate::auto_switch::AutoSwitchMachine::default();
+        self.auto_transition = [false; 4];
         let status = self.auto_machine.guard_status(&self.state);
         self.set_auto_status(status);
         self.state.auto_switch.last_switch_reason = None;
@@ -156,7 +160,7 @@ impl StudioEngine {
         let (mode, mix) = (config.manual_override_mode, config.mix);
         let status = if mode == ManualOverrideMode::Disarm {
             self.state.auto_switch.config.enabled = false;
-            self.auto_machine.reset(false);
+            self.auto_machine.reset_all();
             tx.dirty();
             AutoSwitchStatus::Disabled
         } else {
@@ -203,9 +207,8 @@ impl StudioEngine {
     ) -> Result<(), CoreError> {
         config.validate(|id| self.require_input(id).map(|_| ()))?;
         if config != self.state.auto_switch.config {
-            let was_enabled = self.state.auto_switch.config.enabled;
-            self.state.auto_switch.config = config;
-            self.reconcile_auto_switch(was_enabled, tx);
+            let prev = std::mem::replace(&mut self.state.auto_switch.config, config);
+            self.reconcile_auto_switch(&prev, tx);
             tx.dirty();
         }
         Ok(())

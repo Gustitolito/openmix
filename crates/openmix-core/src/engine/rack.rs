@@ -408,9 +408,10 @@ impl StudioEngine {
             vertical.program_input = vertical.program_input.filter(|&input| input != id);
             tx.event(StudioEventKind::DualCanvasUpdated);
         }
-        let was_enabled = self.state.auto_switch.config.enabled;
+        self.auto_machine.on_input_removed(id);
+        let prev_auto = self.state.auto_switch.config.clone();
         if self.state.auto_switch.config.prune_input(id) {
-            self.reconcile_auto_switch(was_enabled, tx);
+            self.reconcile_auto_switch(&prev_auto, tx);
         }
         let outputs = &mut self.state.outputs;
         let overrides = &mut outputs.multiview.cell_overrides;
