@@ -39,6 +39,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.5.1" date="2026-12-29">
+      <description>
+        <p>Fixed 9:16 vertical Open Captions font scaling and lossless wrapping, kept preset_dirty clean across temporary Auto-Switch manual overrides, clamped WebVTT/SRT sidecar cue end timestamps on Clear and recording stop, and fixed Desktop toast notification horizontal width.</p>
+      </description>
+    </release>
     <release version="1.5.0" date="2026-12-28">
       <description>
         <p>Added broadcast Live Captions (zero-allocation 16:9 and 9:16 GPU Open Captions, embedded ATSC A/53 CEA-608/708 Closed Captions in H.264/HEVC streams and recordings, WebVTT/SRT sidecar export, and local VAD/STT plus Live-Text) and Voice-Activity Auto-Switching with hysteresis, multi-speaker wide-shot fallback, live dBFS speaker meters, and instant manual operator override.</p>

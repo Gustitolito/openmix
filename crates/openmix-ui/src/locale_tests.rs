@@ -405,3 +405,35 @@ fn stinger_8_source_selector_stays_open_and_assigns_input() {
         "expected ConfigureStinger for Stinger8 with input {input}, got {commands:?}"
     );
 }
+
+#[test]
+fn preset_saved_toast_renders_horizontally_without_narrow_column_collapse() {
+    let mut h = Harness::new(2);
+    h.app.select_language(Some(Locale::PtBr));
+    h.size = vec2(1920.0, 1080.0);
+    h.backend
+        .notices
+        .lock()
+        .unwrap()
+        .push(crate::UiNotice::PresetSaved {
+            path: std::path::PathBuf::from("preset-qa-auto-switch.json"),
+        });
+    // egui runs an initial sizing pass for newly shown anchored Areas, so render two frames.
+    for _ in 0..2 {
+        scaled_frame(&mut h, 1.0, vec![]);
+    }
+    let label = with_locale(Locale::PtBr, false, || {
+        tr(Message::DesktopPresetSaved).to_owned()
+    });
+    let rect = h
+        .output
+        .shapes
+        .iter()
+        .rev()
+        .find_map(|item| visible_text(&item.shape, &label))
+        .unwrap_or_else(|| panic!("expected toast {label:?} to be visible"));
+    assert!(
+        rect.width() >= 60.0 && rect.height() <= 36.0,
+        "toast {label:?} collapsed into narrow column: {rect:?}"
+    );
+}

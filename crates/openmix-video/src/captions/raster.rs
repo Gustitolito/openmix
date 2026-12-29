@@ -152,9 +152,9 @@ fn build_svg(
     insets: [f32; 4],
 ) -> String {
     let s = &config.style;
-    let scale = height as f32 / 1080.0;
+    let scale = width.min(height) as f32 / 1080.0;
     let mut font = (f32::from(s.font_size_px) * scale).clamp(1.0, (height as f32 / 5.0).max(1.0));
-    let margin = (s.safe_margin_pct.clamp(0.0, 0.25) * height as f32)
+    let margin = (s.safe_margin_pct.clamp(0.0, 0.25) * width.min(height) as f32)
         .max(font * 0.30)
         .min(width.min(height) as f32 * 0.20);
     let left = margin.max(insets[0].clamp(0.0, 0.8) * width as f32);
@@ -166,10 +166,10 @@ fn build_svg(
     let wrapped;
     let lines = if width < height {
         let capacity = ((available_width / font - 1.0) / 0.68).floor().max(1.0) as usize;
-        wrapped = openmix_core::wrap_caption_lines(
+        wrapped = wrap_vertical_lossless(
             &runtime.active_lines.join(" "),
-            capacity.min(usize::from(s.max_chars_per_line)),
-            usize::from(s.max_lines),
+            capacity.min(usize::from(s.max_chars_per_line)).max(1),
+            usize::from(s.max_lines).max(1),
         );
         &wrapped
     } else {
@@ -228,6 +228,34 @@ fn build_svg(
     }
     svg.push_str("</svg>");
     svg
+}
+
+fn wrap_vertical_lossless(text: &str, preferred_chars: usize, max_lines: usize) -> Vec<String> {
+    let words: Vec<&str> = text
+        .split(|c: char| c.is_control() || c.is_whitespace())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() || max_lines == 0 {
+        return Vec::new();
+    }
+    let joined = words.join(" ");
+    let preferred = preferred_chars.max(1);
+    let initial = openmix_core::wrap_caption_lines(&joined, preferred, usize::MAX);
+    if initial.len() <= max_lines {
+        return initial;
+    }
+    let total_chars = joined.chars().count();
+    let mut lo = preferred.saturating_add(1);
+    let mut hi = total_chars.max(lo);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if openmix_core::wrap_caption_lines(&joined, mid, usize::MAX).len() <= max_lines {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    openmix_core::wrap_caption_lines(&joined, lo, max_lines)
 }
 
 fn color<'a>(value: &'a str, fallback: &'a str) -> &'a str {
@@ -322,5 +350,47 @@ mod tests {
                 .iter()
                 .any(|p| p[0] > 220 && p[1] > 220 && p[2] > 220 && p[3] > 0)
         );
+    }
+
+    #[test]
+    fn vertical_canvas_preserves_every_word_without_truncation() {
+        let config = CaptionConfig {
+            enabled: true,
+            ..CaptionConfig::default()
+        };
+        let state = CaptionRuntimeState {
+            revision: 3,
+            active_lines: vec!["TESTE ACENTUAÇÃO PT-BR".into()],
+            ..CaptionRuntimeState::default()
+        };
+        for safe_area in [
+            VerticalSafeAreaPreset::None,
+            VerticalSafeAreaPreset::Reels,
+            VerticalSafeAreaPreset::TikTok,
+        ] {
+            let mut insets = [0.0_f32; 4];
+            for guide in safe_area.guides() {
+                for i in 0..4 {
+                    insets[i] = insets[i].max(guide[i]);
+                }
+            }
+            let svg = build_svg(&config, &state, 1080, 1920, insets);
+            assert!(
+                svg.contains("TESTE") && svg.contains("ACENTUAÇÃO") && svg.contains("PT-BR"),
+                "9:16 SVG dropped words under {safe_area:?}: {svg}"
+            );
+        }
+        // Even a longer two-line caption must retain both the first and last words in 9:16.
+        let long = CaptionRuntimeState {
+            revision: 4,
+            active_lines: vec![
+                "PRIMEIRA PALAVRA DA LEGENDA LONGA".into(),
+                "ULTIMA PALAVRA VISIVEL".into(),
+            ],
+            ..CaptionRuntimeState::default()
+        };
+        let svg = build_svg(&config, &long, 1080, 1920, [0.06, 0.14, 0.14, 0.25]);
+        assert!(svg.contains("PRIMEIRA"), "missing first word: {svg}");
+        assert!(svg.contains("VISIVEL"), "missing last word: {svg}");
     }
 }

@@ -224,13 +224,20 @@ impl StudioEngine {
     /// Completes the active transition: `program = to`, `preview = from`.
     pub(super) fn finish_active_transition(&mut self, mix: MixId, flip_tbar: bool, tx: &mut Tx) {
         let auto_origin = std::mem::take(&mut self.auto_transition[mix.index()]);
+        let suppress_dirty = auto_origin
+            || (self.state.auto_switch.config.enabled
+                && self.state.auto_switch.config.mix == mix
+                && self.state.auto_switch.config.manual_override_mode
+                    != crate::auto_switch::ManualOverrideMode::Disarm);
         let bus = self.mix_mut(mix);
         let Some(transition) = bus.active_transition.take() else {
             return;
         };
-        // A timed transition can finish during tick(), outside apply().
-        // Voice auto-switched transitions never mark the preset dirty.
-        if !auto_origin && (bus.program != transition.to || bus.preview != transition.from) {
+        // A timed transition can finish during tick() or a T-Bar takeover/cut.
+        // Voice auto-switched transitions and temporary auto-switch manual
+        // overrides (`PauseForDuration` / `HoldUntilNextSpeaker`) never mark
+        // the preset dirty.
+        if !suppress_dirty && (bus.program != transition.to || bus.preview != transition.from) {
             tx.dirty();
         }
         bus.program = transition.to;

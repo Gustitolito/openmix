@@ -1102,18 +1102,31 @@ impl StudioApp {
             toast.remaining_ms = toast.remaining_ms.saturating_sub(elapsed);
         }
         self.state.toasts.retain(|toast| toast.remaining_ms > 0);
+        let max_width = (ctx.content_rect().width() - 32.0).clamp(64.0, 420.0);
         egui::Area::new(egui::Id::unique("operator notices"))
             .anchor(egui::Align2::RIGHT_TOP, vec2(-12.0, 48.0))
+            .default_width(max_width)
             .show(ctx, |ui| {
+                ui.set_max_width(max_width);
+                let inner_max = (max_width - 16.0).max(48.0);
                 for toast in &self.state.toasts {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.colored_label(
-                            match toast.severity {
-                                ToastSeverity::Info => TEXT_PRIMARY,
-                                ToastSeverity::Warning => STATUS_WARN,
-                                ToastSeverity::Error => TALLY_PROGRAM,
-                            },
-                            &toast.text,
+                        let color = match toast.severity {
+                            ToastSeverity::Info => TEXT_PRIMARY,
+                            ToastSeverity::Warning => STATUS_WARN,
+                            ToastSeverity::Error => TALLY_PROGRAM,
+                        };
+                        let font = egui::TextStyle::Body.resolve(ui.style());
+                        let natural = ui
+                            .painter()
+                            .layout_no_wrap(toast.text.clone(), font, color)
+                            .size()
+                            .x
+                            .ceil();
+                        ui.set_min_width(natural.min(inner_max));
+                        ui.set_max_width(inner_max);
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&toast.text).color(color)).wrap(),
                         );
                     });
                 }

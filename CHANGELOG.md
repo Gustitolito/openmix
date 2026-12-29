@@ -4,6 +4,15 @@ All notable changes to OpenMix are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1] - 2026-12-29
+
+### Fixed
+
+- **9:16 Vertical Open Captions Wrapping & Font Scaling (`openmix-video`):** Scaled Open Captions by the canvas short edge (`min(width, height) / 1080.0`) instead of `height / 1080.0` so `1080×1920` Dual-Canvas captions do not inflate by `1.78×`, and replaced vertical line truncation with lossless word wrapping within `max_lines` so active words are never silently dropped on vertical monitors.
+- **Voice-Activity Auto-Switch Temporary Manual Override Preset Cleanliness (`openmix-core`):** Kept `preset_dirty` clean when an operator performs a temporary manual override switch (`Cut`, `CutDirect`, timed transitions, etc.) on an auto-switched mix in `PauseForDuration` or `HoldUntilNextSpeaker` mode (while preserving `preset_dirty` for `ManualOverrideMode::Disarm` and normal switching when Auto-Switch is disabled).
+- **WebVTT / SubRip Sidecar Cue Finalization (`openmix-video`):** Held the currently active caption cue open in `RecordingSidecars` and finalized its end timestamp on the next cue, `ClearCaptions`, caption disable, `clear_after_ms` expiry, recording split, or recording stop so sidecar cues never overlap or extend past the recorded video duration.
+- **Desktop Toast Notification Layout (`openmix-ui`):** Anchored operator notice toasts with explicit natural/max widths so short notices such as *"Preset salvo"* render horizontally on a single line instead of collapsing into a narrow vertical column.
+
 ## [1.5.0] - 2026-12-28
 
 ### Added

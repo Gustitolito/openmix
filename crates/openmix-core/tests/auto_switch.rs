@@ -926,3 +926,117 @@ fn non_finite_rms_is_silent_and_max_shot_respects_min_shot_and_input_removal_cle
     apply(&mut rig.engine, CoreCommand::RemoveInput { id: extra });
     assert_eq!(rig.engine.auto_switch_runtime().active_camera, None);
 }
+
+#[test]
+fn temporary_manual_override_cut_and_fade_do_not_dirty_preset_while_disarm_does() {
+    for mode in [
+        ManualOverrideMode::PauseForDuration,
+        ManualOverrideMode::HoldUntilNextSpeaker,
+    ] {
+        let mut rig = manual_hold_rig(mode);
+        let (cam2, wide) = (rig.cam2, rig.wide);
+        apply(
+            &mut rig.engine,
+            CoreCommand::SetPreview {
+                mix: MixId::Main,
+                input: wide,
+            },
+        );
+        apply(&mut rig.engine, CoreCommand::MarkPresetSaved);
+        assert!(!rig.engine.state().preset_dirty);
+
+        // Instant manual override Cut must hold without marking preset_dirty.
+        apply(&mut rig.engine, CoreCommand::Cut { mix: MixId::Main });
+        assert_eq!(rig.program(), Some(wide));
+        assert_eq!(rig.status(), AutoSwitchStatus::ManualOverrideHold);
+        assert!(
+            !rig.engine.state().preset_dirty,
+            "temporary manual Cut override in {mode:?} must not dirty preset"
+        );
+
+        // Timed manual override Fade completion must also keep preset clean.
+        apply(
+            &mut rig.engine,
+            CoreCommand::StartTransition {
+                mix: MixId::Main,
+                kind: TransitionKind::Fade,
+                duration_ms: Some(250),
+                target_input: Some(cam2),
+            },
+        );
+        rig.engine.tick(std::time::Duration::from_millis(300));
+        assert_eq!(rig.program(), Some(cam2));
+        assert!(
+            !rig.engine.state().preset_dirty,
+            "temporary timed Fade override in {mode:?} must not dirty preset"
+        );
+
+        // T-Bar takeover with duration_ms = 0 must also keep preset clean (HIGH-1 repro 1).
+        apply(
+            &mut rig.engine,
+            CoreCommand::SetTBar {
+                mix: MixId::Main,
+                position: 0.5,
+            },
+        );
+        apply(
+            &mut rig.engine,
+            CoreCommand::StartTransition {
+                mix: MixId::Main,
+                kind: TransitionKind::Fade,
+                duration_ms: Some(0),
+                target_input: None,
+            },
+        );
+        assert!(
+            !rig.engine.state().preset_dirty,
+            "T-Bar takeover with 0ms duration in {mode:?} must not dirty preset"
+        );
+
+        // Resuming from hold keeps preset clean.
+        apply(&mut rig.engine, CoreCommand::ClearAutoSwitchOverride);
+        assert_eq!(rig.status(), AutoSwitchStatus::Active);
+        assert!(!rig.engine.state().preset_dirty);
+    }
+
+    // Pre-existing in-flight transition completed via Cut/SetTBar(1.0) after enabling
+    // Auto-Switch in PauseForDuration must also keep preset clean (HIGH-1 repro 2).
+    let mut pre_rig = Rig::new(|_| {});
+    let wide = pre_rig.wide;
+    apply(
+        &mut pre_rig.engine,
+        CoreCommand::StartTransition {
+            mix: MixId::Main,
+            kind: TransitionKind::Fade,
+            duration_ms: Some(1_000),
+            target_input: Some(wide),
+        },
+    );
+    pre_rig.enable();
+    apply(&mut pre_rig.engine, CoreCommand::MarkPresetSaved);
+    assert!(!pre_rig.engine.state().preset_dirty);
+    apply(
+        &mut pre_rig.engine,
+        CoreCommand::SetTBar {
+            mix: MixId::Main,
+            position: 1.0,
+        },
+    );
+    assert_eq!(pre_rig.program(), Some(wide));
+    assert!(!pre_rig.engine.state().preset_dirty);
+
+    // Disarm mutates persisted config.enabled = false, so it MUST mark preset_dirty.
+    let mut disarm_rig = manual_hold_rig(ManualOverrideMode::Disarm);
+    let wide = disarm_rig.wide;
+    apply(&mut disarm_rig.engine, CoreCommand::MarkPresetSaved);
+    assert!(!disarm_rig.engine.state().preset_dirty);
+    apply(
+        &mut disarm_rig.engine,
+        CoreCommand::CutDirect {
+            mix: MixId::Main,
+            input: wide,
+        },
+    );
+    assert_eq!(disarm_rig.status(), AutoSwitchStatus::Disabled);
+    assert!(disarm_rig.engine.state().preset_dirty);
+}

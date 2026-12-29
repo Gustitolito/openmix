@@ -115,42 +115,58 @@ impl SidecarWriter {
     }
 }
 
+/// One live caption cue whose end timestamp is finalized when the next cue
+/// arrives, captions are cleared/disabled, `clear_after_ms` elapses, or the
+/// recording segment splits/stops.
+#[derive(Debug, Clone)]
+struct PendingCue {
+    format: SidecarFormat,
+    start_ms: u64,
+    max_end_ms: u64,
+    text: String,
+}
+
 /// Writers stay open across enable/disable changes. A split starts a fresh
 /// pair of siblings with timestamps relative to the new recording segment.
 #[derive(Default)]
 pub(crate) struct RecordingSidecars {
     recording: PathBuf,
     origin_ms: u64,
+    last_elapsed_ms: u64,
     writers: [Option<SidecarWriter>; 2],
     failed: [bool; 2],
+    pending: Option<PendingCue>,
 }
 impl RecordingSidecars {
-    pub(crate) fn select(
-        &mut self,
-        path: &Path,
-        elapsed_ms: u64,
-        format: openmix_core::CaptionSidecarFormat,
-    ) -> Option<(&mut SidecarWriter, u64)> {
+    fn sync_path(&mut self, path: &Path, elapsed_ms: u64) -> u64 {
         if self.recording != path {
-            let origin_ms = if self.recording.as_os_str().is_empty() {
-                0
-            } else {
-                elapsed_ms
-            };
+            let had_prev = !self.recording.as_os_str().is_empty();
+            if had_prev {
+                let prev_end = elapsed_ms
+                    .saturating_sub(self.origin_ms)
+                    .max(self.last_elapsed_ms);
+                self.flush_pending(prev_end);
+            }
+            let origin_ms = if had_prev { elapsed_ms } else { 0 };
             *self = Self {
                 recording: path.to_owned(),
                 origin_ms,
                 ..Self::default()
             };
         }
-        let format = SidecarFormat::try_from(format).ok()?;
+        let seg_elapsed = elapsed_ms.saturating_sub(self.origin_ms);
+        self.last_elapsed_ms = seg_elapsed;
+        seg_elapsed
+    }
+
+    fn writer_for(&mut self, format: SidecarFormat) -> Option<&mut SidecarWriter> {
         let index = usize::from(format == SidecarFormat::SubRip);
-        if self.failed[index] {
+        if self.failed[index] || self.recording.as_os_str().is_empty() {
             return None;
         }
         let slot = &mut self.writers[index];
         if slot.is_none() {
-            match SidecarWriter::create(path, format) {
+            match SidecarWriter::create(&self.recording, format) {
                 Ok((writer, _)) => *slot = Some(writer),
                 Err(error) => {
                     self.failed[index] = true;
@@ -159,7 +175,81 @@ impl RecordingSidecars {
                 }
             }
         }
-        Some((slot.as_mut()?, elapsed_ms.saturating_sub(self.origin_ms)))
+        slot.as_mut()
+    }
+
+    fn flush_pending(&mut self, end_ms: u64) {
+        let Some(cue) = self.pending.take() else {
+            return;
+        };
+        let end = end_ms
+            .min(cue.max_end_ms)
+            .max(cue.start_ms.saturating_add(1));
+        let index = usize::from(cue.format == SidecarFormat::SubRip);
+        if let Some(writer) = self.writer_for(cue.format)
+            && let Err(error) = writer.write_cue(cue.start_ms, end, &cue.text)
+        {
+            self.failed[index] = true;
+            self.writers[index] = None;
+            tracing::warn!(%error, "Caption sidecar write failed");
+        }
+    }
+
+    /// Updates segment clock/writer state and closes any open cue when captions
+    /// are cleared, disabled, switched format, or past `clear_after_ms`.
+    pub(crate) fn on_tick(
+        &mut self,
+        path: &Path,
+        elapsed_ms: u64,
+        format: openmix_core::CaptionSidecarFormat,
+        active: bool,
+    ) -> u64 {
+        let seg_elapsed = self.sync_path(path, elapsed_ms);
+        let target_format = SidecarFormat::try_from(format).ok();
+        if let Some(fmt) = target_format {
+            let _ = self.writer_for(fmt);
+        }
+        let should_flush = self.pending.as_ref().is_some_and(|cue| {
+            !active || target_format != Some(cue.format) || seg_elapsed >= cue.max_end_ms
+        });
+        if should_flush {
+            self.flush_pending(seg_elapsed);
+        }
+        seg_elapsed
+    }
+
+    /// Queues a newly published caption cue, closing any preceding open cue at
+    /// `start_ms` so sibling cues never overlap or outlive the recording.
+    pub(crate) fn push_cue(
+        &mut self,
+        path: &Path,
+        elapsed_ms: u64,
+        format: openmix_core::CaptionSidecarFormat,
+        start_ms: u64,
+        max_end_ms: u64,
+        text: String,
+    ) {
+        let _ = self.sync_path(path, elapsed_ms);
+        let Ok(fmt) = SidecarFormat::try_from(format) else {
+            self.flush_pending(self.last_elapsed_ms);
+            return;
+        };
+        if self.writer_for(fmt).is_none() {
+            return;
+        }
+        self.flush_pending(start_ms);
+        self.pending = Some(PendingCue {
+            format: fmt,
+            start_ms,
+            max_end_ms: max_end_ms.max(start_ms.saturating_add(1)),
+            text,
+        });
+    }
+
+    /// Flushes any still-open cue clamped to the recording's final elapsed time.
+    pub(crate) fn finish(&mut self) {
+        let end = self.last_elapsed_ms;
+        self.flush_pending(end);
     }
 }
 
@@ -193,20 +283,54 @@ mod tests {
         let mut sidecars = RecordingSidecars::default();
         let first = dir.path().join("first.mkv");
         let next = dir.path().join("second.mkv");
-        let (writer, elapsed) = sidecars.select(&first, 2250, WebVtt).unwrap();
-        writer.write_cue(elapsed, 2600, "first").unwrap();
-        assert_eq!(sidecars.select(&next, 3000, WebVtt).unwrap().1, 0);
-        let (writer, elapsed) = sidecars.select(&next, 3250, WebVtt).unwrap();
-        writer.write_cue(elapsed, 600, "second").unwrap();
+        let elapsed = sidecars.on_tick(&first, 2250, WebVtt, true);
+        sidecars.push_cue(&first, 2250, WebVtt, elapsed, 2600, "first".into());
+        assert_eq!(sidecars.on_tick(&next, 3000, WebVtt, true), 0);
+        let elapsed = sidecars.on_tick(&next, 3250, WebVtt, true);
+        sidecars.push_cue(&next, 3250, WebVtt, elapsed, 600, "second".into());
+        sidecars.finish();
         assert!(
             std::fs::read_to_string(first.with_extension("vtt"))
                 .unwrap()
-                .contains("00:00:02.250")
+                .contains("00:00:02.250 --> 00:00:02.600")
         );
         assert!(
             std::fs::read_to_string(next.with_extension("vtt"))
                 .unwrap()
-                .contains("00:00:00.250")
+                .contains("00:00:00.250 --> 00:00:00.251")
+        );
+    }
+
+    #[test]
+    fn clear_and_stop_clamp_pending_vtt_cue_end_timestamp() {
+        use openmix_core::CaptionSidecarFormat::WebVtt;
+        let dir = tempfile::tempdir().unwrap();
+        let rec = dir.path().join("show.mkv");
+        let mut sidecars = RecordingSidecars::default();
+        let t1 = sidecars.on_tick(&rec, 33_050, WebVtt, true);
+        sidecars.push_cue(&rec, 33_050, WebVtt, t1, t1 + 6_000, "PRIMEIRA".into());
+        // Second cue closes first cue at 34.833 instead of overlapping until 39.050.
+        let t2 = sidecars.on_tick(&rec, 34_833, WebVtt, true);
+        sidecars.push_cue(&rec, 34_833, WebVtt, t2, t2 + 6_000, "SEGUNDA".into());
+        // Operator clears captions at 37.000; end must clamp to 37.000 (< 40.833).
+        sidecars.on_tick(&rec, 37_000, WebVtt, false);
+        // Third cue active when recording stops at 39.254; finish() must clamp to 39.254.
+        let t3 = sidecars.on_tick(&rec, 38_000, WebVtt, true);
+        sidecars.push_cue(&rec, 38_000, WebVtt, t3, t3 + 6_000, "TERCEIRA".into());
+        sidecars.on_tick(&rec, 39_254, WebVtt, true);
+        sidecars.finish();
+        let text = std::fs::read_to_string(rec.with_extension("vtt")).unwrap();
+        assert!(
+            text.contains("00:00:33.050 --> 00:00:34.833\nPRIMEIRA"),
+            "{text}"
+        );
+        assert!(
+            text.contains("00:00:34.833 --> 00:00:37.000\nSEGUNDA"),
+            "{text}"
+        );
+        assert!(
+            text.contains("00:00:38.000 --> 00:00:39.254\nTERCEIRA"),
+            "{text}"
         );
     }
 

@@ -2282,35 +2282,36 @@ impl Coordinator {
             } else {
                 openmix_core::CaptionSidecarFormat::None
             };
-            let Some((sidecar, elapsed)) =
-                recording
-                    .sidecars
-                    .select(recording.sink.path(), state.elapsed_ms, format)
-            else {
-                continue;
-            };
+            let active = captions.config.enabled && !captions.runtime.active_lines.is_empty();
+            let path = recording.sink.path().to_owned();
             if state.paused {
                 continue;
             }
-            for cue in snapshot
-                .captions
-                .runtime
-                .recent_cues
-                .iter()
-                .filter(|cue| cue.id > last)
-            {
+            let elapsed = recording
+                .sidecars
+                .on_tick(&path, state.elapsed_ms, format, active);
+            let max_end_for = |start: u64| match captions.config.clear_after_ms {
+                0 => u64::MAX,
+                d => start.saturating_add(u64::from(d)),
+            };
+            let mut pushed = false;
+            for cue in captions.runtime.recent_cues.iter().filter(|c| c.id > last) {
                 let age_ms = snapshot.clock_us.saturating_sub(cue.clock_us) / 1000;
                 let start = elapsed.saturating_sub(age_ms);
-                let duration = match snapshot.captions.config.clear_after_ms {
-                    0 => 6000,
-                    d => u64::from(d),
-                };
-                if let Err(error) =
-                    sidecar.write_cue(start, start.saturating_add(duration), &cue.display_text())
-                {
-                    tracing::warn!(%error,"Caption sidecar write failed");
-                    break;
-                }
+                recording.sidecars.push_cue(
+                    &path,
+                    state.elapsed_ms,
+                    format,
+                    start,
+                    max_end_for(start),
+                    cue.display_text().into_owned(),
+                );
+                pushed = true;
+            }
+            if pushed && !active {
+                recording
+                    .sidecars
+                    .on_tick(&path, state.elapsed_ms, format, false);
             }
         }
     }
@@ -2509,6 +2510,7 @@ impl Coordinator {
 
     fn stop_recording(&mut self, timeout: Duration) {
         for recording in self.recording.iter_mut().flatten() {
+            recording.sidecars.finish();
             recording.sink.begin_stop();
         }
         for recording in self.recording.iter_mut().flatten() {

@@ -166,6 +166,11 @@ impl StudioEngine {
         } else {
             self.auto_machine
                 .begin_override(&self.state.auto_switch.config);
+            // Temporary operator overrides during PauseForDuration / HoldUntilNextSpeaker
+            // must not dirty the preset when a timed transition finishes either.
+            if self.state.mix(mix).active_transition.is_some() {
+                self.auto_transition[mix.index()] = true;
+            }
             AutoSwitchStatus::ManualOverrideHold
         };
         self.auto_machine.rt.active_camera = self.state.mix(mix).program;

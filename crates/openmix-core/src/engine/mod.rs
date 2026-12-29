@@ -225,11 +225,16 @@ impl StudioEngine {
         let manual_switch = self.is_manual_switch(&cmd);
         let is_set_ftb = matches!(cmd, CoreCommand::SetFadeToBlack { .. });
         let ftb_active_before = self.state.mix(MixId::Main).fade_to_black.active;
+        let auto_override_hold = manual_switch
+            && self.state.auto_switch.config.manual_override_mode
+                != crate::auto_switch::ManualOverrideMode::Disarm;
         self.dispatch(cmd, &mut tx)?;
         // Only after the command succeeded, so rejected commands never override.
         // Changing FTB duration alone without toggling FTB state is not a manual switch.
         let ftb_changed =
             !is_set_ftb || self.state.mix(MixId::Main).fade_to_black.active != ftb_active_before;
+        let entered_override_hold =
+            manual_switch && tx.mutated && ftb_changed && auto_override_hold;
         if manual_switch && tx.mutated && ftb_changed {
             self.on_manual_override(&mut tx);
         }
@@ -237,6 +242,7 @@ impl StudioEngine {
             self.after_dispatch_rundown(&mut tx);
         }
         if !runtime_report
+            && !entered_override_hold
             && tx.mutated
             && self
                 .state
