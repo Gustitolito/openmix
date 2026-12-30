@@ -27,6 +27,7 @@ base64 = "0.22"
 sha2 = "0.10"
 getrandom = "0.4"
 uuid = { version = "1", features = ["v4", "serde"] }
+midir = { version = "0.11", optional = true }
 form_urlencoded = "1.2"
 tempfile = "3"
 futures-util = { version = "0.3", features = ["sink"] }
@@ -40,3 +41,4 @@ tokio-tungstenite = "0.29"
 
 [features]
 server = []
+midi-backend = ["dep:midir"]

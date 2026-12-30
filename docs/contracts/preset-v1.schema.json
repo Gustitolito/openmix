@@ -50,6 +50,10 @@
     "auto_switch": {
       "$ref": "#/$defs/AutoSwitchConfig",
       "description": "Optional voice-activity auto-switching configuration (v1.5.0, additive); defaults when omitted and is omitted on serialization when matching AutoSwitchConfig::default(). Runtime state is never persisted."
+    },
+    "automation": {
+      "$ref": "#/$defs/AutomationConfig",
+      "description": "Optional persisted macros, shortcuts, activators, and MIDI/OSC settings (v1.6.0, additive); defaults when omitted and is omitted on serialization when matching AutomationConfig::default()."
     }
   },
   "required": ["metadata", "production", "inputs", "switcher", "overlays", "transitions", "audio", "dynamic_slots", "outputs_config"],
@@ -1832,6 +1836,92 @@
     "TransitionSlotIndex": {
       "type": "string",
       "enum": ["Slot1", "Slot2", "Slot3", "Slot4"]
+    },
+    "AutomationConfig": {
+      "type": "object",
+      "properties": {
+        "macros": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/MacroDefinition"},
+          "maxItems": 128
+        },
+        "shortcuts": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/PersistedShortcutRule"},
+          "maxItems": 256
+        },
+        "activators": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/PersistedActivatorRule"},
+          "maxItems": 256
+        },
+        "midi_osc": {"$ref": "#/$defs/MidiOscSettings"}
+      },
+      "additionalProperties": false
+    },
+    "MacroDefinition": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "format": "uuid"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 64},
+        "description": {"type": "string", "maxLength": 256},
+        "category": {"type": "string"},
+        "allow_concurrent": {"type": "boolean"},
+        "steps": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/MacroStep"},
+          "maxItems": 64
+        }
+      },
+      "required": ["id", "name"],
+      "additionalProperties": false
+    },
+    "MacroStep": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "label": {"type": "string", "maxLength": 64},
+        "continue_on_error": {"type": "boolean"},
+        "kind": {"type": "object"}
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    },
+    "PersistedShortcutRule": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "format": "uuid"},
+        "title": {"type": "string", "maxLength": 64},
+        "enabled": {"type": "boolean"},
+        "trigger": {"type": "object"},
+        "action": {"type": "object"}
+      },
+      "required": ["id", "trigger", "action"],
+      "additionalProperties": false
+    },
+    "PersistedActivatorRule": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "format": "uuid"},
+        "kind": {"oneOf": [{"type": "string"}, {"type": "object"}]},
+        "input": {"type": "string", "format": "uuid"},
+        "target": {"type": "object"}
+      },
+      "required": ["id", "kind", "target"],
+      "additionalProperties": false
+    },
+    "MidiOscSettings": {
+      "type": "object",
+      "properties": {
+        "osc_enabled": {"type": "boolean"},
+        "osc_listen_host": {"type": "string"},
+        "osc_listen_port": {"type": "integer", "minimum": 0, "maximum": 65535},
+        "allow_remote_osc": {"type": "boolean"},
+        "midi_enabled": {"type": "boolean"},
+        "midi_input_device": {"type": "string", "maxLength": 128},
+        "midi_output_device": {"type": "string", "maxLength": 128}
+      },
+      "additionalProperties": false
     }
   }
 }

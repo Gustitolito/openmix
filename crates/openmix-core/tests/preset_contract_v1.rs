@@ -73,6 +73,12 @@ fn shipped_eras_round_trip_through_a_live_engine() {
                 .unwrap()
                 .contains("dual_canvas")
         );
+        assert!(
+            !serialize_preset(&expected, PresetFormat::Json)
+                .unwrap()
+                .contains("\"automation\"")
+        );
+        assert!(!canonical_toml.contains("[automation]"));
         assert_eq!(
             load_and_round_trip(
                 StudioPreset::load_toml_migrated(toml.unwrap_or(&canonical_toml)).unwrap()
@@ -184,9 +190,21 @@ fn schema_declares_the_serialized_top_level_fields_and_legacy_defaults() {
         "a default auto_switch is omitted"
     );
     preset.auto_switch.enabled = true;
+    assert!(
+        serde_json::to_value(&preset)
+            .unwrap()
+            .get("automation")
+            .is_none(),
+        "a default automation is omitted"
+    );
+    preset.automation.midi_osc.osc_listen_port = 9001;
     let serialized = serde_json::to_value(preset).unwrap();
     assert_eq!(serialized["rundown"]["name"], "Studio A");
     assert_eq!(serialized["auto_switch"]["enabled"], true);
+    assert_eq!(
+        serialized["automation"]["midi_osc"]["osc_listen_port"],
+        9001
+    );
     let expected_properties: Vec<_> = serialized.as_object().unwrap().keys().collect();
     let properties: Vec<_> = schema["properties"].as_object().unwrap().keys().collect();
     assert_eq!(properties, expected_properties);
@@ -410,4 +428,160 @@ fn v150_auto_switch_round_trips_in_both_formats_and_matches_the_schema() {
     let mut invalid = preset;
     invalid.auto_switch.activation_threshold_db = f32::NAN;
     assert!(invalid.canonicalize_floats().is_err());
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn v160_automation_round_trips_in_both_formats_and_validates_bounds() {
+    use openmix_core::{
+        InputCategory, MacroDefinition, MacroStep, MacroStepKind, MixId, PersistedActivatorKind,
+        PersistedActivatorRule, PersistedActivatorTarget, PersistedInputTriggerKind,
+        PersistedKeyModifiers, PersistedMidiMessageKind, PersistedShortcutAction,
+        PersistedShortcutRule, PersistedTriggerSource,
+    };
+
+    let mut preset = StudioPreset::from_json(MINIMAL_JSON).unwrap();
+    let id = preset.inputs[0].id;
+    for format in [PresetFormat::Json, PresetFormat::Toml] {
+        assert!(
+            !serialize_preset(&preset, format)
+                .unwrap()
+                .contains("automation")
+        );
+    }
+
+    preset.automation.macros.push(MacroDefinition {
+        id: uuid::Uuid::new_v4(),
+        name: "Go Live".into(),
+        description: "Cut then wait".into(),
+        category: InputCategory::Red,
+        allow_concurrent: false,
+        steps: vec![
+            MacroStep {
+                enabled: true,
+                label: "Cut".into(),
+                continue_on_error: false,
+                kind: MacroStepKind::Function {
+                    function: "Cut".into(),
+                    target: None,
+                    value: String::new(),
+                    duration_ms: 0,
+                    selected_name: None,
+                    selected_index: None,
+                    mix: MixId::Main,
+                    channel: None,
+                },
+            },
+            MacroStep {
+                enabled: true,
+                label: "Pause".into(),
+                continue_on_error: true,
+                kind: MacroStepKind::Wait { duration_ms: 250 },
+            },
+        ],
+    });
+    preset.automation.shortcuts.push(PersistedShortcutRule {
+        id: uuid::Uuid::new_v4(),
+        title: "Space Cut".into(),
+        enabled: true,
+        trigger: PersistedTriggerSource::Keyboard {
+            key: "Space".into(),
+            modifiers: PersistedKeyModifiers::default(),
+            global: false,
+        },
+        action: PersistedShortcutAction {
+            function: "RunMacro".into(),
+            target: None,
+            value: preset.automation.macros[0].id.to_string(),
+            duration_ms: 0,
+            selected_name: None,
+            selected_index: None,
+            mix: MixId::Main,
+            channel: None,
+            delay_ms: 100,
+        },
+    });
+    preset.automation.shortcuts.push(PersistedShortcutRule {
+        id: uuid::Uuid::new_v4(),
+        title: "On Air Tally".into(),
+        enabled: true,
+        trigger: PersistedTriggerSource::InputEvent {
+            input: id,
+            kind: PersistedInputTriggerKind::OnTransitionIn,
+        },
+        action: PersistedShortcutAction {
+            function: "OverlayInput1In".into(),
+            target: Some(openmix_core::InputTarget::Id(id)),
+            value: String::new(),
+            duration_ms: 0,
+            selected_name: None,
+            selected_index: None,
+            mix: MixId::Main,
+            channel: None,
+            delay_ms: 0,
+        },
+    });
+    preset.automation.activators.push(PersistedActivatorRule {
+        id: uuid::Uuid::new_v4(),
+        kind: PersistedActivatorKind::InputProgram,
+        input: Some(id),
+        target: PersistedActivatorTarget::OscOut {
+            target_addr: "127.0.0.1:9005".into(),
+            address: "/tally/cam1".into(),
+        },
+    });
+    preset.automation.activators.push(PersistedActivatorRule {
+        id: uuid::Uuid::new_v4(),
+        kind: PersistedActivatorKind::Recording,
+        input: None,
+        target: PersistedActivatorTarget::MidiOut {
+            device: None,
+            channel: 1,
+            kind: PersistedMidiMessageKind::NoteOn,
+            number: 60,
+            on_value: 127,
+            off_value: 0,
+        },
+    });
+    preset.automation.midi_osc.osc_enabled = true;
+    preset.automation.midi_osc.osc_listen_port = 9001;
+
+    for format in [PresetFormat::Json, PresetFormat::Toml] {
+        let raw = serialize_preset(&preset, format).unwrap();
+        let loaded = match format {
+            PresetFormat::Json => StudioPreset::load_json_migrated(&raw),
+            PresetFormat::Toml => StudioPreset::load_toml_migrated(&raw),
+        }
+        .unwrap();
+        assert_eq!(loaded.report.steps_applied.len(), 0);
+        assert_eq!(load_and_round_trip(loaded), preset);
+    }
+
+    // Non-loopback host rejected without allow_remote_osc.
+    let mut bad = preset.clone();
+    bad.automation.midi_osc.osc_listen_host = "0.0.0.0".into();
+    assert!(bad.validate().is_err());
+
+    // Dangling InputEvent and Activator input refs rejected.
+    let mut bad = preset.clone();
+    bad.automation.activators[0].input = Some(openmix_core::InputId::new());
+    assert!(bad.validate().is_err());
+
+    // Removing the referenced input prunes dangling InputEvent & Activator rules.
+    let mut engine = common::engine();
+    common::apply(
+        &mut engine,
+        CoreCommand::LoadPreset {
+            preset: Box::new(preset),
+        },
+    );
+    let outcome = common::apply(&mut engine, CoreCommand::RemoveInput { id });
+    assert!(
+        outcome
+            .events
+            .iter()
+            .any(|e| matches!(e.kind, openmix_core::StudioEventKind::AutomationUpdated))
+    );
+    assert_eq!(engine.snapshot().automation.shortcuts.len(), 1);
+    assert_eq!(engine.snapshot().automation.activators.len(), 1);
 }

@@ -25,6 +25,11 @@ impl ShortcutDraft {
 
 impl StudioApp {
     pub(super) fn shortcut_settings(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot) {
+        self.automation_dialog(ui, snapshot);
+    }
+
+    #[allow(dead_code)]
+    fn legacy_shortcut_settings(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot) {
         let rules = self.backend.shortcut_rules();
         ui.horizontal_wrapped(|ui| {
             for (view, label) in [

@@ -10,16 +10,14 @@ use std::{
 use arc_swap::ArcSwap;
 use openmix_api::{
     ApiDispatchError, CommandSink,
-    shortcuts::{
-        InputTriggerKind, KeyInputEvent, KeyModifiers, ShortcutAction, ShortcutEngine,
-        TriggerSource,
-    },
+    shortcuts::{KeyInputEvent, KeyModifiers, ShortcutEngine},
 };
 use openmix_audio::AudioCommand;
 use openmix_compositor::SharedTextureHandle;
 use openmix_core::{AudioMeterFrame, CoreCommand, InputTarget, StudioEvent, StudioSnapshot};
 use openmix_ui::{
-    ActivatorEvent, CaptureDeviceOption, FileDialogRequest, FileDialogResult, RuleTrigger,
+    ActivatorEvent, CaptureDeviceOption, FileDialogRequest, FileDialogResult, MacroRuntimeView,
+    MidiDeviceInventoryView, MidiInboundView, MidiOscStatusView, OscInboundView, RuleTrigger,
     ShortcutEdit, ShortcutHandled, ShortcutRule, TelemetrySnapshot, UiBackend, UiDispatchError,
     UiKeyEvent, UiNotice, desktop::spawn_file_dialog_in, request_fullscreen_repaint,
 };
@@ -50,7 +48,6 @@ pub struct AppUiBackend {
     applications: Arc<ArcSwap<Vec<openmix_audio::AudioApplicationInfo>>>,
     refreshing_applications: Arc<std::sync::atomic::AtomicBool>,
     shortcuts: ShortcutEngine,
-    shortcut_ids: Mutex<Vec<Uuid>>,
     events: Mutex<broadcast::Receiver<StudioEvent>>,
     notices: Mutex<Vec<UiNotice>>,
     external_output_conflict: AtomicBool,
@@ -92,7 +89,6 @@ impl AppUiBackend {
             invalid_omt_target: Mutex::default(),
             next_vcam_start: AtomicU64::new(0),
             vcam_start_outcomes: Mutex::default(),
-            shortcut_ids: Mutex::default(),
             context: Mutex::default(),
             dialogs: Mutex::default(),
         }
@@ -474,45 +470,56 @@ impl UiBackend for AppUiBackend {
     }
 
     fn shortcut_rules(&self) -> Vec<ShortcutRule> {
-        let ids = self.shortcut_ids.lock();
-        self.shortcuts
-            .rules()
-            .into_iter()
+        self.snapshot()
+            .automation
+            .shortcuts
+            .iter()
             .filter_map(|rule| {
-                let id = u64::try_from(ids.iter().position(|id| *id == rule.id)?).ok()?;
                 let input = match rule.action.target {
                     Some(InputTarget::Id(id)) => Some(id),
                     _ => None,
                 };
-                let trigger = match rule.trigger {
-                    TriggerSource::Keyboard {
+                let trigger = match &rule.trigger {
+                    openmix_core::PersistedTriggerSource::Keyboard {
                         key,
                         modifiers,
                         global: false,
                     } => RuleTrigger::Keyboard(UiKeyEvent {
-                        key,
+                        key: key.clone(),
                         ctrl: modifiers.ctrl,
                         alt: modifiers.alt,
                         shift: modifiers.shift,
                         meta: modifiers.meta,
                     }),
-                    TriggerSource::InputEvent { kind, .. } => RuleTrigger::Activator(match kind {
-                        InputTriggerKind::OnTransitionIn => ActivatorEvent::OnTransitionIn,
-                        InputTriggerKind::OnTransitionOut => ActivatorEvent::OnTransitionOut,
-                        InputTriggerKind::OnCompletion => ActivatorEvent::OnCompletion,
-                        InputTriggerKind::OnOverlayIn => ActivatorEvent::OnOverlayIn,
-                        InputTriggerKind::OnOverlayOut => ActivatorEvent::OnOverlayOut,
-                        _ => return None,
-                    }),
+                    openmix_core::PersistedTriggerSource::InputEvent { kind, .. } => {
+                        RuleTrigger::Activator(match kind {
+                            openmix_core::PersistedInputTriggerKind::OnTransitionIn => {
+                                ActivatorEvent::OnTransitionIn
+                            }
+                            openmix_core::PersistedInputTriggerKind::OnTransitionOut => {
+                                ActivatorEvent::OnTransitionOut
+                            }
+                            openmix_core::PersistedInputTriggerKind::OnCompletion => {
+                                ActivatorEvent::OnCompletion
+                            }
+                            openmix_core::PersistedInputTriggerKind::OnOverlayIn => {
+                                ActivatorEvent::OnOverlayIn
+                            }
+                            openmix_core::PersistedInputTriggerKind::OnOverlayOut => {
+                                ActivatorEvent::OnOverlayOut
+                            }
+                            _ => return None,
+                        })
+                    }
                     _ => return None,
                 };
                 Some(ShortcutRule {
-                    id: Some(id),
+                    id: Some(rule.id),
                     enabled: rule.enabled,
                     trigger,
-                    function: rule.action.function,
+                    function: rule.action.function.clone(),
                     input,
-                    value: rule.action.value,
+                    value: rule.action.value.clone(),
                     duration_ms: rule.action.duration_ms,
                     delay_ms: rule.action.delay_ms,
                     mix: rule.action.mix,
@@ -522,67 +529,144 @@ impl UiBackend for AppUiBackend {
     }
 
     fn apply_shortcut_edit(&self, edit: ShortcutEdit) -> Result<(), UiNotice> {
-        let mut ids = self.shortcut_ids.lock();
-        let lookup = |id: u64| {
-            usize::try_from(id)
-                .ok()
-                .and_then(|i| ids.get(i).copied())
-                .ok_or_else(|| UiNotice::FileIoError("Shortcut no longer exists".into()))
-        };
-        let rule = match edit {
-            ShortcutEdit::Remove(id) => {
-                let _ = self.shortcuts.remove(lookup(id)?);
-                return Ok(());
+        let cmd = match edit {
+            ShortcutEdit::Remove(id) => CoreCommand::RemoveAutomationShortcut { id },
+            ShortcutEdit::Upsert(rule) => {
+                let id = rule.id.unwrap_or_else(Uuid::new_v4);
+                let trigger = match rule.trigger {
+                    RuleTrigger::Keyboard(event) => {
+                        openmix_core::PersistedTriggerSource::Keyboard {
+                            modifiers: openmix_core::PersistedKeyModifiers {
+                                ctrl: event.ctrl,
+                                alt: event.alt,
+                                shift: event.shift,
+                                meta: event.meta,
+                            },
+                            key: event.key,
+                            global: false,
+                        }
+                    }
+                    RuleTrigger::Activator(event) => {
+                        openmix_core::PersistedTriggerSource::InputEvent {
+                            input: rule.input.ok_or_else(|| {
+                                UiNotice::FileIoError("Select a trigger input".into())
+                            })?,
+                            kind: match event {
+                                ActivatorEvent::OnTransitionIn => {
+                                    openmix_core::PersistedInputTriggerKind::OnTransitionIn
+                                }
+                                ActivatorEvent::OnTransitionOut => {
+                                    openmix_core::PersistedInputTriggerKind::OnTransitionOut
+                                }
+                                ActivatorEvent::OnCompletion => {
+                                    openmix_core::PersistedInputTriggerKind::OnCompletion
+                                }
+                                ActivatorEvent::OnOverlayIn => {
+                                    openmix_core::PersistedInputTriggerKind::OnOverlayIn
+                                }
+                                ActivatorEvent::OnOverlayOut => {
+                                    openmix_core::PersistedInputTriggerKind::OnOverlayOut
+                                }
+                            },
+                        }
+                    }
+                };
+                CoreCommand::UpsertAutomationShortcut {
+                    rule: openmix_core::PersistedShortcutRule {
+                        id,
+                        title: rule.function.clone(),
+                        enabled: rule.enabled,
+                        trigger,
+                        action: openmix_core::PersistedShortcutAction {
+                            function: rule.function,
+                            target: rule.input.map(InputTarget::Id),
+                            value: rule.value,
+                            duration_ms: rule.duration_ms,
+                            delay_ms: rule.delay_ms,
+                            mix: rule.mix,
+                            selected_name: None,
+                            selected_index: None,
+                            channel: None,
+                        },
+                    },
+                }
             }
-            ShortcutEdit::Upsert(rule) => rule,
         };
-        let id = rule
-            .id
-            .map(lookup)
-            .transpose()?
-            .unwrap_or_else(Uuid::new_v4);
-        let trigger = match rule.trigger {
-            RuleTrigger::Keyboard(event) => TriggerSource::Keyboard {
-                modifiers: modifiers(&event),
-                key: event.key,
-                global: false,
-            },
-            RuleTrigger::Activator(event) => TriggerSource::InputEvent {
-                input: rule
-                    .input
-                    .ok_or_else(|| UiNotice::FileIoError("Select a trigger input".into()))?,
-                kind: match event {
-                    ActivatorEvent::OnTransitionIn => InputTriggerKind::OnTransitionIn,
-                    ActivatorEvent::OnTransitionOut => InputTriggerKind::OnTransitionOut,
-                    ActivatorEvent::OnCompletion => InputTriggerKind::OnCompletion,
-                    ActivatorEvent::OnOverlayIn => InputTriggerKind::OnOverlayIn,
-                    ActivatorEvent::OnOverlayOut => InputTriggerKind::OnOverlayOut,
-                },
-            },
-        };
-        self.shortcuts
-            .upsert(openmix_api::shortcuts::ShortcutRule {
-                id,
-                title: rule.function.clone(),
-                enabled: rule.enabled,
-                trigger,
-                action: ShortcutAction {
-                    function: rule.function,
-                    target: rule.input.map(InputTarget::Id),
-                    value: rule.value,
-                    duration_ms: rule.duration_ms,
-                    delay_ms: rule.delay_ms,
-                    mix: rule.mix,
-                    selected_name: None,
-                    selected_index: None,
-                    channel: None,
-                },
-            })
-            .map_err(|error| UiNotice::FileIoError(error.to_string()))?;
-        if rule.id.is_none() {
-            ids.push(id);
+        self.dispatch_core(cmd).map_err(UiNotice::DispatchFailed)
+    }
+
+    fn macro_runtime(&self) -> MacroRuntimeView {
+        let status = self.shortcuts.macro_runtime_status();
+        MacroRuntimeView {
+            running_macro_ids: status.running_macro_ids,
+            active_run_count: status.active_run_count,
+            total_runs: status.total_runs,
+            last_error: status.last_completed.and_then(|o| o.error),
         }
-        Ok(())
+    }
+
+    fn run_macro(&self, id: Uuid) -> Result<(), UiNotice> {
+        let snap = self.snapshot();
+        self.shortcuts
+            .sync_from_automation(&snap.automation, snap.revision, false);
+        self.shortcuts
+            .run_macro(id)
+            .map_err(|err| UiNotice::FileIoError(err.to_string()))
+    }
+
+    fn stop_macro(&self, id: Uuid) {
+        let _ = self.shortcuts.stop_macro(id);
+    }
+
+    fn stop_all_macros(&self) {
+        let _ = self.shortcuts.stop_all_macros();
+    }
+
+    fn midi_osc_status(&self) -> MidiOscStatusView {
+        let inv = self.shortcuts.midi_devices();
+        let last_midi = self
+            .shortcuts
+            .last_midi_inbound()
+            .map(|ev| MidiInboundView {
+                device: ev.device,
+                channel: ev.channel,
+                kind: ev.kind.into(),
+                number: ev.number,
+                value: ev.value,
+            });
+        let last_osc = self.shortcuts.last_osc_inbound().map(|ev| OscInboundView {
+            source: ev.source,
+            address: ev.address,
+            value_display: ev.value.map(|v| format!("{v:.3}")),
+        });
+        MidiOscStatusView {
+            midi_devices: MidiDeviceInventoryView {
+                available: inv.available,
+                inputs: inv.inputs,
+                outputs: inv.outputs,
+                error: inv.error,
+            },
+            osc_bound_addr: self.shortcuts.osc_bound_addr().map(|a| a.to_string()),
+            last_midi,
+            last_osc,
+        }
+    }
+
+    fn rescan_midi(&self) -> MidiDeviceInventoryView {
+        let inv = self.shortcuts.rescan_midi();
+        MidiDeviceInventoryView {
+            available: inv.available,
+            inputs: inv.inputs,
+            outputs: inv.outputs,
+            error: inv.error,
+        }
+    }
+
+    fn function_names(&self) -> Vec<String> {
+        openmix_api::functions::function_catalog()
+            .iter()
+            .map(|entry| entry.name.to_owned())
+            .collect()
     }
 }
 

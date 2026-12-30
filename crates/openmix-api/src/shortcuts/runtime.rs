@@ -1,9 +1,14 @@
 use openmix_core::{
-    AudioMeterFrame, InputState, MixId, OverlayState, SourceHealth, StudioEventKind, StudioSnapshot,
+    AudioMeterFrame, AutomationConfig, InputState, MacroDefinition, MidiOscSettings, MixId,
+    OverlayState, SourceHealth, StudioEventKind, StudioSnapshot,
 };
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    net::SocketAddr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -15,10 +20,11 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
 use super::{
-    ActivatorKind, ActivatorOutputTarget, ActivatorRule, InputId, InputTarget, InputTriggerKind,
-    KeyInputEvent, MidiBackend, MidiInboundEvent, MidiMessageKind, OscBackend, OscInboundEvent,
-    ShortcutAction, ShortcutRule, TriggerRateLimiter, TriggerSource,
-    scale_normalized_control_value, validate_shortcut_rule,
+    ActivatorKind, ActivatorOutputTarget, ActivatorRule, ControlRateLimiter, InputId, InputTarget,
+    InputTriggerKind, KeyInputEvent, MacroRuntimeStatus, MidiBackend, MidiDeviceInventory,
+    MidiInboundEvent, MidiInboundSummary, MidiMessageKind, OscBackend, OscInboundEvent,
+    OscInboundSummary, ShortcutAction, ShortcutRule, TriggerRateLimiter, TriggerSource,
+    macros::MacroRunner, scale_normalized_control_value, validate_shortcut_rule,
 };
 use crate::{ApiDispatcher, ApiError, engine::TRIGGER_SESSION, http::query::FunctionParams};
 
@@ -30,20 +36,27 @@ struct Registered {
 
 #[derive(Debug, Default)]
 struct Rules {
+    macros: BTreeMap<Uuid, MacroDefinition>,
     shortcuts: BTreeMap<Uuid, Registered>,
     activators: BTreeMap<Uuid, ActivatorRule>,
+    midi_osc: MidiOscSettings,
+    last_synced_revision: u64,
+    has_synced: bool,
     rate: TriggerRateLimiter,
+    control_rate: ControlRateLimiter,
 }
 
 #[derive(Debug, Clone)]
 pub struct ShortcutEngine {
     dispatcher: ApiDispatcher,
     rules: Arc<Mutex<Rules>>,
+    macro_runner: MacroRunner,
+    started: Arc<AtomicBool>,
     midi: Option<Arc<dyn MidiBackend>>,
     osc: Option<Arc<dyn OscBackend>>,
-    runtime: Handle,
-    shutdown: CancellationToken,
-    tasks: TaskTracker,
+    pub(super) runtime: Handle,
+    pub(super) shutdown: CancellationToken,
+    pub(super) tasks: TaskTracker,
 }
 
 impl ShortcutEngine {
@@ -52,6 +65,8 @@ impl ShortcutEngine {
         Self {
             dispatcher,
             rules: Arc::default(),
+            macro_runner: MacroRunner::default(),
+            started: Arc::new(AtomicBool::new(false)),
             midi: None,
             osc: None,
             runtime: Handle::current(),
@@ -85,6 +100,239 @@ impl ShortcutEngine {
             .values()
             .map(|entry| entry.rule.clone())
             .collect()
+    }
+
+    #[must_use]
+    pub fn macros(&self) -> Vec<MacroDefinition> {
+        self.rules
+            .lock()
+            .expect("shortcut rules")
+            .macros
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    #[must_use]
+    pub fn activators(&self) -> Vec<ActivatorRule> {
+        self.rules
+            .lock()
+            .expect("shortcut rules")
+            .activators
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    #[must_use]
+    pub fn macro_runtime_status(&self) -> MacroRuntimeStatus {
+        self.macro_runner.status()
+    }
+
+    #[must_use]
+    pub fn midi_osc_settings(&self) -> MidiOscSettings {
+        self.rules.lock().expect("shortcut rules").midi_osc.clone()
+    }
+
+    #[must_use]
+    pub fn midi_devices(&self) -> MidiDeviceInventory {
+        self.midi
+            .as_ref()
+            .map_or_else(MidiDeviceInventory::default, |m| m.list_devices())
+    }
+
+    #[must_use]
+    pub fn rescan_midi(&self) -> MidiDeviceInventory {
+        self.midi
+            .as_ref()
+            .map_or_else(MidiDeviceInventory::default, |m| m.rescan())
+    }
+
+    #[must_use]
+    pub fn osc_bound_addr(&self) -> Option<SocketAddr> {
+        self.osc.as_ref().and_then(|o| o.bound_addr())
+    }
+
+    #[must_use]
+    pub fn last_midi_inbound(&self) -> Option<MidiInboundSummary> {
+        self.midi
+            .as_ref()
+            .and_then(|m| m.last_inbound())
+            .map(Into::into)
+    }
+
+    #[must_use]
+    pub fn last_osc_inbound(&self) -> Option<OscInboundSummary> {
+        self.osc
+            .as_ref()
+            .and_then(|o| o.last_inbound())
+            .map(Into::into)
+    }
+
+    /// Synchronizes runtime automation tables and MIDI/OSC backends from the
+    /// authoritative `StudioSnapshot::automation` using a monotonic revision guard.
+    pub fn sync_from_automation(&self, automation: &AutomationConfig, revision: u64, force: bool) {
+        let reconfigure_settings = {
+            let mut rules = self.rules.lock().expect("shortcut rules");
+            if !force && rules.has_synced && revision < rules.last_synced_revision {
+                return;
+            }
+            if !rules.has_synced && automation.is_default() {
+                rules.has_synced = true;
+                rules.last_synced_revision = revision;
+                return;
+            }
+            rules.has_synced = true;
+            rules.last_synced_revision = revision;
+
+            rules.macros = automation
+                .macros
+                .iter()
+                .cloned()
+                .map(|m| (m.id, m))
+                .collect();
+
+            let incoming_shortcuts: BTreeMap<Uuid, ShortcutRule> = automation
+                .shortcuts
+                .iter()
+                .cloned()
+                .map(|r| (r.id, ShortcutRule::from(r)))
+                .collect();
+            let mut old_shortcuts = std::mem::take(&mut rules.shortcuts);
+            for (id, rule) in incoming_shortcuts {
+                if let Some(existing) = old_shortcuts.remove(&id) {
+                    if existing.rule == rule {
+                        rules.shortcuts.insert(id, existing);
+                    } else {
+                        existing.pending.cancel();
+                        rules.rate.remove_rule(id);
+                        rules.shortcuts.insert(
+                            id,
+                            Registered {
+                                rule,
+                                pending: self.shutdown.child_token(),
+                            },
+                        );
+                    }
+                } else {
+                    rules.shortcuts.insert(
+                        id,
+                        Registered {
+                            rule,
+                            pending: self.shutdown.child_token(),
+                        },
+                    );
+                }
+            }
+            for (id, removed) in old_shortcuts {
+                removed.pending.cancel();
+                rules.rate.remove_rule(id);
+            }
+
+            rules.activators = automation
+                .activators
+                .iter()
+                .cloned()
+                .filter_map(|r| match ActivatorRule::try_from(r) {
+                    Ok(rule) => Some((rule.id, rule)),
+                    Err(error) => {
+                        tracing::warn!(%error, "skipping invalid persisted activator");
+                        None
+                    }
+                })
+                .collect();
+
+            if force || rules.midi_osc != automation.midi_osc {
+                rules.midi_osc = automation.midi_osc.clone();
+                Some(automation.midi_osc.clone())
+            } else {
+                None
+            }
+        };
+
+        if let Some(settings) = reconfigure_settings {
+            if let Some(osc) = &self.osc
+                && let Err(error) = osc.reconfigure(&settings)
+            {
+                tracing::warn!(%error, "OSC backend reconfigure failed");
+            }
+            if let Some(midi) = &self.midi
+                && let Err(error) = midi.reconfigure(&settings)
+            {
+                tracing::warn!(%error, "MIDI backend reconfigure failed");
+            }
+        }
+    }
+
+    pub fn run_macro(&self, id: Uuid) -> Result<(), ApiError> {
+        let session = self.dispatcher.sink().snapshot().session_revision;
+        self.run_macro_in_session(id, session)
+    }
+
+    fn run_macro_in_session(&self, id: Uuid, session: u64) -> Result<(), ApiError> {
+        let macro_def = self
+            .rules
+            .lock()
+            .expect("shortcut rules")
+            .macros
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| ApiError::invalid("Macro", &format!("macro {id} not found")))?;
+        self.macro_runner.spawn(self, macro_def, session)
+    }
+
+    #[must_use]
+    pub fn stop_macro(&self, id: Uuid) -> usize {
+        self.macro_runner.stop_macro(id)
+    }
+
+    #[must_use]
+    pub fn stop_all_macros(&self) -> usize {
+        self.macro_runner.stop_all()
+    }
+
+    fn intercept_macro_command(
+        &self,
+        function: &str,
+        value: &str,
+        session: u64,
+    ) -> Option<Result<(), ApiError>> {
+        if function.eq_ignore_ascii_case("RunMacro") {
+            let trimmed = value.trim();
+            let id = if let Ok(id) = Uuid::parse_str(trimmed) {
+                id
+            } else {
+                let found = self
+                    .rules
+                    .lock()
+                    .expect("shortcut rules")
+                    .macros
+                    .values()
+                    .find(|m| m.name.eq_ignore_ascii_case(trimmed))
+                    .map(|m| m.id);
+                let Some(id) = found else {
+                    return Some(Err(ApiError::invalid(
+                        "Value",
+                        &format!("macro '{trimmed}' not found"),
+                    )));
+                };
+                id
+            };
+            return Some(self.run_macro_in_session(id, session));
+        }
+        if function.eq_ignore_ascii_case("StopMacro") {
+            let trimmed = value.trim();
+            let Ok(id) = Uuid::parse_str(trimmed) else {
+                return Some(Err(ApiError::invalid("Value", "expected a macro UUID")));
+            };
+            let _ = self.stop_macro(id);
+            return Some(Ok(()));
+        }
+        if function.eq_ignore_ascii_case("StopAllMacros") {
+            let _ = self.stop_all_macros();
+            return Some(Ok(()));
+        }
+        None
     }
 
     pub fn upsert(&self, rule: ShortcutRule) -> Result<(), ApiError> {
@@ -135,6 +383,7 @@ impl ShortcutEngine {
     }
 
     pub fn clear_pending_triggers(&self) {
+        let _ = self.macro_runner.stop_all();
         for entry in self
             .rules
             .lock()
@@ -202,11 +451,24 @@ impl ShortcutEngine {
         params: &FunctionParams,
         trigger: TriggerSource,
     ) -> Result<openmix_core::CommandOutcome, ApiError> {
+        let session = self.dispatcher.sink().snapshot().session_revision;
+        if let Some(macro_result) =
+            self.intercept_macro_command(&params.function, &params.value, session)
+        {
+            macro_result?;
+            let _ = self.handle_trigger(&trigger);
+            let revision = self.dispatcher.sink().snapshot().revision;
+            return Ok(openmix_core::CommandOutcome {
+                revision,
+                events: Vec::new(),
+                audio_deltas: Vec::new(),
+            });
+        }
+        if params.function.eq_ignore_ascii_case("ClearPendingTriggers") {
+            self.clear_pending_triggers();
+        }
         let result = self.dispatcher.execute(params).await;
         if result.is_ok() {
-            if params.function.eq_ignore_ascii_case("ClearPendingTriggers") {
-                self.clear_pending_triggers();
-            }
             let _ = self.handle_trigger(&trigger);
         } else if matches!(result, Err(ApiError::UnknownFunction(_)))
             && self.handle_trigger(&trigger)
@@ -270,7 +532,7 @@ impl ShortcutEngine {
         matched
     }
 
-    async fn execute_action(
+    pub(super) async fn execute_action(
         &self,
         action: ShortcutAction,
         normalized: Option<f32>,
@@ -280,6 +542,11 @@ impl ShortcutEngine {
             .is_some_and(|session| session != snapshot.session_revision)
         {
             return Err(crate::ApiDispatchError::Closed.into());
+        }
+        if let Some(macro_result) =
+            self.intercept_macro_command(&action.function, &action.value, snapshot.session_revision)
+        {
+            return macro_result;
         }
         let input = match action.target {
             None => String::new(),
@@ -323,6 +590,19 @@ impl ShortcutEngine {
     }
 
     fn midi_input(&self, event: &MidiInboundEvent) {
+        let key = format!(
+            "midi:{}:{}:{:?}:{}",
+            event.device, event.channel, event.kind, event.number
+        );
+        if !self
+            .rules
+            .lock()
+            .expect("shortcut rules")
+            .control_rate
+            .check_and_record(&key, Instant::now().into_std())
+        {
+            return;
+        }
         let normalized = matches!(
             event.kind,
             MidiMessageKind::ControlChange | MidiMessageKind::PitchBend
@@ -334,6 +614,16 @@ impl ShortcutEngine {
     }
 
     fn osc_input(&self, event: &OscInboundEvent) {
+        let key = format!("osc:{}:{}", event.source.ip().to_canonical(), event.address);
+        if !self
+            .rules
+            .lock()
+            .expect("shortcut rules")
+            .control_rate
+            .check_and_record(&key, Instant::now().into_std())
+        {
+            return;
+        }
         self.fire_matching(
             None,
             event.value,
@@ -341,9 +631,18 @@ impl ShortcutEngine {
         );
     }
 
+    /// Starts the background event/MIDI/OSC/activator loop at most once.
+    pub fn start_background(&self) {
+        self.start();
+    }
+
     pub(crate) fn start(&self) {
+        if self.started.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let mut events = self.dispatcher.sink().subscribe_events();
         let initial = self.dispatcher.sink().snapshot();
+        self.sync_from_automation(&initial.automation, initial.revision, false);
         let mut cursor = TriggerCursor::new(&initial, self.dispatcher.sink().meters());
         let engine = self.clone();
         let mut midi = self
@@ -366,10 +665,11 @@ impl ShortcutEngine {
                         cursor.refresh(&snapshot, engine.dispatcher.sink().meters());
                         match event {
                             Ok(event) if event.revision > cursor.baseline => {
-                                engine.studio_event(&event.kind, &mut cursor.progress, cursor.session);
+                                engine.studio_event(&event.kind, &snapshot, event.revision, &mut cursor.progress, cursor.session);
                             }
                             Ok(_) => {}
                             Err(broadcast::error::RecvError::Lagged(_)) => {
+                                engine.sync_from_automation(&snapshot.automation, snapshot.revision, false);
                                 cursor = TriggerCursor::new(&snapshot, engine.dispatcher.sink().meters());
                             },
                             Err(broadcast::error::RecvError::Closed) => break,
@@ -394,11 +694,19 @@ impl ShortcutEngine {
 
     pub(crate) async fn stop(&self) {
         self.shutdown.cancel();
+        let _ = self.macro_runner.stop_all();
         self.tasks.close();
         self.tasks.wait().await;
     }
 
-    fn studio_event(&self, event: &StudioEventKind, progress: &mut TriggerProgress, session: u64) {
+    fn studio_event(
+        &self,
+        event: &StudioEventKind,
+        snapshot: &StudioSnapshot,
+        revision: u64,
+        progress: &mut TriggerProgress,
+        session: u64,
+    ) {
         let trigger = |id: Option<InputId>, kind| {
             if let Some(input) = id {
                 let trigger = TriggerSource::InputEvent { input, kind };
@@ -452,8 +760,13 @@ impl ShortcutEngine {
                     trigger(input.or(old_input), InputTriggerKind::OnOverlayOut);
                 }
             }
+            StudioEventKind::AutomationUpdated | StudioEventKind::ConfigHistoryApplied { .. } => {
+                self.sync_from_automation(&snapshot.automation, revision, false);
+            }
             StudioEventKind::PresetLoaded { .. } | StudioEventKind::StudioReset => {
-                *progress = TriggerProgress::from_snapshot(&self.dispatcher.sink().snapshot());
+                let _ = self.macro_runner.stop_all();
+                self.sync_from_automation(&snapshot.automation, snapshot.revision, true);
+                *progress = TriggerProgress::from_snapshot(snapshot);
             }
             StudioEventKind::InputPlaybackCompleted { id } => {
                 trigger(Some(*id), InputTriggerKind::OnCompletion);

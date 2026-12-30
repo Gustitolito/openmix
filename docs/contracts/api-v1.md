@@ -26,7 +26,7 @@ All paths in the HTTP tables are relative to `/api/v1`.
 | `POST /ws-ticket` | Issue a single-use WebSocket ticket. Returns `ticket` and `expires_in_secs` (30). |
 | `GET /ws` | Upgrade to WebSocket. See framing below. |
 
-The `capabilities` array advertises contract support for `switcher`, `overlays`, `extended_overlays`, `audio_mixer`, `recording`, `iso_recording`, `streaming`, `openmix_call`, `fullscreen_outputs`, `web_controller`, `animated_titles`, `live_data_sources`, `instant_replay`, `virtual_camera`, `web_browser`, `ptz`, `media_plugins`, `app_audio`, `multiview_24`, `iso_audio_buses`, `dual_canvas`, `omt_transport` (built-in Open Media Transport inputs and outputs), `reference_plugins` (the C ABI v1 reference adapters and the `/outputs/external` control), `live_captions` (open GPU caption overlay and local STT / live-text), `closed_captions_cea608` (ATSC A/53 `GA94` CEA-608/708 SEI injection and `.vtt`/`.srt` sidecars) and `voice_auto_switch` (voice-activity camera director). Runtime availability of platform backends is reported by their corresponding endpoints.
+The `capabilities` array advertises contract support for `switcher`, `overlays`, `extended_overlays`, `audio_mixer`, `recording`, `iso_recording`, `streaming`, `openmix_call`, `fullscreen_outputs`, `web_controller`, `animated_titles`, `live_data_sources`, `instant_replay`, `virtual_camera`, `web_browser`, `ptz`, `media_plugins`, `app_audio`, `multiview_24`, `iso_audio_buses`, `dual_canvas`, `omt_transport` (built-in Open Media Transport inputs and outputs), `reference_plugins` (the C ABI v1 reference adapters and the `/outputs/external` control), `live_captions` (open GPU caption overlay and local STT / live-text), `closed_captions_cea608` (ATSC A/53 `GA94` CEA-608/708 SEI injection and `.vtt`/`.srt` sidecars), `voice_auto_switch` (voice-activity camera director), `macros` (multi-step declarative macro engine), `native_osc` (pure-Rust OSC 1.0 UDP backend) and `native_midi` (cross-platform OS MIDI backend). Runtime availability of platform backends is reported by their corresponding endpoints.
 
 Diagnostics returns string fields `app_version` and `api_version`. Its integer fields are `uptime_ms` (monotonic elapsed milliseconds since server startup), `revision`, `clock_us` (studio clock), `input_count`, `ws_clients`, `tcp_clients` and `streaming_active_channels` (connecting, live or reconnecting). `active_program_input` is the Main Program input UUID or null. `recording_active`, `iso_active`, `virtual_camera_active`, `replay_recording` and `replay_playing` are booleans. Replay playback is active when either channel is playing.
 
@@ -280,3 +280,17 @@ The `voice_auto_switch` capability adds a voice-activity camera director. Speake
 | `ResumeAutoSwitch` | None |
 
 Crash recovery always restores the director disarmed.
+
+### Macros, triggers, activators and MIDI/OSC
+
+| Method and path | Request and response |
+| --- | --- |
+| `GET /macros`, `POST /macros` | List saved macros with live `runtime` status, or upsert a `MacroDefinition` (UUID optional). |
+| `DELETE /macros/{id}` | Remove a macro by UUID. Returns 204 or 404 (`MacroNotFound`). |
+| `POST /macros/{id}/run`, `POST /macros/{id}/stop`, `POST /macros/stop-all` | Execute or cancel macro runs asynchronously without blocking the mutation lock. |
+| `GET /activators`, `POST /activators`, `DELETE /activators/{id}` | List, upsert, or remove persisted outbound MIDI/OSC tally activators. |
+| `GET /automation/midi-osc`, `POST /automation/midi-osc` | Read or update `MidiOscSettings`, live `midi_devices`, `osc_bound_addr`, `last_midi`, and `last_osc`. |
+| `POST /automation/midi/rescan` | Rescan OS MIDI input/output devices and return `MidiDeviceInventory`. |
+
+Named functions: `RunMacro` (`Value`: macro UUID or name), `StopMacro` (`Value`: macro UUID), and `StopAllMacros`. Shortcuts created via `GET/POST/DELETE /shortcuts` persist in `StudioSnapshot.automation.shortcuts` and synchronize immediately before returning.
+Crash recovery always disables OSC and MIDI, resets `osc_listen_host` to `127.0.0.1`, drops non-loopback `OscOut` activators, and scrubs sensitive user-authored strings.

@@ -68,6 +68,9 @@ pub struct StudioSnapshot {
     /// Voice-activity director configuration and coarse status.
     #[serde(default)]
     pub auto_switch: crate::AutoSwitchState,
+    /// Persisted multi-step macros, shortcuts, activators, and MIDI/OSC settings.
+    #[serde(default, skip_serializing_if = "crate::AutomationConfig::is_default")]
+    pub automation: crate::AutomationConfig,
 }
 
 impl StudioSnapshot {
@@ -95,6 +98,7 @@ impl StudioSnapshot {
             captions: crate::CaptionState::default(),
             rundown: crate::RundownState::default(),
             auto_switch: crate::AutoSwitchState::default(),
+            automation: crate::AutomationConfig::default(),
         }
     }
 

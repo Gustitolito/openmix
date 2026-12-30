@@ -4,6 +4,7 @@ mod browser;
 mod call;
 mod captions;
 mod data;
+mod macros;
 mod output;
 pub(crate) mod preflight;
 pub(crate) mod ptz;
@@ -18,6 +19,7 @@ pub(crate) use add::AddInputDraft;
 pub(crate) use auto_switch::AutoSwitchDraft;
 pub(crate) use browser::BrowserDraft;
 pub(crate) use data::DataDraft;
+pub(crate) use macros::{AutomationDraft, AutomationTab};
 pub(crate) use output::{route_choice, route_name};
 pub(crate) use ptz::PtzDraft;
 pub(crate) use replay::ReplayDraft;
@@ -54,7 +56,7 @@ impl StudioApp {
             ActiveModal::InputSettings { .. } => Message::DesktopInputSettings,
             ActiveModal::BusDsp { .. } => Message::DesktopBusDsp,
             ActiveModal::OutputSettings(_) => Message::DesktopOutputSettings,
-            ActiveModal::ShortcutsAndTriggers => Message::DesktopShortcutsTriggers,
+            ActiveModal::ShortcutsAndTriggers => Message::MacrosDialogTitle,
             ActiveModal::ConfirmDirtyPreset => Message::DesktopUnsavedPreset,
             ActiveModal::ConfirmRemoveOnAir { .. } => Message::DesktopRemoveLive,
             ActiveModal::About => Message::DesktopAbout,
@@ -66,7 +68,10 @@ impl StudioApp {
             .default_width(match modal {
                 ActiveModal::TitleEditor { .. } | ActiveModal::Browser { .. } => 620.0,
                 ActiveModal::DataSources => 680.0,
-                ActiveModal::Trim | ActiveModal::Rundown | ActiveModal::ReplayController => 760.0,
+                ActiveModal::Trim
+                | ActiveModal::Rundown
+                | ActiveModal::ReplayController
+                | ActiveModal::ShortcutsAndTriggers => 760.0,
                 ActiveModal::AutoSwitch => 640.0,
                 ActiveModal::Preflight | ActiveModal::AddInput | ActiveModal::OutputSettings(_) => {
                     720.0
@@ -83,7 +88,8 @@ impl StudioApp {
                     ActiveModal::AddInput
                     | ActiveModal::AutoSwitch
                     | ActiveModal::Browser { .. }
-                    | ActiveModal::OutputSettings(_) => 640.0,
+                    | ActiveModal::OutputSettings(_)
+                    | ActiveModal::ShortcutsAndTriggers => 640.0,
                     _ => 420.0,
                 }
                 .min((ctx.content_rect().height() - 24.0).max(120.0)),

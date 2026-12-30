@@ -29,6 +29,10 @@ impl CoreCommand {
         self.config_history_action().is_some()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive undoable command allowlist"
+    )]
     pub(super) fn config_history_action(&self) -> Option<&'static str> {
         actions!(
             self,
@@ -128,6 +132,14 @@ impl CoreCommand {
             SetCallRelayOnly { .. },
             SetAutoSwitchConfig { .. },
             SetAutoSwitchEnabled { .. },
+            UpsertMacro { .. },
+            RemoveMacro { .. },
+            UpsertAutomationShortcut { .. },
+            RemoveAutomationShortcut { .. },
+            UpsertAutomationActivator { .. },
+            RemoveAutomationActivator { .. },
+            SetMidiOscSettings { .. },
+            ReplaceAutomationConfig { .. },
         )
     }
 }
@@ -253,10 +265,14 @@ impl StudioEngine {
         }
         let replay_changed = self.state.replay.config != candidate.replay.config;
         let auto_changed = self.state.auto_switch.config != candidate.auto_switch.config;
+        let automation_changed = self.state.automation != candidate.automation;
         let prev_auto = self.state.auto_switch.config.clone();
         self.state = candidate;
         if auto_changed {
             self.reconcile_auto_switch(&prev_auto, tx);
+        }
+        if automation_changed {
+            tx.event(StudioEventKind::AutomationUpdated);
         }
         self.timers
             .playback
@@ -303,7 +319,7 @@ macro_rules! patch {
 
 fn restore(state: &StudioSnapshot, from: &StudioPreset, to: &StudioPreset) -> StudioSnapshot {
     let mut next = state.clone();
-    patch!(next, from, to; production, transitions, audio, dynamic_slots, data_bindings);
+    patch!(next, from, to; production, transitions, audio, dynamic_slots, data_bindings, automation);
     patch!(next.replay, from.replay, to.replay; config);
     if from.captions != to.captions {
         next.captions.configure(to.captions.clone());

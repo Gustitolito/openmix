@@ -1,9 +1,19 @@
+mod macros;
+#[cfg(feature = "midi-backend")]
+pub mod midi_native;
 mod mock;
 pub mod model;
+pub mod osc_udp;
 mod runtime;
 use crate::ApiError;
+#[cfg(feature = "midi-backend")]
+pub use midi_native::NativeMidiBackend;
 pub use mock::{MockMidiBackend, MockOscBackend};
 pub use model::*;
+pub use osc_udp::{
+    MAX_OSC_BUNDLE_DEPTH, MAX_OSC_PACKET_BYTES, OscArg, OscMessage, UdpOscBackend,
+    decode_osc_packet, encode_osc_bundle, encode_osc_message,
+};
 pub use runtime::ShortcutEngine;
 use std::{
     collections::{HashMap, VecDeque},
@@ -91,6 +101,36 @@ impl TriggerRateLimiter {
     }
     pub fn remove_rule(&mut self, rule_id: Uuid) {
         self.executions.remove(&rule_id);
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct ControlRateLimiter {
+    buckets: HashMap<String, (f64, Instant)>,
+}
+impl ControlRateLimiter {
+    const RATE_PER_SEC: f64 = 120.0;
+    const BURST: f64 = 64.0;
+
+    /// Dedicated token-bucket limiter for continuous MIDI/OSC controls
+    /// (`120 msgs/sec`, burst `64` per source key).
+    pub fn check_and_record(&mut self, key: &str, now: Instant) -> bool {
+        let entry = self
+            .buckets
+            .entry(key.to_owned())
+            .or_insert((Self::BURST, now));
+        let elapsed = now
+            .checked_duration_since(entry.1)
+            .map_or(0.0, |d| d.as_secs_f64());
+        entry.0 = elapsed
+            .mul_add(Self::RATE_PER_SEC, entry.0)
+            .min(Self::BURST);
+        entry.1 = now;
+        if entry.0 < 1.0 {
+            return false;
+        }
+        entry.0 -= 1.0;
+        true
     }
 }
 

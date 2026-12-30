@@ -73,6 +73,7 @@ impl StudioRuntime {
         Box::pin(Self::start(config, Some((device, queue)))).await
     }
 
+    #[expect(clippy::too_many_lines, reason = "runtime subsystem wiring")]
     async fn start(
         config: AppConfig,
         gpu: Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)>,
@@ -98,10 +99,18 @@ impl StudioRuntime {
         let (gateway, commands) =
             Gateway::new(engine.snapshot(), preset_name, &config, interactive);
         let bridge = Arc::new(VideoBridge::default());
+        let midi = Arc::new(openmix_api::shortcuts::NativeMidiBackend::new());
+        let osc = Arc::new(openmix_api::shortcuts::UdpOscBackend::new(
+            tokio::runtime::Handle::current(),
+            shutdown.child_token(),
+        ));
         let shortcuts = ShortcutEngine::new(
             ApiDispatcher::new(gateway.clone(), &config.api, shutdown.child_token()),
             &shutdown,
-        );
+        )
+        .with_backends(Some(midi), Some(osc));
+        let initial_snap = gateway.store.load_snapshot();
+        shortcuts.sync_from_automation(&initial_snap.automation, initial_snap.revision, true);
         let backend = Arc::new(AppUiBackend::new(
             gateway.clone(),
             bridge.clone(),
@@ -119,6 +128,7 @@ impl StudioRuntime {
             &config,
         )?;
         let api = if config.no_api {
+            shortcuts.start_background();
             None
         } else {
             Some(

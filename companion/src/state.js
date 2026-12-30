@@ -321,6 +321,7 @@ export class StudioState {
 		}
 
 		this.autoSwitch = { present: false, enabled: false, status: 'Disabled', switches: 0 }
+		this.macros = { list: [], runningIds: new Set() }
 
 		this.rundown = {
 			present: false,
@@ -373,6 +374,24 @@ export class StudioState {
 
 	supportsAutoSwitch() {
 		return this.capabilities.has('voice_auto_switch')
+	}
+
+	supportsMacros() {
+		return this.capabilities.has('macros')
+	}
+
+	applyMacrosSnapshot(raw) {
+		const list = Array.isArray(raw?.macros) ? raw.macros : []
+		this.macros.list = list
+			.filter((m) => m && typeof m.id === 'string')
+			.map((m) => ({
+				id: m.id,
+				name: typeof m.name === 'string' && m.name.trim() ? m.name : m.id,
+				category: typeof m.category === 'string' ? m.category : 'None',
+			}))
+		if (Array.isArray(raw?.running_macro_ids)) {
+			this.macros.runningIds = new Set(raw.running_macro_ids)
+		}
 	}
 
 	/** Applies the `auto_switch` block of `GET /api/v1/state` (voice-activity director). */
@@ -715,13 +734,20 @@ export class StudioState {
 			this.applyAutoSwitchSnapshot(snapshot.auto_switch)
 		}
 
+		const prevMacroSig = this.macros.list.map((m) => `${m.id}:${m.name}`).join('|')
+		// Optional v1.6.0 automation macros state
+		if (snapshot.automation && typeof snapshot.automation === 'object') {
+			this.applyMacrosSnapshot(snapshot.automation)
+		}
+
 		const nextInputSig = this.inputs.map((i) => `${i.id}:${i.slot}:${i.title}`).join('|')
 		const nextDataSig = this.dataSources.map((d) => `${d.id}:${d.name}`).join('|')
 		const nextCueSig = this.rundown.cues.map((c) => `${c.id}:${c.title}:${c.skipped}`).join('|')
+		const nextMacroSig = this.macros.list.map((m) => `${m.id}:${m.name}`).join('|')
 
 		return {
 			structureChanged:
-				prevInputSig !== nextInputSig || prevDataSig !== nextDataSig || prevCueSig !== nextCueSig,
+				prevInputSig !== nextInputSig || prevDataSig !== nextDataSig || prevCueSig !== nextCueSig || prevMacroSig !== nextMacroSig,
 		}
 	}
 

@@ -1,5 +1,6 @@
 //! Compatibility HTTP endpoints and native v1 REST.
 mod auto_switch;
+mod automation;
 pub(crate) mod browser;
 mod calls;
 mod captions;
@@ -34,14 +35,13 @@ use openmix_core::{CommandOutcome, CoreCommand, MixId, PRESET_FORMAT_ID, PRESET_
 use openmix_video::plugins::abi::OPENMIX_PLUGIN_ABI_VERSION;
 use serde_json::{Value, json};
 use tower_http::cors::{AllowOrigin, CorsLayer};
-use uuid::Uuid;
 
 use crate::{
     API_CONTRACT_VERSION, API_MAJOR_VERSION, ApiError, HttpErrorMode,
     auth::{verify_http_authorization, www_authenticate_header_value},
     functions::function_catalog,
     server::{LocalSocketIp, ServerState},
-    shortcuts::{ShortcutRule, TriggerSource},
+    shortcuts::TriggerSource,
 };
 use query::{CaseInsensitiveParams, FunctionParams, extract_function_params};
 
@@ -85,13 +85,20 @@ pub(crate) fn router(state: &Arc<ServerState>) -> Result<Router, ApiError> {
         )
         .route("/api/v1/command", post(command))
         .route("/api/v1/functions", get(functions))
-        .route("/api/v1/shortcuts", get(list_rules).post(upsert_rule))
-        .route("/api/v1/shortcuts/{id}", delete(delete_rule))
+        .route(
+            "/api/v1/shortcuts",
+            get(automation::list_shortcuts).post(automation::upsert_shortcut),
+        )
+        .route(
+            "/api/v1/shortcuts/{id}",
+            delete(automation::delete_shortcut),
+        )
         .route("/api/v1/ws", get(websocket::upgrade))
         .route("/api/v1/ws-ticket", post(controller::issue_ticket))
         .merge(trim::routes())
         .merge(rundown::routes())
         .merge(auto_switch::routes())
+        .merge(automation::routes())
         .merge(replay::routes())
         .merge(captions::routes())
         .merge(ecosystem::routes())
@@ -474,7 +481,7 @@ async fn version() -> Json<Value> {
             "streaming", "openmix_call", "fullscreen_outputs", "web_controller",
             "animated_titles", "live_data_sources", "instant_replay", "virtual_camera",
             "web_browser", "ptz", "media_plugins", "app_audio", "media_trim", "media_cues", "rundown", "multiview_24", "iso_audio_buses", "replay_quad_view", "config_history", "dual_canvas",
-            "omt_transport", "reference_plugins", "live_captions", "closed_captions_cea608", "voice_auto_switch",
+            "omt_transport", "reference_plugins", "live_captions", "closed_captions_cea608", "voice_auto_switch", "macros", "native_osc", "native_midi",
         ],
     }))
 }
@@ -593,49 +600,6 @@ async fn command(State(state): State<Arc<ServerState>>, request: Request) -> Res
 
 async fn functions() -> Json<&'static [crate::functions::FunctionDefinition]> {
     Json(function_catalog())
-}
-
-async fn list_rules(State(state): State<Arc<ServerState>>) -> Json<Vec<ShortcutRule>> {
-    Json(state.shortcuts.rules())
-}
-
-async fn upsert_rule(State(state): State<Arc<ServerState>>, request: Request) -> Response {
-    if !has_json_content_type(request.headers()) {
-        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
-    }
-    let result = async {
-        let rule: ShortcutRule = decode(&body(&state, request).await?)?;
-        state.shortcuts.upsert(rule.clone())?;
-        Ok::<_, ApiError>(rule)
-    }
-    .await;
-    match result {
-        Ok(rule) => Json(rule).into_response(),
-        Err(err) => error(&err, HttpErrorMode::StrictSemantic, true),
-    }
-}
-
-async fn delete_rule(
-    State(state): State<Arc<ServerState>>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-) -> Response {
-    let Ok(id) = Uuid::parse_str(&id) else {
-        return error(
-            &ApiError::invalid("id", "expected a UUID"),
-            HttpErrorMode::StrictSemantic,
-            true,
-        );
-    };
-    if state.shortcuts.remove(id) {
-        StatusCode::NO_CONTENT.into_response()
-    } else {
-        json_error(
-            StatusCode::NOT_FOUND,
-            "ShortcutNotFound",
-            "shortcut not found",
-            None,
-        )
-    }
 }
 
 #[cfg(test)]

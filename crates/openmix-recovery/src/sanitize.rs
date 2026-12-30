@@ -185,6 +185,75 @@ fn sanitize(preset: &mut StudioPreset) {
         .data_bindings
         .retain(|b| !sensitive(&b.field_name) && !sensitive(&b.selector));
     sanitize_auto_switch(preset);
+    sanitize_automation(preset);
+}
+
+// A recovered studio must never expose remote network listeners, transmit to
+// external hosts, or fire MIDI/OSC hardware without explicit operator action.
+fn sanitize_automation(preset: &mut StudioPreset) {
+    let automation = &mut preset.automation;
+    automation.midi_osc.osc_enabled = false;
+    automation.midi_osc.midi_enabled = false;
+    automation.midi_osc.allow_remote_osc = false;
+    openmix_core::DEFAULT_OSC_LISTEN_HOST.clone_into(&mut automation.midi_osc.osc_listen_host);
+    automation.midi_osc.midi_input_device = None;
+    automation.midi_osc.midi_output_device = None;
+
+    for macro_def in &mut automation.macros {
+        scrub(&mut macro_def.name);
+        scrub(&mut macro_def.description);
+        for step in &mut macro_def.steps {
+            scrub(&mut step.label);
+            if let openmix_core::MacroStepKind::Function {
+                value,
+                selected_name,
+                ..
+            } = &mut step.kind
+            {
+                scrub(value);
+                if let Some(name) = selected_name {
+                    scrub(name);
+                }
+            }
+        }
+    }
+
+    for rule in &mut automation.shortcuts {
+        scrub(&mut rule.title);
+        scrub(&mut rule.action.value);
+        if let Some(name) = &mut rule.action.selected_name {
+            scrub(name);
+        }
+        match &mut rule.trigger {
+            openmix_core::PersistedTriggerSource::Midi {
+                device: Some(name), ..
+            } => scrub(name),
+            openmix_core::PersistedTriggerSource::Osc { address } if sensitive(address) => {
+                "/removed".clone_into(address);
+            }
+            _ => {}
+        }
+    }
+
+    automation.activators.retain(|rule| match &rule.target {
+        openmix_core::PersistedActivatorTarget::OscOut { target_addr, .. } => {
+            openmix_core::validate_osc_target_addr(target_addr, false).is_ok()
+        }
+        openmix_core::PersistedActivatorTarget::MidiOut { .. } => true,
+    });
+    for rule in &mut automation.activators {
+        match &mut rule.target {
+            openmix_core::PersistedActivatorTarget::MidiOut {
+                device: Some(name), ..
+            } => scrub(name),
+            openmix_core::PersistedActivatorTarget::OscOut { address, .. }
+                if sensitive(address) =>
+            {
+                "/removed".clone_into(address);
+            }
+            _ => {}
+        }
+    }
 }
 
 // A recovered studio must never cut cameras without explicit operator action.
@@ -236,4 +305,121 @@ fn recovered_captions_are_disarmed_and_private() {
             && config.stt_command_path.is_empty()
             && config.stt_model_path.is_empty()
     );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn recovered_automation_is_disarmed_loopback_only_and_scrubbed() {
+    use openmix_core::{
+        MacroDefinition, MacroStep, MacroStepKind, MidiOscSettings, PersistedActivatorKind,
+        PersistedActivatorRule, PersistedActivatorTarget, PersistedMidiMessageKind,
+        PersistedShortcutAction, PersistedShortcutRule, PersistedTriggerSource,
+    };
+    let mut snapshot =
+        openmix_core::StudioEngine::new(openmix_core::ProductionSettings::default()).snapshot();
+    snapshot.automation.midi_osc = MidiOscSettings {
+        osc_enabled: true,
+        osc_listen_host: "0.0.0.0".into(),
+        osc_listen_port: 9001,
+        allow_remote_osc: true,
+        midi_enabled: true,
+        midi_input_device: Some("Secret MIDI In".into()),
+        midi_output_device: Some("Secret MIDI Out".into()),
+    };
+    snapshot.automation.macros.push(MacroDefinition {
+        id: uuid::Uuid::new_v4(),
+        name: "https://user:pass@secret/macro".into(),
+        description: "token=supersecret".into(),
+        category: openmix_core::InputCategory::None,
+        allow_concurrent: false,
+        steps: vec![MacroStep {
+            enabled: true,
+            label: "password=123".into(),
+            continue_on_error: false,
+            kind: MacroStepKind::Function {
+                function: "SetText".into(),
+                target: None,
+                value: "bearer secret".into(),
+                duration_ms: 0,
+                selected_name: Some("api_key=abc".into()),
+                selected_index: None,
+                mix: openmix_core::MixId::Main,
+                channel: None,
+            },
+        }],
+    });
+    snapshot.automation.shortcuts.push(PersistedShortcutRule {
+        id: uuid::Uuid::new_v4(),
+        title: "token=shh".into(),
+        enabled: true,
+        trigger: PersistedTriggerSource::Osc {
+            address: "/hook/token=secret".into(),
+        },
+        action: PersistedShortcutAction {
+            function: "Cut".into(),
+            target: None,
+            value: "password=xyz".into(),
+            duration_ms: 0,
+            selected_name: Some("stream_key=999".into()),
+            selected_index: None,
+            mix: openmix_core::MixId::Main,
+            channel: None,
+            delay_ms: 0,
+        },
+    });
+    snapshot.automation.activators.push(PersistedActivatorRule {
+        id: uuid::Uuid::new_v4(),
+        kind: PersistedActivatorKind::Recording,
+        input: None,
+        target: PersistedActivatorTarget::OscOut {
+            target_addr: "192.0.2.10:9000".into(),
+            address: "/remote/tally".into(),
+        },
+    });
+    snapshot.automation.activators.push(PersistedActivatorRule {
+        id: uuid::Uuid::new_v4(),
+        kind: PersistedActivatorKind::Recording,
+        input: None,
+        target: PersistedActivatorTarget::OscOut {
+            target_addr: "127.0.0.1:9002".into(),
+            address: "/local/token=secret".into(),
+        },
+    });
+    snapshot.automation.activators.push(PersistedActivatorRule {
+        id: uuid::Uuid::new_v4(),
+        kind: PersistedActivatorKind::FadeToBlack,
+        input: None,
+        target: PersistedActivatorTarget::MidiOut {
+            device: Some("token=midisecret".into()),
+            channel: 1,
+            kind: PersistedMidiMessageKind::NoteOn,
+            number: 60,
+            on_value: 127,
+            off_value: 0,
+        },
+    });
+
+    let text = encode(&snapshot).expect("recovery encode must succeed");
+    assert!(!text.contains("secret"));
+    assert!(!text.contains("192.0.2.10"));
+    assert!(!text.contains("Secret MIDI"));
+    let recovered = decode(&text).expect("recovery decode must validate");
+    let mo = &recovered.automation.midi_osc;
+    assert!(!mo.osc_enabled && !mo.midi_enabled && !mo.allow_remote_osc);
+    assert_eq!(mo.osc_listen_host, "127.0.0.1");
+    assert_eq!(mo.osc_listen_port, 9001);
+    assert!(mo.midi_input_device.is_none() && mo.midi_output_device.is_none());
+    assert_eq!(recovered.automation.activators.len(), 2);
+    assert!(matches!(
+        &recovered.automation.shortcuts[0].trigger,
+        PersistedTriggerSource::Osc { address } if address == "/removed"
+    ));
+    assert!(matches!(
+        &recovered.automation.activators[0].target,
+        PersistedActivatorTarget::OscOut { address, .. } if address == "/removed"
+    ));
+    assert!(matches!(
+        &recovered.automation.activators[1].target,
+        PersistedActivatorTarget::MidiOut { device: Some(d), .. } if d == "Removed"
+    ));
 }

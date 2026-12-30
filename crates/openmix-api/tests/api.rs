@@ -2022,7 +2022,11 @@ async fn api_16_shortcuts_and_delays() {
     assert!(f.shortcuts.handle_key(space.clone()));
     eventually(|| f.sink.snapshot().mixes[0].program == Some(f.ids[0])).await;
     assert!(f.sink.snapshot().inputs[2].audio.muted);
-    success(&server, "SetDynamicInput1&Value=3").await;
+    f.apply(C::SetDynamicInput {
+        dynamic_slot: openmix_core::DynamicSlot::Slot1,
+        input: Some(f.ids[2]),
+    })
+    .await;
     time::advance(Duration::from_millis(60)).await;
     eventually(|| !f.sink.snapshot().inputs[2].audio.muted).await;
     assert!(f.sink.snapshot().inputs[0].audio.muted);
