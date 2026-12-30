@@ -19,13 +19,12 @@ OpenMix is licensed under **Apache-2.0** and developed using a strict two-room c
 
 ---
 
-## Operating a show with OpenMix 1.1
+## Operating a show with OpenMix 1.5
 
-- Choose a language in **Settings** on Desktop or in the Web Controller selector. Each client remembers its choice. The system setting follows the OS on Desktop and browser preferences on Web.
-- Open **Preflight** before a show and refresh the checks after changing inputs. Choose a replacement file or review folder matches. Reroute affected inputs before relinking. Unknown encoder headroom means capacity still needs a test with the intended outputs.
-- Cancel a session change to keep the current show running. Accepting an interruption can stop live outputs and finalize recordings. Saving a preset alone never confirms an interruption.
-- After an unexpected exit, check the recovery time and source before choosing **Restore** or **Discard**. Save a restored session to a new file, reconfigure private connections and explicitly start each required output.
-- Enable optional GitHub release checks in **About**. OpenMix suppresses checks during a show and leaves installation to the operator.
+- **Multilingual & Safe Operations (`en`, `pt-BR`, `es`):** Choose a language in **Settings** on Desktop or in the Web Controller. Run **Preflight** before going live to catch missing media (with folder-match relinking), unavailable devices, or STT/plugin issues. Live output guards require explicit confirmation before stopping active streams, recordings, or Virtual Camera, and crash recovery restores sessions safely disarmed.
+- **Show Automation & Speed:** Trim media non-destructively with Mark In/Out, skip segments, and cue points; drive live shows from the **Rundown** (`GO` / `HOLD` / `SKIP` / `Auto-Advance`) or **Bitfocus Companion** (`companion/`); undo/redo configuration edits safely (`Ctrl+Z` / `Ctrl+Y`) without disturbing on-air switching.
+- **Dual-Canvas, OMT, Captions & Voice Auto-Switch:** Produce simultaneous `16:9` horizontal and `9:16` vertical (Reels/TikTok/Shorts) programs sharing GPU textures, exchange low-latency LAN video/audio/tally over native **OMT**, deliver GPU **Open Captions** + embedded **CEA-608/708 Closed Captions** + `.vtt`/`.srt` sidecars (via Live-Text or local loopback STT), and let **Voice-Activity Auto-Switching** cut podcasts/panels automatically with instant manual operator override.
+- **Opt-In Updates:** Enable optional GitHub release checks in **About** (off by default and strictly suppressed while outputs are active).
 
 ## Verified Broadcast Certification & Benchmarks (`v1.0.0`)
 
@@ -40,14 +39,15 @@ Measured on Windows 11 with NVIDIA RTX 3080 (`h264_nvenc` + AAC 48 kHz, Direct3D
 
 ---
 
-## Feature Overview (`v1.0.0`)
+## Feature Overview (`v1.5.1`)
 
-| Area | Shipped in `v1.0.0` |
+| Area | Shipped through `v1.5.1` |
 | --- | --- |
-| **Switching, Graphics & Compositor** | Preview/Program, Mix 2–4, 4 Overlays, 19 transitions, T-Bar, Stingers, 10-layer MultiView/PiP, Chroma/Luma Key, 3-way grading, 8 Multiview HUDs, GPU NV12 readback (Direct3D 12 / Vulkan / Metal), two independently routed fullscreen outputs, animated SVG Titles/Lower Thirds, scrolling ticker, Live Data Sources (JSON/CSV/HTTP/WS), built-in Title Editor with Safe Margins, and transparent-alpha Chromium/Edge **Web Browser** inputs |
-| **Video I/O, Replay & Ecosystem** | **Instant Replay** (4-camera synchronized RAM/Disk `.omxr` rolling buffer, dual A/B channels, `0.10x`–`1.00x` blended slow motion, 8 highlight banks, Stinger auto-return, MP4/MKV/MOV clip export), MKV/fMP4/MOV recording, 3-ch RTMP/SRT streaming, multi-input ISO Recorder, **Virtual Camera** output (`openmix_vcam.dll` HKCU DirectShow / Linux `v4l2loopback` / HTTP MJPEG), native WGC/DXGI, PipeWire/Portal, and AVFoundation capture, **PTZ Camera Control** (VISCA-over-IP, ONVIF + WS-Discovery, Virtual PTZ), C ABI v1 media plugins (`.dll`/`.so`/`.dylib`), and NVENC/QSV/AMF/VAAPI/VideoToolbox/LGPL software encoding |
-| **Audio Mixer** | Lock-free Master + Buses A–G + Headphones (PFL/AFL), automatic lock-free Mix-Minus taps (up to 16 callers, `< -120 dBFS`), per-application audio capture (Windows WASAPI process loopback & Linux PipeWire), multi-consumer ISO + Replay audio taps, 5-band RBJ EQ, Gate, Compressor, 4× True-Peak Limiter, EBU R128 LUFS, AFV, 0–500 ms delay, WASAPI / CoreAudio / CPAL / null backends |
-| **Remote Guests, Contracts & Packaging** | **OpenMix Call** (self-hosted WebRTC guests + embedded browser UI + `coturn` Docker stack + live Tally + Mix-Minus), frozen **Preset Schema v1** ([preset-v1.schema.json](docs/contracts/preset-v1.schema.json)) and **Control API v1** ([api-v1.md](docs/contracts/api-v1.md)) covering HTTP JSON v1, Legacy XML, TCP Tally (`:8099`), WebSocket (`/api/v1/ws`), Shortcuts/Triggers, MIDI/OSC, bilingual touch **Web Controller** (`/controller`), and native Windows (`.msi`/`.zip`/`winget`), Linux (`.deb`/`AppImage`/`.tar.gz`/`Flatpak`), and macOS Apple Silicon (`.dmg`/`.tar.gz`) packages with bundled LGPL FFmpeg |
+| **Switching, Graphics & Compositor** | Preview/Program, Mix 2–4, **8 Overlays & 8 Stingers**, 19 transitions, T-Bar, **Dual-Canvas Simultaneous `16:9` + `9:16`** (shared GPU textures, per-input framing, Reels/TikTok/Shorts safe areas), **MultiView up to 24 cells** (`Grid6x4`, `TopPreviewProgram24`), Chroma/Luma Key, 3-way grading, GPU NV12 readback (Direct3D 12 / Vulkan / Metal), two independently routed fullscreen outputs, animated SVG Titles/Lower Thirds, scrolling ticker, Live Data Sources (JSON/CSV/HTTP/WS), built-in Title Editor, and transparent-alpha Chromium/Edge **Web Browser** inputs |
+| **Live Captions & Smart Automation** | **Live Captions** (zero-alloc `16:9` & `9:16` GPU Open Captions, embedded broadcast **CEA-608/708** ATSC A/53 `GA94` SEI in H.264/HEVC streams & recordings, `.vtt`/`.srt` sidecars, lock-free 16 kHz VAD tap + pluggable local HTTP/CLI STT & Live-Text), **Voice-Activity Auto-Switching** (Schmitt-trigger hysteresis, bleed rejection, multi-speaker wide-shot & silence fallbacks, live per-speaker dBFS meters, instant manual override without dirtying presets), **Live Show Rundown** (`GO`/`HOLD`/`SKIP`/timers), non-destructive **Trim & Cue Editor** (black/silence detection + stream-copy/re-encode export), and 64-step **Config Undo/Redo** |
+| **Video I/O, Replay & Network** | **4-Camera Instant Replay** (synchronized RAM/Disk `.omxr` rolling buffer, **2×2 Quad View**, multi-drive per-camera storage, dual A/B slow-mo channels, 8 highlight banks, Stinger auto-return), MKV/fMP4/MOV recording, 3-ch RTMP/SRT streaming, multi-input **ISO Recorder with selectable multi-bus audio**, built-in clean-room **Open Media Transport (OMT)** LAN video/audio/tally (`mDNS`), **Virtual Camera** (`openmix_vcam.dll` / `v4l2loopback` / MJPEG), native WGC/DXGI, PipeWire/Portal, and AVFoundation capture, **PTZ Control** (VISCA-over-IP, ONVIF, Virtual PTZ), Apache-2.0 C ABI v1 reference hardware/network plugins (`plugins/`), and NVENC/QSV/AMF/VAAPI/VideoToolbox/LGPL software encoding |
+| **Audio Mixer** | Lock-free Master + Buses A–G + Headphones (PFL/AFL), automatic lock-free Mix-Minus taps (up to 16 callers, `< -120 dBFS`), per-application audio capture (WASAPI process loopback & PipeWire), multi-consumer ISO + Replay + STT audio taps, 5-band RBJ EQ, Gate, Compressor, 4× True-Peak Limiter, EBU R128 LUFS, AFV, 0–500 ms delay, WASAPI / CoreAudio / CPAL / null backends |
+| **Remote Control, Safety & Packaging** | **OpenMix Call** (self-hosted WebRTC guests + embedded browser UI + `coturn` Docker stack), official **Bitfocus Companion** module (`companion/`), frozen **Preset Schema v1** ([preset-v1.schema.json](docs/contracts/preset-v1.schema.json)) and **Control API v1** ([api-v1.md](docs/contracts/api-v1.md)) (HTTP JSON v1, Legacy XML, TCP Tally `:8099`, WebSocket, Shortcuts/Triggers, MIDI/OSC), touch **Web Controller** (`/controller`), full `en`/`pt-BR`/`es` localization, Preflight + Media Relinking, Crash Recovery, and native Windows, Linux, and macOS Apple Silicon packages with bundled LGPL FFmpeg |
 
 See the full milestone history in [ROADMAP.md](ROADMAP.md).
 
@@ -56,6 +56,18 @@ See the full milestone history in [ROADMAP.md](ROADMAP.md).
 ## Downloads & Releases
 
 Native installers and portable archives for **Windows (`x86_64`)**, **Linux (`x86_64`)**, and **macOS Apple Silicon (`aarch64`)** — all bundling LGPL `ffmpeg` and `ffprobe` in `ffmpeg/` with unified `SHA256SUMS.txt` verification — are published on the [GitHub Releases](https://github.com/Gustitolito/openmix/releases) page. See [CHANGELOG.md](CHANGELOG.md) for release notes and [INSTALAR.md](INSTALAR.md) for step-by-step installation instructions.
+
+**Package managers:**
+- **macOS (Homebrew Cask, Apple Silicon):**
+  ```sh
+  brew tap Gustitolito/openmix
+  brew install --cask openmix
+  ```
+- **Windows (`winget`, awaiting community review in `microsoft/winget-pkgs#508170`):**
+  ```powershell
+  winget install --id Gustitolito.OpenMix --exact
+  ```
+- **Linux (Debian/Ubuntu `.deb`, portable `AppImage`, and Flatpak manifest):** install the `.deb` via `sudo apt install ./openmix_<version>_amd64.deb`, run the `AppImage`, or build locally from `packaging/flatpak/io.github.gustitolito.OpenMix.yml`.
 
 **Runtime prerequisites:**
 - A `wgpu`-compatible GPU adapter (Direct3D 12 on Windows, Vulkan on Linux, Metal on macOS Apple Silicon).

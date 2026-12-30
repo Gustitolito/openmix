@@ -12,18 +12,33 @@
   <description>
     <p>
       OpenMix Studio is a cross-platform live video production studio built in Rust.
-      It combines a GPU-accelerated Preview/Program compositor with a multi-bus real-time
-      audio mixer, recording, streaming, animated titles, instant replay, and remote guest
-      integration.
+      It combines a GPU-accelerated 16:9 and 9:16 Dual-Canvas compositor with a multi-bus
+      real-time audio mixer, live open and closed captions (CEA-608/708), voice-activity
+      auto-switching, native OMT network transport, animated titles, 4-camera instant replay,
+      and WebRTC remote guest calls.
     </p>
     <ul>
-      <li>GPU-accelerated Preview/Program switching, transitions, and overlay channels</li>
-      <li>Multi-bus real-time audio mixer with metering, routing, and per-application capture</li>
-      <li>Hardware-accelerated recording, multi-input ISO recording, and SRT/RTMP streaming</li>
-      <li>Animated titles with live data bindings and multi-camera instant replay</li>
-      <li>Built-in HTTP JSON v1 API, WebSocket events, TCP tally, Web Controller, and OpenMix Call</li>
+      <li>GPU-accelerated Preview/Program switching, 8 overlays/stingers, MultiView 24, and Dual-Canvas (16:9 + 9:16)</li>
+      <li>Multi-bus real-time audio mixer (Master + Buses A–G) with DSP, per-app capture, and Voice-Activity Auto-Switching</li>
+      <li>Broadcast Live Captions (GPU Open Captions, embedded ATSC A/53 CEA-608/708, WebVTT/SRT sidecars, and local STT)</li>
+      <li>Hardware-accelerated recording, multi-bus ISO capture, RTMP/SRT streaming, and built-in OMT LAN transport</li>
+      <li>4-camera Instant Replay Quad View, non-destructive media trim/cues, Live Show Rundown, Bitfocus Companion, Web Controller, and OpenMix Call</li>
     </ul>
   </description>
+  <screenshots>
+    <screenshot type="default">
+      <caption>OpenMix Studio desktop workspace with Preview, Program, overlays, input rack, and multibus audio mixer</caption>
+      <image>https://raw.githubusercontent.com/Gustitolito/openmix/v1.5.1/docs/assets/01-studio-main.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Live T-Bar transition preview and Program output</caption>
+      <image>https://raw.githubusercontent.com/Gustitolito/openmix/v1.5.1/docs/assets/02-tbar-transition.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Real-time multibus audio mixer DSP and parametric equalizer</caption>
+      <image>https://raw.githubusercontent.com/Gustitolito/openmix/v1.5.1/docs/assets/03-audio-mixer-dsp.png</image>
+    </screenshot>
+  </screenshots>
   <launchable type="desktop-id">io.github.gustitolito.OpenMix.desktop</launchable>
   <url type="homepage">https://github.com/Gustitolito/openmix</url>
   <url type="bugtracker">https://github.com/Gustitolito/openmix/issues</url>

@@ -385,3 +385,27 @@ jobs:
             --title "OpenMix ${RELEASE_TAG}" \
             --notes-file release_notes.md \
             ${prerelease_flag[@]+"${prerelease_flag[@]}"}
+
+      - name: Update Homebrew tap (optional, stable releases)
+        if: ${{ !contains(inputs.tag || github.ref_name, '-') }}
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${HOMEBREW_TAP_TOKEN:-}" ]]; then
+            echo "HOMEBREW_TAP_TOKEN secret is not configured; skipping automatic Homebrew tap update."
+            exit 0
+          fi
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/Gustitolito/homebrew-openmix.git" homebrew-tap
+          python3 packaging/prepare-cask.py "$RELEASE_TAG" dist homebrew-tap
+          cd homebrew-tap
+          if git diff --quiet -- Casks/openmix.rb; then
+            echo "Homebrew cask is already up to date for ${RELEASE_TAG}."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/openmix.rb
+          git commit -m "Update openmix cask to ${RELEASE_TAG#v}"
+          git push origin main

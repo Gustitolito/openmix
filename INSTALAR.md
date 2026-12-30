@@ -77,7 +77,16 @@ O manifesto Flatpak (`io.github.gustitolito.OpenMix`, baseado no `org.freedeskto
 
 ## macOS Apple Silicon (M1 / M2 / M3 / M4, macOS 13+)
 
-### Imagem de disco `.dmg` (recomendado)
+### Homebrew Cask (recomendado via terminal)
+
+```sh
+brew tap Gustitolito/openmix
+brew install --cask openmix
+```
+
+O Cask fixa o SHA-256 do `.dmg` oficial da release (veja a nota de assinatura ad-hoc/Gatekeeper abaixo).
+
+### Imagem de disco `.dmg` (instalação manual)
 
 1. Baixe `openmix-v<VERSÃO>-aarch64-apple-darwin.dmg` na [página de releases](https://github.com/Gustitolito/openmix/releases/latest).
 2. Abra o `.dmg` e arraste **OpenMix.app** para a pasta **Applications**. O bundle já inclui `ffmpeg` e `ffprobe` **LGPL v2.1 + OpenSSL** (`8.1.2`, junto com `LICENSE.txt`, `FFMPEG-LICENSE.md`, `COPYING.LGPLv2.1`, `OPENSSL-LICENSE` e `SOURCE.txt`) em `OpenMix.app/Contents/MacOS/ffmpeg/`, oferecendo codificação/decodificação **VideoToolbox** e **AudioToolbox**, reprodução, gravação e transmissão **RTMP/RTMPS** prontos para uso — sem precisar instalar o FFmpeg manualmente.

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Generates Windows Package Manager (winget) v1.28.0 manifests for OpenMix Studio.
 
@@ -145,8 +145,11 @@ LicenseUrl: https://github.com/Gustitolito/openmix/blob/main/LICENSE
 ShortDescription: Open-source live video production switcher, audio mixer, and broadcast studio.
 Description: >-
   OpenMix is a cross-platform live video production studio built in Rust with GPU-accelerated
-  compositing, multi-bus audio mixing, animated titles, instant replay, virtual camera output,
-  ISO recording, SRT/RTMP streaming, and WebRTC guest calls (OpenMix Call).
+  16:9 and 9:16 Dual-Canvas compositing, 8 overlays/stingers, MultiView 24, multi-bus audio
+  mixing, Live Captions (Open GPU + CEA-608/708 + local STT), Voice-Activity Auto-Switching,
+  built-in OMT transport, 4-camera Instant Replay, Live Show Rundown, Bitfocus Companion
+  control, virtual camera output, ISO recording, SRT/RTMP streaming, and WebRTC guest calls
+  (OpenMix Call).
 Moniker: openmix
 Tags:
   - broadcast
@@ -177,9 +180,11 @@ LicenseUrl: https://github.com/Gustitolito/openmix/blob/main/LICENSE
 ShortDescription: Estúdio de produção de vídeo ao vivo, switcher, mixer de áudio e transmissão de código aberto.
 Description: >-
   O OpenMix é um estúdio multiplataforma de produção de vídeo ao vivo escrito em Rust com
-  composição acelerada por GPU, mixer de áudio multi-barramento, títulos animados, replay
-  instantâneo, câmera virtual, gravação ISO, transmissão SRT/RTMP e chamadas de convidados
-  via WebRTC (OpenMix Call).
+  composição acelerada por GPU em Dual-Canvas (16:9 + 9:16), 8 overlays/stingers, MultiView 24,
+  mixer de áudio multi-barramento, Legendas ao Vivo (Open GPU + CEA-608/708 + STT local),
+  Troca Automática por Voz, transporte OMT nativo, Replay Instantâneo de 4 câmeras, Rundown ao
+  vivo, integração Bitfocus Companion, câmera virtual, gravação ISO, transmissão SRT/RTMP e
+  chamadas de convidados via WebRTC (OpenMix Call).
 Tags:
   - broadcast
   - transmissao
