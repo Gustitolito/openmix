@@ -1,4 +1,5 @@
 //! Compatibility HTTP endpoints and native v1 REST.
+mod audio_dsp;
 mod auto_switch;
 pub(crate) mod browser;
 mod calls;
@@ -91,6 +92,7 @@ pub(crate) fn router(state: &Arc<ServerState>) -> Result<Router, ApiError> {
         .route("/api/v1/ws-ticket", post(controller::issue_ticket))
         .merge(trim::routes())
         .merge(rundown::routes())
+        .merge(audio_dsp::routes())
         .merge(auto_switch::routes())
         .merge(replay::routes())
         .merge(captions::routes())
@@ -475,6 +477,7 @@ async fn version() -> Json<Value> {
             "animated_titles", "live_data_sources", "instant_replay", "virtual_camera",
             "web_browser", "ptz", "media_plugins", "app_audio", "media_trim", "media_cues", "rundown", "multiview_24", "iso_audio_buses", "replay_quad_view", "config_history", "dual_canvas",
             "omt_transport", "reference_plugins", "live_captions", "closed_captions_cea608", "voice_auto_switch",
+            "broadcast_audio_dsp", "audio_auto_ducking",
         ],
     }))
 }

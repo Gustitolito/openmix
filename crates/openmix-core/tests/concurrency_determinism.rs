@@ -101,6 +101,7 @@ fn meter_frame(step: u32) -> AudioMeterFrame {
         rms_left: level / 2.0,
         rms_right: level / 2.0,
         clip: false,
+        ..Default::default()
     };
     AudioMeterFrame {
         buses: [reading; 8],

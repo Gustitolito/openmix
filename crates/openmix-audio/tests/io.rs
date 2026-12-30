@@ -281,6 +281,7 @@ fn core_delta_and_spsc_concurrency() {
     buses[1].send_to_master = false;
     ctl.apply_core_delta(AudioControlDelta::FullSync(Box::new(
         AudioFullSyncPayload {
+            ducking: openmix_core::AutoDuckConfig::default(),
             sample_rate_hz: RATE,
             buses,
             headphones: control.headphones,
@@ -301,6 +302,7 @@ fn core_delta_and_spsc_concurrency() {
         buses[1].send_to_master = false;
         ctl.apply_core_delta(AudioControlDelta::FullSync(Box::new(
             AudioFullSyncPayload {
+                ducking: openmix_core::AutoDuckConfig::default(),
                 sample_rate_hz: RATE,
                 buses,
                 headphones: control.headphones,

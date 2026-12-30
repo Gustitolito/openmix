@@ -1,6 +1,7 @@
+#![forbid(unsafe_code)]
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
-use openmix_core::{AudioDspConfig, db_to_linear};
+use openmix_core::{AudioDspConfig, DeEsserConfig, db_to_linear};
 
 use crate::signal::{Gain, Stereo, Timing, frames, mix, pole, scale, smooth};
 use crate::{
@@ -18,92 +19,79 @@ pub trait AudioEffect: Send {
 
 impl Default for AudioDspRackParams {
     fn default() -> Self {
+        AudioDspConfig::default().into()
+    }
+}
+impl From<AudioDspConfig> for AudioDspRackParams {
+    fn from(d: AudioDspConfig) -> Self {
+        let p = d.pro;
         Self {
             hpf: HpfParams {
-                enabled: false,
-                freq_hz: 80.0,
-                slope: HpfSlope::Db12PerOct,
+                enabled: d.hpf_enabled,
+                freq_hz: d.hpf_freq_hz,
+                slope: p.hpf_slope,
             },
-            eq_enabled: false,
-            eq_bands: [
-                (EqBandKind::LowShelf, 100.0, std::f32::consts::FRAC_1_SQRT_2),
-                (EqBandKind::Peaking, 250.0, 1.0),
-                (EqBandKind::Peaking, 1000.0, 1.0),
-                (EqBandKind::Peaking, 4000.0, 1.0),
-                (
-                    EqBandKind::HighShelf,
-                    10_000.0,
-                    std::f32::consts::FRAC_1_SQRT_2,
-                ),
-            ]
-            .map(|(kind, freq_hz, q)| EqBandParams {
-                enabled: true,
-                kind,
-                freq_hz,
-                q,
-                gain_db: 0.0,
-            }),
+            eq_enabled: d.eq_enabled,
+            eq_bands: d.effective_eq_bands(),
+            deesser: p.deesser,
             gate: NoiseGateParams {
-                enabled: false,
-                threshold_db: -45.0,
-                hysteresis_db: 4.0,
-                attack_ms: 2.0,
-                hold_ms: 50.0,
-                release_ms: 150.0,
-                range_db: -40.0,
+                enabled: d.gate_enabled,
+                threshold_db: d.gate_threshold_db,
+                hysteresis_db: p.gate_hysteresis_db,
+                attack_ms: p.gate_attack_ms,
+                hold_ms: p.gate_hold_ms,
+                release_ms: p.gate_release_ms,
+                range_db: p.gate_range_db,
             },
             compressor: CompressorParams {
-                enabled: false,
-                threshold_db: -18.0,
-                ratio: 4.0,
-                knee_db: 6.0,
-                attack_ms: 10.0,
-                release_ms: 120.0,
-                makeup_db: 0.0,
-                auto_makeup: false,
+                enabled: d.comp_enabled,
+                threshold_db: d.comp_threshold_db,
+                ratio: d.comp_ratio,
+                knee_db: p.comp_knee_db,
+                attack_ms: p.comp_attack_ms,
+                release_ms: p.comp_release_ms,
+                makeup_db: p.comp_makeup_db,
+                auto_makeup: p.comp_auto_makeup,
             },
             limiter: LimiterParams {
-                enabled: false,
-                ceiling_dbtp: -1.0,
-                lookahead_ms: 5.0,
-                release_ms: 80.0,
-                true_peak_mode: true,
+                enabled: d.limiter_enabled,
+                ceiling_dbtp: d.limiter_ceiling_db,
+                lookahead_ms: p.limiter_lookahead_ms,
+                release_ms: p.limiter_release_ms,
+                true_peak_mode: p.limiter_true_peak,
             },
         }
     }
 }
-
-impl From<AudioDspConfig> for AudioDspRackParams {
-    fn from(core: AudioDspConfig) -> Self {
-        let mut rack = Self::default();
-        rack.merge_core(None, core);
-        rack
-    }
-}
-
 impl AudioDspRackParams {
     pub(crate) fn merge_core(&mut self, old: Option<AudioDspConfig>, new: AudioDspConfig) {
-        macro_rules! changed {
-            ($from:ident, $($field:tt)+) => {
-                if old.is_none_or(|old| old.$from != new.$from) { self.$($field)+ = new.$from; }
+        let new = Self::from(new);
+        let Some(old) = old.map(Self::from) else {
+            *self = new;
+            return;
+        };
+        // Preserve direct rack edits to fields untouched by this core delta.
+        macro_rules! patch {
+            ($dst:expr, $prev:expr, $next:expr; $($field:ident),+) => {
+                $(if $prev.$field != $next.$field { $dst.$field = $next.$field; })+
             };
         }
-        changed!(hpf_enabled, hpf.enabled);
-        changed!(hpf_freq_hz, hpf.freq_hz);
-        changed!(eq_enabled, eq_enabled);
-        changed!(eq_low_gain_db, eq_bands[0].gain_db);
-        changed!(eq_mid_gain_db, eq_bands[2].gain_db);
-        changed!(eq_high_gain_db, eq_bands[4].gain_db);
-        changed!(gate_enabled, gate.enabled);
-        changed!(gate_threshold_db, gate.threshold_db);
-        changed!(comp_enabled, compressor.enabled);
-        changed!(comp_threshold_db, compressor.threshold_db);
-        changed!(comp_ratio, compressor.ratio);
-        changed!(limiter_enabled, limiter.enabled);
-        changed!(limiter_ceiling_db, limiter.ceiling_dbtp);
+        patch!(self, old, new; eq_enabled);
+        patch!(self.hpf, old.hpf, new.hpf; enabled, freq_hz, slope);
+        for i in 0..5 {
+            patch!(self.eq_bands[i], old.eq_bands[i], new.eq_bands[i];
+                enabled, kind, freq_hz, q, gain_db);
+        }
+        patch!(self.deesser, old.deesser, new.deesser;
+            enabled, freq_hz, q, threshold_db, max_reduction_db, attack_ms, release_ms);
+        patch!(self.gate, old.gate, new.gate;
+            enabled, threshold_db, hysteresis_db, attack_ms, hold_ms, release_ms, range_db);
+        patch!(self.compressor, old.compressor, new.compressor;
+            enabled, threshold_db, ratio, knee_db, attack_ms, release_ms, makeup_db, auto_makeup);
+        patch!(self.limiter, old.limiter, new.limiter;
+            enabled, ceiling_dbtp, lookahead_ms, release_ms, true_peak_mode);
     }
 }
-
 pub(crate) type Coeff = [f64; 5];
 const IDENTITY: Coeff = [1.0, 0.0, 0.0, 0.0, 0.0];
 
@@ -203,6 +191,37 @@ fn eq(rate: u32, band: EqBandParams) -> Coeff {
     }
 }
 
+/// Steady-state magnitude of just the linear stages, evaluated at z = exp(jw).
+#[must_use]
+pub fn eq_response_db(dsp: &AudioDspConfig, sample_rate: u32, freq_hz: f32) -> f32 {
+    let w = 2.0 * PI * f64::from(freq_hz.clamp(20.0, 20000.0)) / f64::from(sample_rate.max(1));
+    let (s, c) = w.sin_cos();
+    let power = |a: f64, b: f64, d: f64| ((a + d) * c + b).powi(2) + ((a - d) * s).powi(2);
+    let response = |[b0, b1, b2, a1, a2]: Coeff| {
+        10.0 * (power(b0, b1, b2) / power(1.0, a1, a2)).max(1e-24).log10()
+    };
+    let mut db = 0.0;
+    if dsp.hpf_enabled {
+        db = response(filter(
+            sample_rate,
+            f64::from(dsp.hpf_freq_hz),
+            FRAC_1_SQRT_2,
+            true,
+        ));
+        if dsp.pro.hpf_slope == HpfSlope::Db24PerOct {
+            db *= 2.0;
+        }
+    }
+    if dsp.eq_enabled {
+        for b in dsp.effective_eq_bands() {
+            if b.enabled {
+                db += response(eq(sample_rate, b));
+            }
+        }
+    }
+    db as f32
+}
+
 #[derive(Debug)]
 struct FilterStage {
     filter: Biquad,
@@ -255,6 +274,67 @@ impl FilterStage {
     }
 }
 
+#[derive(Debug)]
+struct DeEsser {
+    band: FilterStage,
+    wet: Gain,
+    envelope: f32,
+    attack: f32,
+    release: f32,
+    threshold: f32,
+    limit: f32,
+}
+impl DeEsser {
+    fn new() -> Self {
+        Self {
+            band: FilterStage::new(),
+            wet: Gain::new(0.0),
+            envelope: 0.0,
+            attack: 0.0,
+            release: 0.0,
+            threshold: 0.0,
+            limit: 0.0,
+        }
+    }
+    fn set(&mut self, params: DeEsserConfig, timing: Timing, initial: bool) {
+        let (sin, cos) =
+            (2.0 * PI * (f64::from(params.freq_hz) / f64::from(timing.rate)).min(0.45)).sin_cos();
+        let alpha = sin / (2.0 * f64::from(params.q));
+        // Constant 0 dB peak RBJ bandpass. Only blend the subtracted band.
+        self.band.set(
+            normalize([alpha, 0.0, -alpha], [1.0 + alpha, -2.0 * cos, 1.0 - alpha]),
+            true,
+            timing,
+            initial,
+        );
+        self.attack = pole(params.attack_ms, timing.rate);
+        self.release = pole(params.release_ms, timing.rate);
+        self.threshold = params.threshold_db;
+        self.limit = params.max_reduction_db;
+        set_wet(&mut self.wet, params.enabled, timing, initial);
+    }
+    fn tick(&mut self, x: Stereo) -> (Stereo, f32) {
+        let wet = self.wet.step();
+        if wet == 0.0 {
+            self.envelope = 0.0;
+            return (x, 0.0);
+        }
+        let bp = self.band.tick(x);
+        let level = peak(bp);
+        self.envelope = smooth(
+            self.envelope,
+            level,
+            if level > self.envelope {
+                self.attack
+            } else {
+                self.release
+            },
+        );
+        let gr = (self.threshold - 20.0 * self.envelope.max(1e-6).log10()).clamp(-self.limit, 0.0);
+        let remove = wet * (1.0 - db_to_linear(gr));
+        (std::array::from_fn(|i| x[i] - bp[i] * remove), wet * gr)
+    }
+}
 #[derive(Debug, Clone, Copy)]
 enum GatePhase {
     Closed,
@@ -687,6 +767,7 @@ impl Limiter {
 #[derive(Debug)]
 pub(crate) struct Rack {
     filters: [FilterStage; 7],
+    deesser: DeEsser,
     gate: Gate,
     compressor: Compressor,
     pub(crate) limiter: Limiter,
@@ -696,6 +777,7 @@ impl Rack {
     pub(crate) fn new(p: AudioDspRackParams, t: Timing) -> Self {
         let mut rack = Self {
             filters: std::array::from_fn(|_| FilterStage::new()),
+            deesser: DeEsser::new(),
             gate: Gate::new(),
             compressor: Compressor::new(p.compressor),
             limiter: Limiter::new(t.rate),
@@ -720,6 +802,7 @@ impl Rack {
                 initial,
             );
         }
+        self.deesser.set(p.deesser, t, initial);
         self.gate.set(p.gate, t, initial);
         self.compressor.set(p.compressor, t, initial);
         self.limiter.set(p.limiter, t, initial);
@@ -728,6 +811,8 @@ impl Rack {
         for stage in &mut self.filters {
             x = stage.tick(x);
         }
-        self.compressor.tick(self.gate.tick(x))
+        let (x, de) = self.deesser.tick(x);
+        let (y, comp) = self.compressor.tick(self.gate.tick(x));
+        (y, de + comp)
     }
 }

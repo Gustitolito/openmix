@@ -1,8 +1,7 @@
 use egui::Ui;
 use openmix_core::{
-    AspectFitMode, AudioBusId, AudioChannelMode, AudioDspConfig, ChannelMatrixEntry, CoreCommand,
-    CropRect, InputCategory, InputId, InputRecord, LayerConfig, LayerSlot, StudioSnapshot,
-    Transform2D3D,
+    AspectFitMode, AudioBusId, AudioChannelMode, ChannelMatrixEntry, CoreCommand, CropRect,
+    InputCategory, InputId, InputRecord, LayerConfig, LayerSlot, StudioSnapshot, Transform2D3D,
 };
 use openmix_i18n::Message;
 
@@ -187,7 +186,9 @@ impl StudioApp {
             InputSettingsTab::ColorCorrection => self.grading(ui, input),
             InputSettingsTab::Keying => self.keying(ui, input),
             InputSettingsTab::Layers => self.layers(ui, snapshot, input),
-            InputSettingsTab::AudioDsp => self.input_dsp(ui, input),
+            InputSettingsTab::AudioDsp => {
+                self.input_dsp(ui, input, snapshot.production.sample_rate_hz);
+            }
         });
     }
 
@@ -609,7 +610,7 @@ impl StudioApp {
         }
     }
 
-    fn input_dsp(&mut self, ui: &mut Ui, input: &InputRecord) {
+    fn input_dsp(&mut self, ui: &mut Ui, input: &InputRecord, rate: u32) {
         let id = input.id;
         let audio = &input.audio;
         let (mut gain_db, mut balance, mut delay_ms) =
@@ -640,16 +641,17 @@ impl StudioApp {
         if channel_mode(ui, &mut mode) && mode.validate().is_ok() {
             self.core(CoreCommand::SetInputAudioChannelMode { id, mode });
         }
-        let mut dsp = audio.dsp;
-        if dsp_fields(ui, &mut dsp) {
-            self.core(CoreCommand::SetInputAudioDsp { id, dsp });
-        }
+        self.dsp_editor(
+            ui,
+            openmix_core::AudioDuckEndpoint::Input(id),
+            audio.dsp,
+            rate,
+        );
     }
 
     pub(super) fn bus_dsp(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, bus: AudioBusId) {
         let state = snapshot.audio.bus(bus);
         ui.heading(&state.name);
-        let mut dsp = state.dsp;
         let mut gain_db = state.gain_db;
         if slider(
             ui,
@@ -659,9 +661,12 @@ impl StudioApp {
         ) {
             self.core(CoreCommand::SetBusGainDb { bus, gain_db });
         }
-        if dsp_fields(ui, &mut dsp) {
-            self.core(CoreCommand::SetBusDsp { bus, dsp });
-        }
+        self.dsp_editor(
+            ui,
+            openmix_core::AudioDuckEndpoint::Bus(bus),
+            state.dsp,
+            snapshot.production.sample_rate_hz,
+        );
     }
 }
 
@@ -943,81 +948,6 @@ fn matrix_fields(ui: &mut Ui, matrix: &mut Vec<ChannelMatrixEntry>) -> bool {
         changed = true;
     }
     changed
-}
-
-fn dsp_fields(ui: &mut Ui, dsp: &mut AudioDspConfig) -> bool {
-    ui.separator();
-    let mut changed = ui
-        .checkbox(
-            &mut dsp.hpf_enabled,
-            tr(Message::PanelSettingsHighPassFilter),
-        )
-        .changed();
-    changed |= slider(
-        ui,
-        tr(Message::PanelSettingsHpfFrequency),
-        &mut dsp.hpf_freq_hz,
-        20.0..=500.0,
-    );
-    changed |= ui
-        .checkbox(&mut dsp.eq_enabled, tr(Message::PanelSettingsEqualizer))
-        .changed();
-    changed |= slider(
-        ui,
-        tr(Message::PanelSettingsEqLow),
-        &mut dsp.eq_low_gain_db,
-        -18.0..=18.0,
-    );
-    changed |= slider(
-        ui,
-        tr(Message::PanelSettingsEqMid),
-        &mut dsp.eq_mid_gain_db,
-        -18.0..=18.0,
-    );
-    changed |= slider(
-        ui,
-        tr(Message::PanelSettingsEqHigh),
-        &mut dsp.eq_high_gain_db,
-        -18.0..=18.0,
-    );
-    changed |= ui
-        .checkbox(&mut dsp.gate_enabled, tr(Message::PanelSettingsGate))
-        .changed();
-    changed |= slider(
-        ui,
-        tr(Message::PanelSettingsGateThreshold),
-        &mut dsp.gate_threshold_db,
-        -80.0..=0.0,
-    );
-    changed |= ui
-        .checkbox(&mut dsp.comp_enabled, tr(Message::PanelSettingsCompressor))
-        .changed();
-    changed |= slider(
-        ui,
-        tr(Message::PanelSettingsCompressorThreshold),
-        &mut dsp.comp_threshold_db,
-        -60.0..=0.0,
-    );
-    changed |= slider(
-        ui,
-        tr(Message::PanelSettingsCompressorRatio),
-        &mut dsp.comp_ratio,
-        1.0..=20.0,
-    );
-    changed |= ui
-        .checkbox(&mut dsp.limiter_enabled, tr(Message::PanelSettingsLimiter))
-        .changed();
-    changed |= slider(
-        ui,
-        tr(Message::PanelSettingsLimiterCeiling),
-        &mut dsp.limiter_ceiling_db,
-        -12.0..=0.0,
-    );
-    if ui.button(tr(Message::PanelSettingsResetDsp)).clicked() {
-        *dsp = AudioDspConfig::default();
-        changed = true;
-    }
-    changed && dsp.validate().is_ok()
 }
 
 pub(super) fn fit_choice(ui: &mut Ui, fit_mode: &mut AspectFitMode) -> bool {

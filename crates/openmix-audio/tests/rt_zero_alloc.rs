@@ -44,11 +44,31 @@ unsafe impl GlobalAlloc for Allocator {
     }
 }
 
+fn enable_ducking(
+    ctl: &mut openmix_audio::AudioController,
+    sources: &[openmix_audio::AudioInputProducer],
+) {
+    ctl.apply_core_delta(AudioControlDelta::DuckingUpdated {
+        config: openmix_core::AutoDuckConfig {
+            enabled: true,
+            rules: vec![openmix_core::AutoDuckRule {
+                source: openmix_core::AudioDuckEndpoint::Input(sources[0].input_id()),
+                target: openmix_core::AudioDuckEndpoint::Input(sources[1].input_id()),
+                threshold_db: -60.0,
+                ..Default::default()
+            }],
+        },
+    })
+    .unwrap();
+}
+
 #[test]
 fn rt_zero_alloc_process_block() {
     let (mut ctl, mut driver, _) = headless();
     let mut graph = driver.stop().unwrap();
     let mut sources = Vec::new();
+    let mut rack = active_dsp();
+    rack.deesser.enabled = true;
     for _ in 0..8 {
         let id = InputId::new();
         ctl.apply_core_delta(AudioControlDelta::InputAdded {
@@ -59,16 +79,17 @@ fn rt_zero_alloc_process_block() {
         let producer = ctl.attach_input_stream(id, RATE, 2).unwrap();
         ctl.dispatch(AudioCommand::SetDspChain {
             target: AudioTarget::Input(id),
-            rack: active_dsp(),
+            rack,
         })
         .unwrap();
         sources.push(producer);
     }
     ctl.dispatch(AudioCommand::SetDspChain {
         target: MASTER,
-        rack: active_dsp(),
+        rack,
     })
     .unwrap();
+    enable_ducking(&mut ctl, &sources);
     let mut caption = ctl.attach_input_sink(sources[0].input_id()).unwrap();
     let (sink, _consumer) = ctl.attach_bus_sink(AudioBusId::Master).unwrap();
     let mut mix_minus: [_; 4] = std::array::from_fn(|i| {
@@ -92,7 +113,7 @@ fn rt_zero_alloc_process_block() {
     .unwrap();
     let mut left = [0.0; BLOCK];
     let mut right = left;
-    let pcm = [0.4; BLOCK * 2];
+    let pcm: [f32; BLOCK * 2] = std::array::from_fn(|i| if i / 2 % 8 < 4 { 0.4 } else { -0.4 });
     let mut return_pcm = [0.0; BLOCK * 2];
     let mut total = (0, 0);
     for i in 0..1000 {
@@ -112,6 +133,12 @@ fn rt_zero_alloc_process_block() {
         }
         graph.process_block(&mut left, &mut right);
         let (a, d) = COUNTS.with(|c| c.replace(None)).unwrap();
+        if i == 10 {
+            assert!(
+                ctl.export_core_meter_frame().inputs[&sources[1].input_id()].duck_reduction_db
+                    < -6.0
+            );
+        }
         total.0 += a;
         total.1 += d;
         assert!(left.iter().all(|v| v.is_finite()));

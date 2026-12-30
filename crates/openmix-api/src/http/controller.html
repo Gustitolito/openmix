@@ -208,6 +208,11 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
 .rundown-cue-meta { display: flex; flex-wrap: wrap; gap: .2rem .55rem; color: var(--muted); font-size: .78rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .rundown-notes { color: var(--muted); font-size: .78rem; overflow-wrap: anywhere; white-space: pre-line; }
 .rundown-arm { flex: 0 0 auto; font-size: .85rem; padding-inline: .65rem; }
+#broadcast { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: .4rem; margin-bottom: .7rem; font-size: .82rem; }
+#broadcast > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+#broadcast span { background: #101114; padding: .3rem .45rem; border-radius: .3rem; font-variant-numeric: tabular-nums; }
+#broadcast span[data-alert="true"] { color: var(--amber); }
+#broadcast button { flex: 1 1 8rem; white-space: normal; }
 .auto-switch { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; min-width: 0; margin-bottom: .7rem; }
 .auto-switch-title { font-size: .85rem; font-weight: 750; overflow-wrap: anywhere; }
 .auto-switch button { flex: 1 1 8rem; min-width: 0; overflow-wrap: anywhere; }
@@ -299,6 +304,13 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
   </section>
   <section class="panel" id="audio" aria-labelledby="audio-title">
     <div class="section-head"><h2 id="audio-title" data-text="audio">Audio mixer</h2></div>
+    <div id="broadcast" role="group" aria-labelledby="broadcast-title">
+      <strong id="broadcast-title" data-text="dspTitle">Broadcast audio</strong>
+      <span id="broadcast-lufs"></span>
+      <span id="broadcast-peak"></span>
+      <button type="button" id="duck-toggle" data-text="dspDucking" aria-pressed="false" disabled>Auto-Ducking</button>
+      <button type="button" id="loudness-reset" data-text="dspReset" disabled>Reset loudness</button>
+    </div>
     <div id="strips"></div>
   </section>
   <section class="panel" id="titles" aria-labelledby="titles-title">
@@ -658,7 +670,24 @@ function paintPeaks(group, reading) {
   group.right.value = Math.max(0, Math.min(1, reading?.peak_right ?? 0));
   group.dataset.clip = Boolean(reading?.clip);
 }
+$('duck-toggle').onclick = () => run('ToggleDucking', {}, (ok) => { if (ok) requestRefresh(); });
+$('loudness-reset').onclick = () => run('ResetLoudness', {}, (ok) => { if (ok) requestRefresh(); });
+function renderBroadcast() {
+  const audio = studio?.audio;
+  const target = audio?.loudness_target;
+  const goal = target?.target_lufs ?? -14;
+  const lufs = meters?.master_loudness?.short_term_lufs;
+  const peak = meters?.master_loudness?.true_peak_dbtp;
+  const reading = (value) => Number.isFinite(value) ? decimal.format(value) : '—';
+  $('broadcast-lufs').textContent = reading(lufs) + ' / ' + reading(goal) + ' ' + t('dspLufs');
+  $('broadcast-lufs').dataset.alert = Math.abs(lufs - goal) > (target?.tolerance_lu ?? 1.5);
+  $('broadcast-peak').textContent = t('dspPeak') + ' ' + reading(peak) + ' ' + t('dspDbtp');
+  $('broadcast-peak').dataset.alert = peak > (target?.true_peak_ceiling_dbtp ?? -1);
+  pressed($('duck-toggle'), Boolean(audio?.ducking?.enabled));
+  $('duck-toggle').disabled = $('loudness-reset').disabled = !online() || !audio;
+}
 function renderMeters() {
+  renderBroadcast();
   for (const [id, card] of inputCards) paintPeaks(card.peaks, meters?.inputs[id]);
   for (const [id, strip] of strips) {
     paintPeaks(strip.peaks, strip.bus ? meters?.buses[busIds.indexOf(id)] : meters?.inputs[id]);
@@ -1490,6 +1519,7 @@ function applyEvent(event, frameRevision, hasRundown = false) {
       }
       break;
     }
+    case 'AudioDuckingUpdated': case 'LoudnessTargetUpdated':
     case 'AutoSwitchUpdated': case 'AutoSwitchSwitched':
     case 'DualCanvasUpdated': case 'ConfigHistoryApplied':
     case 'PtzConfigUpdated':
@@ -1763,6 +1793,7 @@ function localize() {
   renderRundown();
   renderVirtualCamera();
   renderCaptions();
+  renderBroadcast();
   for (const strip of strips.values()) {
     localizeStrip(strip);
     renderDb(strip);

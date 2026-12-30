@@ -320,6 +320,8 @@ export class StudioState {
 			worstSeverity: 'unchecked',
 		}
 
+		this.duckingEnabled = false
+		this.loudnessTarget = -14
 		this.autoSwitch = { present: false, enabled: false, status: 'Disabled', switches: 0 }
 
 		this.rundown = {
@@ -606,6 +608,9 @@ export class StudioState {
 		}
 
 		// Audio buses
+		// Default-valued broadcast controls are omitted from v1 snapshots.
+		this.duckingEnabled = Boolean(snapshot.audio?.ducking?.enabled)
+		this.loudnessTarget = snapshot.audio?.loudness_target?.target_lufs ?? -14
 		if (Array.isArray(snapshot.audio?.buses)) {
 			const keys = ['Master', 'A', 'B', 'C', 'D', 'E', 'F', 'G']
 			for (let i = 0; i < keys.length; i++) {

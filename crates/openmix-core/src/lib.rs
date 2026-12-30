@@ -14,6 +14,8 @@ pub mod ptz;
 pub use browser::*;
 pub use ptz::*;
 pub mod audio;
+pub mod audio_dsp;
+pub use audio_dsp::*;
 pub mod auto_switch;
 pub mod call;
 pub mod command;

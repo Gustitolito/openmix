@@ -240,6 +240,13 @@ pub struct StudioPreset {
 
 impl StudioPreset {
     fn canonicalize_extensions(&mut self) {
+        for input in &mut self.inputs {
+            input.audio.dsp.normalize_eq_sync(None);
+        }
+        for bus in &mut self.audio.buses {
+            bus.dsp.normalize_eq_sync(None);
+        }
+
         self.extended_overlays
             .retain(|overlay| !overlay_is_default(overlay));
         self.extended_overlays
@@ -459,7 +466,30 @@ fn visit_dsp(d: &mut AudioDspConfig, f: &mut FloatVisitor<'_>) -> Result<(), Cor
     f("gate_threshold_db", &mut d.gate_threshold_db)?;
     f("comp_threshold_db", &mut d.comp_threshold_db)?;
     f("comp_ratio", &mut d.comp_ratio)?;
-    f("limiter_ceiling_db", &mut d.limiter_ceiling_db)
+    f("limiter_ceiling_db", &mut d.limiter_ceiling_db)?;
+    for b in &mut d.pro.eq_bands {
+        f("eq.freq_hz", &mut b.freq_hz)?;
+        f("eq.q", &mut b.q)?;
+        f("eq.gain_db", &mut b.gain_db)?;
+    }
+    f("gate_hysteresis_db", &mut d.pro.gate_hysteresis_db)?;
+    f("gate_attack_ms", &mut d.pro.gate_attack_ms)?;
+    f("gate_hold_ms", &mut d.pro.gate_hold_ms)?;
+    f("gate_release_ms", &mut d.pro.gate_release_ms)?;
+    f("gate_range_db", &mut d.pro.gate_range_db)?;
+    f("comp_knee_db", &mut d.pro.comp_knee_db)?;
+    f("comp_attack_ms", &mut d.pro.comp_attack_ms)?;
+    f("comp_release_ms", &mut d.pro.comp_release_ms)?;
+    f("comp_makeup_db", &mut d.pro.comp_makeup_db)?;
+    f("limiter_lookahead_ms", &mut d.pro.limiter_lookahead_ms)?;
+    f("limiter_release_ms", &mut d.pro.limiter_release_ms)?;
+    f("freq_hz", &mut d.pro.deesser.freq_hz)?;
+    f("q", &mut d.pro.deesser.q)?;
+    f("threshold_db", &mut d.pro.deesser.threshold_db)?;
+    f("max_reduction_db", &mut d.pro.deesser.max_reduction_db)?;
+    f("attack_ms", &mut d.pro.deesser.attack_ms)?;
+    f("release_ms", &mut d.pro.deesser.release_ms)?;
+    Ok(())
 }
 
 fn visit_input(input: &mut InputPreset, f: &mut FloatVisitor<'_>) -> Result<(), CoreError> {
@@ -611,6 +641,22 @@ fn visit_floats(preset: &mut StudioPreset, f: &mut FloatVisitor<'_>) -> Result<(
             f("auto_switch.speakers.threshold_override_db", db)?;
         }
     }
+    for rule in &mut preset.audio.ducking.rules {
+        f("threshold_db", &mut rule.threshold_db)?;
+        f("duck_amount_db", &mut rule.duck_amount_db)?;
+        f("attack_ms", &mut rule.attack_ms)?;
+        f("hold_ms", &mut rule.hold_ms)?;
+        f("release_ms", &mut rule.release_ms)?;
+    }
+    f("target_lufs", &mut preset.audio.loudness_target.target_lufs)?;
+    f(
+        "true_peak_ceiling_dbtp",
+        &mut preset.audio.loudness_target.true_peak_ceiling_dbtp,
+    )?;
+    f(
+        "tolerance_lu",
+        &mut preset.audio.loudness_target.tolerance_lu,
+    )?;
     f("headphones.volume", &mut preset.audio.headphones.volume)
 }
 
@@ -724,6 +770,7 @@ fn check_ref(ids: &BTreeSet<InputId>, id: InputId) -> Result<(), CoreError> {
 }
 
 fn check_input_refs(preset: &StudioPreset, ids: &BTreeSet<InputId>) -> Result<(), CoreError> {
+    preset.audio.ducking.check_refs(|id| check_ref(ids, id))?;
     preset.captions.validate(|id| check_ref(ids, id))?;
     preset.replay.config.validate()?;
     if usize::from(preset.replay.selected_bank) >= crate::MAX_REPLAY_BANKS {
@@ -882,6 +929,8 @@ fn check_globals(preset: &StudioPreset) -> Result<(), CoreError> {
         ));
     }
     preset.audio.headphones.validate()?;
+    preset.audio.ducking.validate()?;
+    preset.audio.loudness_target.validate()?;
     for (index, channel) in preset.outputs_config.stream_channels.iter().enumerate() {
         if usize::from(channel.channel) != index + 1 {
             return Err(invalid(format!(

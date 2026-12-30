@@ -576,6 +576,32 @@ export function getPresetDefinitions(state) {
 		groups: [{ id: 'media_main', name: 'Media Transport & Cues', type: 'simple', presets: mediaIds }],
 	})
 
+	// Broadcast audio (v1.6.0)
+	const broadcastIds = []
+	if (state.hasCapability('audio_auto_ducking')) {
+		broadcastIds.push(addPreset('audio_ducking_toggle', simplePreset('Toggle Auto-Ducking',
+			{ text: 'DUCK' }, [{ actionId: 'audio_ducking_toggle', options: {} }],
+			[{ feedbackId: 'audio_ducking_enabled', options: {}, style: { bgcolor: COLORS.GREEN } }])))
+		for (const enabled of ['true', 'false']) {
+			const label = enabled === 'true' ? 'ON' : 'OFF'
+			broadcastIds.push(addPreset('audio_ducking_' + label.toLowerCase(), simplePreset('Ducking ' + label,
+				{ text: 'DUCK\n' + label }, [{ actionId: 'audio_ducking_set_enabled', options: { enabled } }])))
+		}
+	}
+	if (state.hasCapability('broadcast_audio_dsp')) {
+		broadcastIds.push(addPreset('audio_reset_loudness', simplePreset('Reset Loudness',
+			{ text: 'RESET\nLUFS' }, [{ actionId: 'audio_reset_loudness', options: {} }])))
+		for (const preset of ['MasterEbuR128', 'MasterStreaming14']) {
+			broadcastIds.push(addPreset('audio_dsp_' + preset, simplePreset(preset,
+				{ text: preset === 'MasterEbuR128' ? 'MASTER\nEBU' : 'MASTER\n-14' },
+				[{ actionId: 'audio_dsp_apply_preset', options: { target: 'bus:M', preset } }])))
+		}
+	}
+	if (broadcastIds.length) structure.push({
+		id: 'broadcast_audio', name: 'Broadcast Audio',
+		groups: [{ id: 'audio_dsp', name: 'Ducking & Loudness', type: 'simple', presets: broadcastIds }],
+	})
+
 	// --- Voice-Activity Auto-Switching (v1.5.0 capability-gated) ---
 	if (state.supportsAutoSwitch()) {
 		const autoIds = [

@@ -506,6 +506,7 @@ impl StudioEngine {
             sample_rate_hz: self.state.production.sample_rate_hz,
             buses: self.state.audio.buses.clone(),
             headphones: self.state.audio.headphones,
+            ducking: self.state.audio.ducking.clone(),
             inputs: self
                 .state
                 .inputs

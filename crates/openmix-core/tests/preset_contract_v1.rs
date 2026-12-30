@@ -81,6 +81,9 @@ fn shipped_eras_round_trip_through_a_live_engine() {
         );
         for format in [PresetFormat::Json, PresetFormat::Toml] {
             let text = serialize_preset(&expected, format).unwrap();
+            for field in ["ducking", "loudness_target", "eq_bands", "pro =", "\"pro\""] {
+                assert!(!text.contains(field));
+            }
             assert!(!text.contains("extended_overlays"));
             assert!(!text.contains("extended_stingers"));
             assert!(!text.contains("multiview"));
@@ -410,4 +413,52 @@ fn v150_auto_switch_round_trips_in_both_formats_and_matches_the_schema() {
     let mut invalid = preset;
     invalid.auto_switch.activation_threshold_db = f32::NAN;
     assert!(invalid.canonicalize_floats().is_err());
+}
+
+#[test]
+fn broadcast_audio_round_trip() {
+    use openmix_core::{
+        AudioDspPresetKind, AudioDuckEndpoint, AutoDuckRule, LoudnessStandard, LoudnessTargetConfig,
+    };
+    let mut p = StudioPreset::from_json(MINIMAL_JSON).unwrap();
+    p.inputs[0].audio.dsp = AudioDspPresetKind::PodcastVocal.to_dsp_config();
+    p.audio.buses[0].dsp = AudioDspPresetKind::BroadcastVoice.to_dsp_config();
+    p.audio.ducking.enabled = true;
+    p.audio.ducking.rules.push(AutoDuckRule {
+        source: AudioDuckEndpoint::Input(p.inputs[0].id),
+        name: "Host".into(),
+        ..Default::default()
+    });
+    p.audio.loudness_target = LoudnessTargetConfig::for_standard(LoudnessStandard::EbuR128);
+    let json = serialize_preset(&p, PresetFormat::Json).unwrap();
+    let toml = serialize_preset(&p, PresetFormat::Toml).unwrap();
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../docs/contracts/preset-v1.schema.json"
+    ))
+    .unwrap();
+    let serialized = serde_json::to_value(&p).unwrap();
+    let audio = &serialized["audio"];
+    let pro = &audio["buses"][0]["dsp"]["pro"];
+    for (def, value) in [
+        ("AudioControlState", audio),
+        ("AudioDspConfig", &audio["buses"][0]["dsp"]),
+        ("AudioDspProConfig", pro),
+        ("DeEsserConfig", &pro["deesser"]),
+        ("AutoDuckConfig", &audio["ducking"]),
+        ("AutoDuckRule", &audio["ducking"]["rules"][0]),
+        ("LoudnessTargetConfig", &audio["loudness_target"]),
+    ] {
+        let properties = schema["$defs"][def]["properties"].as_object().unwrap();
+        for key in value.as_object().unwrap().keys() {
+            assert!(properties.contains_key(key), "{def} missing {key}");
+        }
+    }
+    assert_eq!(
+        load_and_round_trip(StudioPreset::load_json_migrated(&json).unwrap()),
+        p
+    );
+    assert_eq!(
+        load_and_round_trip(StudioPreset::load_toml_migrated(&toml).unwrap()),
+        p
+    );
 }

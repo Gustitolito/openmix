@@ -177,13 +177,7 @@ impl ApiDispatcher {
             };
             let commands = match entry.category {
                 Category::Transition | Category::Overlay => switcher::commands(&context)?,
-                Category::Audio if entry.name == "SetVolumeFade" => {
-                    let (to, duration) = crate::http::query::parse_volume_fade_value(value)?;
-                    let input = context.record()?;
-                    self.start_fade(input.id, input.audio.volume, to, duration);
-                    Vec::new()
-                }
-                Category::Audio => audio::commands(&context)?,
+                Category::Audio => audio::dispatch(self, &context)?,
                 Category::Playback => input::commands(&context)?,
                 Category::Replay => vec![replay::command(&context)?],
                 Category::Ptz => {
@@ -495,6 +489,10 @@ fn single_target(category: Category, name: &str) -> bool {
     name.contains("Caption")
         || name.contains("DualCanvas")
         || name.starts_with("Rundown")
+        || matches!(
+            name,
+            "ApplyAudioDspPreset" | "ToggleDucking" | "SetDuckingEnabled" | "ResetLoudness"
+        )
         || name.contains("AutoSwitch")
         || matches!(
             name,

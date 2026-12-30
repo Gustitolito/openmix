@@ -29,6 +29,10 @@ impl CoreCommand {
         self.config_history_action().is_some()
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "One auditable list of undoable commands"
+    )]
     pub(super) fn config_history_action(&self) -> Option<&'static str> {
         actions!(
             self,
@@ -78,6 +82,11 @@ impl CoreCommand {
             SetBusSolo { .. },
             SetBusSendToMaster { .. },
             SetBusDsp { .. },
+            SetAudioDuckingConfig { .. },
+            SetAudioDuckingEnabled { .. },
+            SetLoudnessTarget { .. },
+            ApplyInputAudioDspPreset { .. },
+            ApplyBusAudioDspPreset { .. },
             SetHeadphones { .. },
             ConfigureOverlay { .. },
             ConfigureTransitionSlot { .. },
@@ -252,6 +261,12 @@ impl StudioEngine {
             tx.event(StudioEventKind::DualCanvasUpdated);
         }
         let replay_changed = self.state.replay.config != candidate.replay.config;
+        if self.state.audio.ducking != candidate.audio.ducking {
+            tx.event(StudioEventKind::AudioDuckingUpdated);
+        }
+        if self.state.audio.loudness_target != candidate.audio.loudness_target {
+            tx.event(StudioEventKind::LoudnessTargetUpdated);
+        }
         let auto_changed = self.state.auto_switch.config != candidate.auto_switch.config;
         let prev_auto = self.state.auto_switch.config.clone();
         self.state = candidate;

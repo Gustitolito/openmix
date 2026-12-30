@@ -402,6 +402,13 @@ impl StudioEngine {
         self.timers.playback.remove(&id);
         tx.event(StudioEventKind::InputRemoved { id, former_slot });
         tx.audio(AudioControlDelta::InputRemoved { id });
+        let endpoint = crate::AudioDuckEndpoint::Input(id);
+        let rules = &mut self.state.audio.ducking.rules;
+        let count = rules.len();
+        rules.retain(|r| r.source != endpoint && r.target != endpoint);
+        if rules.len() != count {
+            self.ducking_changed(tx);
+        }
         tx.dirty();
         Ok(())
     }

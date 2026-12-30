@@ -888,3 +888,129 @@ fn full_sync_on_sample_rate_change_preset_load_and_reset() {
     assert_eq!(payload.sample_rate_hz, 48_000);
     assert_eq!(payload.headphones, HeadphonesState::default());
 }
+
+#[test]
+fn broadcast_audio_history_and_legacy_eq() {
+    use openmix_core::{
+        AudioDspPresetKind, AudioDuckEndpoint, AutoDuckConfig, AutoDuckRule, LoudnessStandard,
+        LoudnessTargetConfig,
+    };
+    let mut e = engine();
+    let id = add_video(&mut e, 1, "Host");
+    let legacy = AudioDspConfig {
+        eq_enabled: true,
+        eq_low_gain_db: 1.5,
+        eq_mid_gain_db: -2.0,
+        eq_high_gain_db: 3.0,
+        ..Default::default()
+    };
+    let mut dsp = legacy;
+    dsp.pro.deesser.enabled = true;
+    for d in [legacy, dsp] {
+        apply(&mut e, CoreCommand::SetInputAudioDsp { id, dsp: d });
+    }
+    let current = e.state().input_by_id(id).unwrap().audio.dsp;
+    assert_eq!(legacy.effective_eq_bands(), current.effective_eq_bands());
+    let mut collapsed = current;
+    collapsed.pro.deesser.enabled = false;
+    collapsed.normalize_eq_sync(Some(&current));
+    assert_eq!(collapsed, legacy);
+    let preset = AudioDspPresetKind::PodcastVocal;
+    apply(&mut e, CoreCommand::ApplyInputAudioDspPreset { id, preset });
+    apply(&mut e, CoreCommand::Undo);
+    assert_eq!(e.state().input_by_id(id).unwrap().audio.dsp, current);
+    apply(&mut e, CoreCommand::Redo);
+    assert_eq!(
+        e.state().input_by_id(id).unwrap().audio.dsp,
+        preset.to_dsp_config()
+    );
+    let target = LoudnessTargetConfig::for_standard(LoudnessStandard::AtscA85);
+    apply(&mut e, CoreCommand::SetLoudnessTarget { target });
+    assert!(has_event(
+        &apply(&mut e, CoreCommand::Undo),
+        &StudioEventKind::LoudnessTargetUpdated
+    ));
+    apply(&mut e, CoreCommand::Redo);
+    assert_eq!(e.state().audio.loudness_target, target);
+    let config = AutoDuckConfig {
+        enabled: true,
+        rules: vec![AutoDuckRule {
+            source: AudioDuckEndpoint::Input(id),
+            ..Default::default()
+        }],
+    };
+    apply(
+        &mut e,
+        CoreCommand::SetAudioDuckingConfig {
+            config: config.clone(),
+        },
+    );
+    let removed = apply(&mut e, CoreCommand::RemoveInput { id });
+    assert!(has_event(&removed, &StudioEventKind::AudioDuckingUpdated));
+    assert_eq!(
+        e.state().audio.ducking.rules,
+        [] as [openmix_core::AutoDuckRule; 0]
+    );
+    let restored = apply(&mut e, CoreCommand::Undo);
+    assert!(has_event(&restored, &StudioEventKind::AudioDuckingUpdated));
+    assert_eq!(full_sync(&restored).unwrap().ducking, config);
+    apply(&mut e, CoreCommand::Redo);
+    assert_eq!(
+        e.state().audio.ducking.rules,
+        [] as [openmix_core::AutoDuckRule; 0]
+    );
+    assert!(
+        e.apply(CoreCommand::SetAudioDuckingConfig { config })
+            .is_err()
+    );
+}
+
+#[test]
+fn invalid_broadcast_settings_are_transactional() {
+    use openmix_core::{AutoDuckConfig, AutoDuckRule, LoudnessTargetConfig, MAX_DUCK_RULES};
+    let mut e = engine();
+    let rule = AutoDuckRule::default();
+    for rules in [
+        vec![AutoDuckRule {
+            target: rule.source,
+            ..rule.clone()
+        }],
+        vec![AutoDuckRule {
+            name: "x".repeat(65),
+            ..rule.clone()
+        }],
+        vec![AutoDuckRule {
+            hold_ms: f32::NAN,
+            ..rule.clone()
+        }],
+        vec![AutoDuckRule {
+            duck_amount_db: 0.0,
+            ..rule.clone()
+        }],
+        vec![rule.clone(), rule.clone()],
+        (0..=MAX_DUCK_RULES)
+            .map(|_| AutoDuckRule::new(rule.source, rule.target))
+            .collect(),
+    ] {
+        assert!(
+            e.apply(CoreCommand::SetAudioDuckingConfig {
+                config: AutoDuckConfig {
+                    enabled: true,
+                    rules
+                }
+            })
+            .is_err()
+        );
+    }
+    assert!(
+        e.apply(CoreCommand::SetLoudnessTarget {
+            target: LoudnessTargetConfig {
+                target_lufs: -16.0,
+                ..Default::default()
+            }
+        })
+        .is_err()
+    );
+    assert!(e.state().audio.ducking.is_default());
+    assert!(e.state().audio.loudness_target.is_default());
+}

@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use crate::AudioBusId;
 use openmix_core::{AudioBusRouting, InputId, SoloMode};
 /// Maximum concurrent input audio strips supported without RT reallocation.
@@ -262,36 +264,15 @@ pub enum MatrixPreset {
     /// R' = 0.5 * (R + 0.70710678 * C + 0.70710678 * Rs)
     Surround51DownmixItu775,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum HpfSlope {
-    /// Single 2nd-order Butterworth section (12 dB/octave, Q = 1/sqrt(2)).
-    #[default]
-    Db12PerOct,
-    /// Two cascaded 2nd-order Butterworth sections (24 dB/octave Linkwitz-Riley).
-    Db24PerOct,
-}
-
+pub use openmix_core::{
+    CoreEqBandConfig as EqBandParams, CoreEqBandKind as EqBandKind, CoreHpfSlope as HpfSlope,
+    DeEsserConfig,
+};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HpfParams {
     pub enabled: bool,   // default false
     pub freq_hz: f32,    // 20.0..=500.0, default 80.0
     pub slope: HpfSlope, // default Db12PerOct
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EqBandKind {
-    LowShelf,
-    Peaking,
-    HighShelf,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct EqBandParams {
-    pub enabled: bool,
-    pub kind: EqBandKind,
-    pub freq_hz: f32, // clamped to [20.0, 0.45 * sample_rate]
-    pub gain_db: f32, // -18.0..=+18.0, default 0.0
-    pub q: f32,       // 0.3..=12.0 (shelf: 0.4..=4.0), default 1.0 / 0.7071
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -333,6 +314,7 @@ pub struct AudioDspRackParams {
     pub hpf: HpfParams,
     pub eq_enabled: bool,
     pub eq_bands: [EqBandParams; 5],
+    pub deesser: DeEsserConfig,
     pub gate: NoiseGateParams,
     pub compressor: CompressorParams,
     pub limiter: LimiterParams,
@@ -350,6 +332,7 @@ pub struct ChannelMeter {
     pub clip_l: bool,
     pub clip_r: bool,
     pub gain_reduction_db: f32,
+    pub duck_reduction_db: f32,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

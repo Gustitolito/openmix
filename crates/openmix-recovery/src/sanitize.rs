@@ -184,6 +184,10 @@ fn sanitize(preset: &mut StudioPreset) {
     preset
         .data_bindings
         .retain(|b| !sensitive(&b.field_name) && !sensitive(&b.selector));
+    preset.audio.ducking.enabled = false;
+    for rule in &mut preset.audio.ducking.rules {
+        scrub(&mut rule.name);
+    }
     sanitize_auto_switch(preset);
 }
 
@@ -236,4 +240,25 @@ fn recovered_captions_are_disarmed_and_private() {
             && config.stt_command_path.is_empty()
             && config.stt_model_path.is_empty()
     );
+}
+
+#[test]
+fn recovery_disarms_and_scrubs_ducking() {
+    let mut snapshot =
+        openmix_core::StudioEngine::new(openmix_core::ProductionSettings::default()).snapshot();
+    snapshot.audio.ducking.enabled = true;
+    snapshot
+        .audio
+        .ducking
+        .rules
+        .push(openmix_core::AutoDuckRule {
+            name: "https://secret@example.org/".into(),
+            ..Default::default()
+        });
+    let text = encode(&snapshot).unwrap();
+    assert!(!text.contains("secret"));
+    let preset = decode(&text).unwrap();
+    assert!(!preset.audio.ducking.enabled);
+    assert_eq!(preset.audio.ducking.rules.len(), 1);
+    preset.validate().unwrap();
 }

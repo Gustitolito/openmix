@@ -32,7 +32,7 @@ mod wasapi_process;
 
 pub use backend::*;
 pub use control::AudioController;
-pub use dsp::{AudioEffect, compressor_gain_reduction_db};
+pub use dsp::{AudioEffect, compressor_gain_reduction_db, eq_response_db};
 pub use error::AudioError;
 pub use graph::AudioGraph;
 pub use meter::MeterReader;

@@ -61,6 +61,9 @@ static CATALOG: std::sync::LazyLock<Vec<FunctionDefinition>> = std::sync::LazyLo
         Overlay [Input] OverlayInput1 OverlayInput2 OverlayInput3 OverlayInput4 OverlayInput5 OverlayInput6 OverlayInput7 OverlayInput8 OverlayInput1In OverlayInput2In OverlayInput3In OverlayInput4In OverlayInput5In OverlayInput6In OverlayInput7In OverlayInput8In PreviewOverlayInput1 PreviewOverlayInput2 PreviewOverlayInput3 PreviewOverlayInput4 PreviewOverlayInput5 PreviewOverlayInput6 PreviewOverlayInput7 PreviewOverlayInput8;
         Overlay [] OverlayInput1Out OverlayInput2Out OverlayInput3Out OverlayInput4Out OverlayInput5Out OverlayInput6Out OverlayInput7Out OverlayInput8Out OverlayInput1Off OverlayInput2Off OverlayInput3Off OverlayInput4Off OverlayInput5Off OverlayInput6Off OverlayInput7Off OverlayInput8Off OverlayInput1Zoom OverlayInput2Zoom OverlayInput3Zoom OverlayInput4Zoom OverlayInput5Zoom OverlayInput6Zoom OverlayInput7Zoom OverlayInput8Zoom OverlayInput1Last OverlayInput2Last OverlayInput3Last OverlayInput4Last OverlayInput5Last OverlayInput6Last OverlayInput7Last OverlayInput8Last;
         Overlay [Value] OverlayInputAllOff;
+        Audio [Input,Bus,Value] ApplyAudioDspPreset;
+        Audio [Value] SetDuckingEnabled;
+        Audio [] ToggleDucking ResetLoudness;
         Audio [Input] Audio AudioOn AudioOff AudioAuto AudioAutoOn AudioAutoOff Solo SoloOn SoloOff;
         Audio [Input,Value] SetVolume SetVolumeFade SetBalance SetGain AudioBus AudioBusOn AudioBusOff SetAudioDelay;
         Audio [Value] SetMasterVolume SetBusAVolume SetBusBVolume SetBusCVolume SetBusDVolume SetBusEVolume SetBusFVolume SetBusGVolume SetHeadphonesVolume BusXAudio BusXAudioOn BusXAudioOff BusXSendToMaster BusXSendToMasterOn BusXSendToMasterOff BusXSolo BusXSoloOn BusXSoloOff;
@@ -122,6 +125,7 @@ fn serialize_parameters<S: serde::Serializer>(
         .iter()
         .map(|&name| {
             let (value_type, default, description) = match name {
+                "Bus" => ("string", json!(""), "Master, M or A..G instead of Input"),
                 "Input" => (
                     "string",
                     json!(""),

@@ -664,6 +664,23 @@ pub enum CoreCommand {
         bus: AudioBusId,
         dsp: AudioDspConfig,
     },
+    SetAudioDuckingConfig {
+        config: crate::AutoDuckConfig,
+    },
+    SetAudioDuckingEnabled {
+        enabled: bool,
+    },
+    SetLoudnessTarget {
+        target: crate::LoudnessTargetConfig,
+    },
+    ApplyInputAudioDspPreset {
+        id: InputId,
+        preset: crate::AudioDspPresetKind,
+    },
+    ApplyBusAudioDspPreset {
+        bus: AudioBusId,
+        preset: crate::AudioDspPresetKind,
+    },
     SetHeadphones {
         headphones: HeadphonesState,
     },

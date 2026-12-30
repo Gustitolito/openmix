@@ -321,6 +321,114 @@
         }
       ]
     },
+    "AudioDuckEndpoint": {
+      "oneOf": [
+        {"type": "object", "properties": {"Input": {"$ref": "#/$defs/InputId"}}, "required": ["Input"]},
+        {"type": "object", "properties": {"Bus": {"$ref": "#/$defs/AudioBusId"}}, "required": ["Bus"]}
+      ]
+    },
+    "AutoDuckConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "rules": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/AutoDuckRule"}}
+      }
+    },
+    "CoreEqBandConfig": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "LowShelf"},
+            "freq_hz": {"type": "number", "minimum": 20, "maximum": 1000},
+            "gain_db": {"type": "number", "minimum": -18, "maximum": 18},
+            "q": {"type": "number", "minimum": 0.4, "maximum": 4}
+          },
+          "required": ["enabled", "kind", "freq_hz", "gain_db", "q"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "Peaking"},
+            "freq_hz": {"type": "number", "minimum": 20, "maximum": 20000},
+            "gain_db": {"type": "number", "minimum": -18, "maximum": 18},
+            "q": {"type": "number", "minimum": 0.3, "maximum": 12}
+          },
+          "required": ["enabled", "kind", "freq_hz", "gain_db", "q"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "HighShelf"},
+            "freq_hz": {"type": "number", "minimum": 1000, "maximum": 20000},
+            "gain_db": {"type": "number", "minimum": -18, "maximum": 18},
+            "q": {"type": "number", "minimum": 0.4, "maximum": 4}
+          },
+          "required": ["enabled", "kind", "freq_hz", "gain_db", "q"]
+        }
+      ]
+    },
+    "DeEsserConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "freq_hz": {"type": "number", "minimum": 3000.0, "maximum": 12000.0},
+        "q": {"type": "number", "minimum": 0.5, "maximum": 8.0},
+        "threshold_db": {"type": "number", "minimum": -60.0, "maximum": 0.0},
+        "max_reduction_db": {"type": "number", "minimum": 0.0, "maximum": 24.0},
+        "attack_ms": {"type": "number", "minimum": 0.2, "maximum": 20.0},
+        "release_ms": {"type": "number", "minimum": 10.0, "maximum": 300.0}
+      }
+    },
+    "AudioDspProConfig": {
+      "type": "object",
+      "properties": {
+        "eq_bands": {"type": "array", "minItems": 5, "maxItems": 5, "items": {"$ref": "#/$defs/CoreEqBandConfig"}},
+        "hpf_slope": {"enum": ["Db12PerOct", "Db24PerOct"]},
+        "deesser": {"$ref": "#/$defs/DeEsserConfig"},
+        "comp_auto_makeup": {"type": "boolean"},
+        "limiter_true_peak": {"type": "boolean"},
+        "gate_hysteresis_db": {"type": "number", "minimum": 0.0, "maximum": 12.0},
+        "gate_attack_ms": {"type": "number", "minimum": 0.1, "maximum": 50.0},
+        "gate_hold_ms": {"type": "number", "minimum": 0.0, "maximum": 1000.0},
+        "gate_release_ms": {"type": "number", "minimum": 5.0, "maximum": 2000.0},
+        "gate_range_db": {"type": "number", "minimum": -80.0, "maximum": 0.0},
+        "comp_knee_db": {"type": "number", "minimum": 0.0, "maximum": 24.0},
+        "comp_attack_ms": {"type": "number", "minimum": 0.1, "maximum": 200.0},
+        "comp_release_ms": {"type": "number", "minimum": 10.0, "maximum": 2000.0},
+        "comp_makeup_db": {"type": "number", "minimum": -12.0, "maximum": 24.0},
+        "limiter_lookahead_ms": {"type": "number", "minimum": 1.0, "maximum": 10.0},
+        "limiter_release_ms": {"type": "number", "minimum": 10.0, "maximum": 500.0}
+      }
+    },
+    "AutoDuckRule": {
+      "type": "object",
+      "required": ["id", "source", "target"],
+      "properties": {
+        "id": {"type": "string", "format": "uuid"},
+        "name": {"type": "string", "maxLength": 64},
+        "enabled": {"type": "boolean"},
+        "source": {"$ref": "#/$defs/AudioDuckEndpoint"},
+        "target": {"$ref": "#/$defs/AudioDuckEndpoint"},
+        "threshold_db": {"type": "number", "minimum": -70.0, "maximum": -6.0},
+        "duck_amount_db": {"type": "number", "minimum": -36.0, "maximum": -1.0},
+        "attack_ms": {"type": "number", "minimum": 1.0, "maximum": 500.0},
+        "hold_ms": {"type": "number", "minimum": 0.0, "maximum": 3000.0},
+        "release_ms": {"type": "number", "minimum": 20.0, "maximum": 5000.0}
+      }
+    },
+    "LoudnessTargetConfig": {
+      "type": "object",
+      "properties": {
+        "standard": {"enum": ["EbuR128", "AtscA85", "Streaming14", "Podcast16", "Custom"]},
+        "target_lufs": {"type": "number", "minimum": -36.0, "maximum": -6.0},
+        "true_peak_ceiling_dbtp": {"type": "number", "minimum": -6.0, "maximum": 0.0},
+        "tolerance_lu": {"type": "number", "minimum": 0.2, "maximum": 6.0}
+      }
+    },
     "AudioControlState": {
       "type": "object",
       "properties": {
@@ -330,6 +438,8 @@
           "minItems": 8,
           "maxItems": 8
         },
+        "ducking": {"$ref": "#/$defs/AutoDuckConfig"},
+        "loudness_target": {"$ref": "#/$defs/LoudnessTargetConfig"},
         "headphones": {"$ref": "#/$defs/HeadphonesState"}
       },
       "required": ["buses", "headphones"]
@@ -337,6 +447,7 @@
     "AudioDspConfig": {
       "type": "object",
       "properties": {
+        "pro": {"$ref": "#/$defs/AudioDspProConfig"},
         "hpf_enabled": {"type": "boolean"},
         "hpf_freq_hz": {"type": "number"},
         "eq_enabled": {"type": "boolean"},

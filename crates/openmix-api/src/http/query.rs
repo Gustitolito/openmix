@@ -97,7 +97,12 @@ pub fn extract_function_params(p: &CaseInsensitiveParams) -> Result<FunctionPara
         selected_index,
         selected_name: string("SelectedName"),
         mix: p.get("Mix").unwrap_or("0").into(),
-        channel: string("Channel"),
+        // The shared runtime has one channel selector. DSP presets name it Bus.
+        channel: if function.eq_ignore_ascii_case("ApplyAudioDspPreset") {
+            string("Bus")
+        } else {
+            string("Channel")
+        },
         extra: string("Extra"),
         format: p.get("format").map(str::to_owned),
     })

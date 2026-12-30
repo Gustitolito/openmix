@@ -486,6 +486,14 @@ export function getFeedbackDefinitions(state) {
 		}
 	}
 
+	if (state.hasCapability('audio_auto_ducking')) {
+		feedbacks.audio_ducking_enabled = {
+			type: 'boolean', name: 'Audio: Auto-Ducking Enabled', options: [],
+			defaultStyle: { bgcolor: COLORS.GREEN, color: COLORS.WHITE },
+			callback: () => state.duckingEnabled,
+		}
+	}
+
 	if (state.supportsAutoSwitch()) {
 		feedbacks.auto_switch_enabled = {
 			type: 'boolean',

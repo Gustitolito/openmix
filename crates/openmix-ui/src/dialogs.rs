@@ -1,4 +1,5 @@
 mod add;
+pub(crate) mod audio_dsp;
 pub(crate) mod auto_switch;
 mod browser;
 mod call;
@@ -53,6 +54,7 @@ impl StudioApp {
             ActiveModal::CallManager { .. } => Message::DesktopCallManager,
             ActiveModal::InputSettings { .. } => Message::DesktopInputSettings,
             ActiveModal::BusDsp { .. } => Message::DesktopBusDsp,
+            ActiveModal::DuckingLoudness => Message::DspTitle,
             ActiveModal::OutputSettings(_) => Message::DesktopOutputSettings,
             ActiveModal::ShortcutsAndTriggers => Message::DesktopShortcutsTriggers,
             ActiveModal::ConfirmDirtyPreset => Message::DesktopUnsavedPreset,
@@ -68,9 +70,15 @@ impl StudioApp {
                 ActiveModal::DataSources => 680.0,
                 ActiveModal::Trim | ActiveModal::Rundown | ActiveModal::ReplayController => 760.0,
                 ActiveModal::AutoSwitch => 640.0,
-                ActiveModal::Preflight | ActiveModal::AddInput | ActiveModal::OutputSettings(_) => {
-                    720.0
+                ActiveModal::DuckingLoudness
+                | ActiveModal::BusDsp { .. }
+                | ActiveModal::InputSettings {
+                    tab: crate::backend::InputSettingsTab::AudioDsp,
+                    ..
                 }
+                | ActiveModal::Preflight
+                | ActiveModal::AddInput
+                | ActiveModal::OutputSettings(_) => 720.0,
                 _ => 540.0,
             })
             .default_height(
@@ -161,6 +169,7 @@ impl StudioApp {
                 self.input_settings(ui, snapshot, input_id, tab);
             }
             ActiveModal::BusDsp { bus } => self.bus_dsp(ui, snapshot, bus),
+            ActiveModal::DuckingLoudness => self.ducking_panel(ui, snapshot),
             ActiveModal::OutputSettings(tab) => {
                 self.language_selector(ui);
                 ui.separator();

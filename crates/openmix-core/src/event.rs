@@ -151,6 +151,8 @@ pub enum StudioEventKind {
         volume: f32,
     },
     HeadphonesChanged,
+    AudioDuckingUpdated,
+    LoudnessTargetUpdated,
     OutputStateChanged {
         output: OutputEventKind,
     },
@@ -198,6 +200,7 @@ pub struct AudioFullSyncPayload {
     pub sample_rate_hz: u32,
     pub buses: [AudioBusState; 8],
     pub headphones: HeadphonesState,
+    pub ducking: crate::AutoDuckConfig,
     pub inputs: Vec<(InputId, InputAudioState)>,
     pub ftb_gain: f32,
 }
@@ -219,6 +222,9 @@ pub enum AudioControlDelta {
     },
     BusUpdated {
         state: AudioBusState,
+    },
+    DuckingUpdated {
+        config: crate::AutoDuckConfig,
     },
     HeadphonesUpdated {
         state: HeadphonesState,

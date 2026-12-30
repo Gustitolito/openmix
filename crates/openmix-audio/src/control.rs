@@ -42,6 +42,7 @@ struct Bus {
 
 #[derive(Debug, Clone)]
 struct State {
+    ducking: openmix_core::AutoDuckConfig,
     inputs: [Option<Input>; MAX_INPUT_SLOTS],
     buses: [Bus; 8],
     hp: StripParams,
@@ -54,6 +55,7 @@ struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            ducking: openmix_core::AutoDuckConfig::default(),
             inputs: std::array::from_fn(|_| None),
             buses: std::array::from_fn(|i| {
                 let mut params = StripParams::default();
@@ -163,6 +165,9 @@ fn validate_channel(p: AudioChannelParams) -> Result<(), AudioError> {
 }
 
 fn validate_dsp(p: AudioDspRackParams) -> Result<(), AudioError> {
+    p.deesser
+        .validate()
+        .map_err(|e| invalid("deesser", e.to_string()))?;
     let g = p.gate;
     let c = p.compressor;
     let l = p.limiter;
@@ -508,6 +513,40 @@ impl State {
 }
 
 impl AudioController {
+    fn sync_ducking(&self, state: &State, commands: &mut Vec<Command>) -> Result<(), AudioError> {
+        use crate::graph::{DuckEndpoint, RtDuckRule};
+        use crate::signal::frames;
+        use openmix_core::{AudioDuckEndpoint, MAX_DUCK_RULES, db_to_linear};
+        let config = &state.ducking;
+        if config.is_default() && self.state.ducking.is_default() {
+            return Ok(());
+        }
+        config
+            .validate()
+            .map_err(|e| invalid("ducking", e.to_string()))?;
+        let resolve = |endpoint| match endpoint {
+            AudioDuckEndpoint::Input(id) => state.find(id).map(DuckEndpoint::Input),
+            AudioDuckEndpoint::Bus(bus) => Some(DuckEndpoint::Bus(bus.index())),
+        };
+        let rate = self.config.sample_rate;
+        commands.push(Command::Set(RtAudioCommand::DuckingEnabled(config.enabled)));
+        for i in 0..MAX_DUCK_RULES {
+            let rule = config.rules.get(i).filter(|r| r.enabled).and_then(|r| {
+                Some(RtDuckRule {
+                    source: resolve(r.source)?,
+                    target: resolve(r.target)?,
+                    // Comparing linear amplitudes avoids logarithms on the audio thread.
+                    threshold: db_to_linear(r.threshold_db),
+                    amount: r.duck_amount_db,
+                    attack_step: -r.duck_amount_db / frames(r.attack_ms, rate).max(1) as f32,
+                    hold: frames(r.hold_ms, rate),
+                    release_step: -r.duck_amount_db / frames(r.release_ms, rate).max(1) as f32,
+                })
+            });
+            commands.push(Command::Set(RtAudioCommand::DuckRuleSet(i, rule)));
+        }
+        Ok(())
+    }
     fn commit(&mut self, state: State, commands: Vec<Command>) -> Result<(), AudioError> {
         self.reclaim_retired();
         // Publish the group in one producer commit. A consumer cannot observe
@@ -528,7 +567,15 @@ impl AudioController {
         };
         let mut state = self.state.clone();
         let mut commands = Vec::new();
+        let sync = matches!(
+            &delta,
+            InputAdded { .. }
+                | InputRemoved { .. }
+                | FullSync(_)
+                | AudioControlDelta::DuckingUpdated { .. }
+        );
         match delta {
+            AudioControlDelta::DuckingUpdated { config } => state.ducking = config,
             InputAdded { id, state: new } | InputUpdated { id, state: new } => {
                 state.input_delta(id, new, self.config, &mut commands)?;
             }
@@ -550,6 +597,7 @@ impl AudioController {
             }
             FullSync(payload) => {
                 let payload = *payload;
+                state.ducking = payload.ducking;
                 if payload.sample_rate_hz != self.config.sample_rate {
                     return Err(invalid(
                         "sample_rate_hz",
@@ -581,6 +629,9 @@ impl AudioController {
                 state.headphones_delta(payload.headphones, &mut commands)?;
                 commands.push(Command::Set(RtAudioCommand::Ftb(payload.ftb_gain)));
             }
+        }
+        if sync {
+            self.sync_ducking(&state, &mut commands)?;
         }
         self.commit(state, commands)
     }
@@ -829,7 +880,9 @@ impl AudioController {
             });
             Command::Attach(SlotIndex(i as u16), Box::new(strip))
         };
-        self.commit(state, vec![command])?;
+        let mut commands = vec![command];
+        self.sync_ducking(&state, &mut commands)?;
+        self.commit(state, commands)?;
         Ok(producer)
     }
 
@@ -992,6 +1045,8 @@ fn frame_from_snapshot(snap: &AudioMeterSnapshot) -> AudioMeterFrame {
             rms_left: m.rms_l,
             rms_right: m.rms_r,
             clip: m.clip_l || m.clip_r,
+            gain_reduction_db: m.gain_reduction_db,
+            duck_reduction_db: m.duck_reduction_db,
         }
     }
     let l = snap.master_loudness;
@@ -1009,5 +1064,81 @@ fn frame_from_snapshot(snap: &AudioMeterSnapshot) -> AudioMeterFrame {
             .filter(|s| s.active)
             .filter_map(|s| s.input_id.map(|id| (id, levels(s.post_fader))))
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod parity {
+    use super::validate_dsp;
+    use openmix_core::{AudioDspConfig, CoreEqBandKind};
+    #[test]
+    fn core_and_rack_accept_identical_boundaries() {
+        macro_rules! check {
+            ($d:ident,$field:expr,$lo:expr,$hi:expr) => {
+                for (value, valid) in [
+                    ($lo, true),
+                    ($hi, true),
+                    ($lo - 0.125, false),
+                    ($hi + 0.125, false),
+                    (f32::NAN, false),
+                    (f32::INFINITY, false),
+                ] {
+                    $field = value;
+                    assert_eq!(
+                        $d.validate().is_ok(),
+                        valid,
+                        "core {} {value}",
+                        stringify!($field)
+                    );
+                    assert_eq!(
+                        validate_dsp($d.into()).is_ok(),
+                        valid,
+                        "rack {} {value}",
+                        stringify!($field)
+                    );
+                }
+                $field = $lo;
+                assert!($d.validate().is_ok());
+            };
+        }
+        let mut d = AudioDspConfig::default();
+        check!(d, d.hpf_freq_hz, 20.0, 500.0);
+        check!(d, d.gate_threshold_db, -80.0, 0.0);
+        check!(d, d.comp_threshold_db, -60.0, 0.0);
+        check!(d, d.comp_ratio, 1.0, 20.0);
+        check!(d, d.limiter_ceiling_db, -12.0, 0.0);
+        check!(d, d.eq_low_gain_db, -18.0, 18.0);
+        check!(d, d.eq_mid_gain_db, -18.0, 18.0);
+        check!(d, d.eq_high_gain_db, -18.0, 18.0);
+        check!(d, d.pro.gate_hysteresis_db, 0.0, 12.0);
+        check!(d, d.pro.gate_attack_ms, 0.1, 50.0);
+        check!(d, d.pro.gate_hold_ms, 0.0, 1000.0);
+        check!(d, d.pro.gate_release_ms, 5.0, 2000.0);
+        check!(d, d.pro.gate_range_db, -80.0, 0.0);
+        check!(d, d.pro.comp_knee_db, 0.0, 24.0);
+        check!(d, d.pro.comp_attack_ms, 0.1, 200.0);
+        check!(d, d.pro.comp_release_ms, 10.0, 2000.0);
+        check!(d, d.pro.comp_makeup_db, -12.0, 24.0);
+        check!(d, d.pro.limiter_lookahead_ms, 1.0, 10.0);
+        check!(d, d.pro.limiter_release_ms, 10.0, 500.0);
+        check!(d, d.pro.deesser.freq_hz, 3000.0, 12000.0);
+        check!(d, d.pro.deesser.q, 0.5, 8.0);
+        check!(d, d.pro.deesser.threshold_db, -60.0, 0.0);
+        check!(d, d.pro.deesser.max_reduction_db, 0.0, 24.0);
+        check!(d, d.pro.deesser.attack_ms, 0.2, 20.0);
+        check!(d, d.pro.deesser.release_ms, 10.0, 300.0);
+
+        for kind in [
+            CoreEqBandKind::LowShelf,
+            CoreEqBandKind::HighShelf,
+            CoreEqBandKind::Peaking,
+        ] {
+            let mut d = AudioDspConfig::default();
+            let (lo, hi, qlo, qhi) = kind.limits();
+            d.pro.eq_bands[1].kind = kind;
+            check!(d, d.pro.eq_bands[1].freq_hz, lo, hi);
+            check!(d, d.pro.eq_bands[1].q, qlo, qhi);
+            check!(d, d.pro.eq_bands[1].gain_db, -18.0, 18.0);
+        }
     }
 }

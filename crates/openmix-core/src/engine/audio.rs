@@ -64,16 +64,54 @@ impl StudioEngine {
                 mode.validate()?;
                 self.update_input_audio(id, tx, |a| a.channel_mode = mode)?;
             }
-            CoreCommand::SetInputAudioDsp { id, dsp } => {
+            CoreCommand::SetAudioDuckingConfig { config } => {
+                config.validate()?;
+                config.check_refs(|id| self.require_input(id).map(|_| ()))?;
+                if self.state.audio.ducking != config {
+                    self.state.audio.ducking = config;
+                    self.ducking_changed(tx);
+                }
+            }
+            CoreCommand::SetAudioDuckingEnabled { enabled } => {
+                if self.state.audio.ducking.enabled != enabled {
+                    self.state.audio.ducking.enabled = enabled;
+                    self.ducking_changed(tx);
+                }
+            }
+            CoreCommand::SetLoudnessTarget { target } => {
+                target.validate()?;
+                if self.state.audio.loudness_target != target {
+                    self.state.audio.loudness_target = target;
+                    tx.event(StudioEventKind::LoudnessTargetUpdated);
+                    tx.dirty();
+                }
+            }
+            CoreCommand::ApplyInputAudioDspPreset { id, preset } => {
+                self.update_input_audio(id, tx, |a| a.dsp = preset.to_dsp_config())?;
+            }
+            CoreCommand::ApplyBusAudioDspPreset { bus, preset } => {
+                self.update_bus(bus, tx, |a| a.dsp = preset.to_dsp_config());
+            }
+            CoreCommand::SetInputAudioDsp { id, mut dsp } => {
                 self.require_input(id)?;
                 dsp.validate()?;
-                self.update_input_audio(id, tx, |a| a.dsp = dsp)?;
+                self.update_input_audio(id, tx, |a| {
+                    dsp.normalize_eq_sync(Some(&a.dsp));
+                    a.dsp = dsp;
+                })?;
             }
             other => return self.dispatch_bus_audio(other, tx),
         }
         Ok(Dispatch::Handled)
     }
 
+    pub(super) fn ducking_changed(&self, tx: &mut Tx) {
+        tx.audio(AudioControlDelta::DuckingUpdated {
+            config: self.state.audio.ducking.clone(),
+        });
+        tx.event(StudioEventKind::AudioDuckingUpdated);
+        tx.dirty();
+    }
     fn dispatch_bus_audio(&mut self, cmd: CoreCommand, tx: &mut Tx) -> Result<Dispatch, CoreError> {
         match cmd {
             CoreCommand::SetBusVolume { bus, volume } => {
@@ -104,9 +142,12 @@ impl StudioEngine {
                 }
                 self.update_bus(bus, tx, |b| b.send_to_master = enabled);
             }
-            CoreCommand::SetBusDsp { bus, dsp } => {
+            CoreCommand::SetBusDsp { bus, mut dsp } => {
                 dsp.validate()?;
-                self.update_bus(bus, tx, |b| b.dsp = dsp);
+                self.update_bus(bus, tx, |b| {
+                    dsp.normalize_eq_sync(Some(&b.dsp));
+                    b.dsp = dsp;
+                });
             }
             CoreCommand::SetHeadphones { headphones } => {
                 headphones.validate()?;

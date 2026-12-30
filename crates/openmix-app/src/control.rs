@@ -175,6 +175,10 @@ async fn next_scan<T: Clone>(mut receiver: watch::Receiver<Arc<T>>) -> Result<T,
 }
 
 impl CommandSink for Gateway {
+    fn reset_loudness(&self) -> Result<(), ApiError> {
+        self.send(Request::Audio(AudioCommand::ResetLoudness))?;
+        Ok(())
+    }
     fn preflight(&self) -> openmix_core::preflight::Assessment {
         self.preflight.assessment()
     }

@@ -239,6 +239,13 @@ async function test() {
 
   assert.equal(vm.runInContext('snapshotTally(studio)', context), fixture.initialTally);
   assert.equal(fixture.initialTally, '11211');
+  assert.equal($('duck-toggle').disabled, false);
+  assert.equal($('duck-toggle').attributes.get('aria-pressed'), 'false');
+  assert.match($('broadcast-lufs').textContent, /-14\.0 LUFS/);
+  $('duck-toggle').onclick();
+  assert.equal(sent.shift().function, 'ToggleDucking');
+  $('loudness-reset').onclick();
+  assert.equal(sent.shift().function, 'ResetLoudness');
   $('vertical-toggle').onclick();
   assert.equal(sent.shift().function, 'ToggleDualCanvas');
   $('vertical-safe').value = 'Reels';

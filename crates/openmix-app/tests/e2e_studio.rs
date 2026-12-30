@@ -667,3 +667,107 @@ async fn live_title_tracks_http_configured_feed_through_the_studio_gateway() {
     until(|| shows("Guest Bruno")).await;
     finish(studio).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn broadcast_audio_live_sidechain_and_preset_reload() {
+    let sandbox = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let mut config = studio_config();
+    config.api.preset_sandbox_dir = Some(sandbox.path().into());
+    let studio = boot_with(config).await;
+    let addr = studio.http_addr().unwrap();
+    let _stop_on_panic = studio.shutdown_signal().drop_guard();
+    let key = studio.store().load_snapshot().inputs[1].id;
+    // Animated bars produce a continuous reference tone for the bed.
+    let bed = InputId::new();
+    studio
+        .backend()
+        .dispatch_core(CoreCommand::AddInput {
+            id: Some(bed),
+            title: "Music bed".into(),
+            short_title: None,
+            category: openmix_core::InputCategory::None,
+            source: openmix_core::InputSourceConfig::TestPattern {
+                pattern: openmix_core::TestPatternKind::SmpteBars,
+                animated: true,
+            },
+            insert_at: None,
+            auto_assign_bus: true,
+        })
+        .unwrap();
+    until(|| studio.store().load_snapshot().contains_input(bed)).await;
+    studio
+        .backend()
+        .dispatch_core(CoreCommand::SetInputAutoMix {
+            id: bed,
+            enabled: false,
+        })
+        .unwrap();
+    let post = async |path: &str, body: Value| {
+        http_request(
+            addr,
+            "POST",
+            path,
+            "Content-Type: application/json\r\n",
+            &body.to_string(),
+            200,
+        )
+        .await;
+    };
+    let get = async |path: &str| serde_json::from_str::<Value>(&http(addr, path).await).unwrap();
+    post(
+        "/api/v1/audio/dsp/preset",
+        json!({"target":{"Input":key},"preset":"BroadcastVoice"}),
+    )
+    .await;
+    let mut dsp = get("/api/v1/audio/dsp/input/2").await["dsp"].clone();
+    dsp["pro"]["deesser"]["freq_hz"] = json!(7000.0);
+    dsp["pro"]["eq_bands"][1]["gain_db"] = json!(-2.0);
+    post("/api/v1/audio/dsp/input/2", dsp.clone()).await;
+    post(
+        "/api/v1/audio/loudness-target",
+        json!({"standard":"Custom","target_lufs":-19.0}),
+    )
+    .await;
+    post("/api/v1/audio/loudness/reset", json!({})).await;
+    post(
+        "/api/v1/audio/dsp/preset",
+        json!({"target":{"Input":bed},"preset":"MusicBed"}),
+    )
+    .await;
+    // The built-in clapper is a deterministic key even on machines without a microphone.
+    post(
+        "/api/v1/audio/ducking",
+        json!({"enabled":true,"rules":[{
+            "id":Uuid::new_v4().to_string(),"name":"Clapper","source":{"Input":key},
+            "target":{"Input":bed},"threshold_db":-55.0,"attack_ms":2.0,"hold_ms":1500.0
+        }]}),
+    )
+    .await;
+    until(|| {
+        studio
+            .store()
+            .load_meters()
+            .inputs
+            .get(&bed)
+            .is_some_and(|reading| reading.duck_reduction_db < -6.0 && reading.peak_left > 0.0)
+    })
+    .await;
+    let state = get("/api/v1/state?meters=true").await;
+    assert!(
+        state["meters"]["inputs"][bed.to_string()]["duck_reduction_db"]
+            .as_f64()
+            .unwrap()
+            < -6.0
+    );
+    http(addr, "/api/?Function=SavePreset&Value=broadcast.omx.json").await;
+    http(addr, "/api/?Function=ToggleDucking").await;
+    assert_eq!(get("/api/v1/audio/ducking").await["enabled"], false);
+    http(addr, "/api/?Function=OpenPreset&Value=broadcast.omx.json").await;
+    assert_eq!(get("/api/v1/audio/ducking").await["enabled"], true);
+    assert_eq!(
+        get("/api/v1/audio/loudness-target").await["target"]["target_lufs"],
+        -19.0
+    );
+    assert_eq!(get("/api/v1/audio/dsp/input/2").await["dsp"], dsp);
+    finish(studio).await;
+}

@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
-use openmix_core::{AudioBusRouting, HeadphonesState, InputId, SoloMode, db_to_linear};
+use openmix_core::{
+    AudioBusRouting, HeadphonesState, InputId, MAX_DUCK_RULES, SoloMode, db_to_linear,
+};
 use rtrb::{Consumer, Producer};
 
 use crate::dsp::Rack;
@@ -100,6 +102,8 @@ pub(crate) enum RtAudioCommand {
     SoloAllOff,
     Ftb(f32),
     ClearClip(Option<Target>),
+    DuckingEnabled(bool),
+    DuckRuleSet(usize, Option<RtDuckRule>),
     ResetLoudness,
 }
 
@@ -524,7 +528,9 @@ impl InputStrip {
         t: Timing,
         m: MeterTiming,
         mut contribution: Option<&mut BusContributions>,
-    ) {
+        duck_db: f32,
+    ) -> f32 {
+        let duck = gain_for_duck(duck_db);
         let x = self
             .ingest
             .as_mut()
@@ -543,7 +549,7 @@ impl InputStrip {
             self.matrix.tick(
                 &x,
                 out,
-                matrix * mute * afv * detach * self.controls.enabled.value,
+                matrix * mute * afv * detach * self.controls.enabled.value * duck,
                 monitor,
                 contribution.as_deref_mut(),
             );
@@ -567,7 +573,10 @@ impl InputStrip {
         self.pre.tick(pre, 0.0, m, false);
         let (y, comp) = self.dsp.tick(pre);
         let (y, lim) = self.dsp.limiter.tick(y);
-        let pre = self.delay.tick(y);
+        let y = self.delay.tick(y);
+        let key = stereo_peak(y);
+        let pre = scale(y, duck);
+        self.post.duck = duck_db;
         let post = self.controls.post(pre, t.alpha, mute * afv);
         self.post.tick(post, comp + lim, m, false);
         let strip = detach * (1.0 - matrix);
@@ -588,6 +597,7 @@ impl InputStrip {
                 out.headphones_excluded[i] |= monitor != 1.0;
             }
         }
+        key
     }
     fn snapshot(&self) -> InputMeterSlot {
         InputMeterSlot {
@@ -614,6 +624,7 @@ struct Bus {
 }
 
 struct BusFrame {
+    key: f32,
     post: Stereo,
     pre: Stereo,
     monitor: Option<Stereo>,
@@ -641,9 +652,11 @@ impl Bus {
         self.controls.set(p, t, false);
         self.route.ramp(flag(route), t.switch, false);
     }
+    #[allow(clippy::too_many_arguments)]
     fn tick(
         &mut self,
         x: Stereo,
+        duck_db: f32,
         clean_monitor: Option<Stereo>,
         ftb: f32,
         t: Timing,
@@ -652,6 +665,12 @@ impl Bus {
     ) -> BusFrame {
         let pre_gain = self.controls.pre_gain(t);
         let (pre, comp) = self.dsp.tick(pre_gain.apply(x));
+        let key = stereo_peak(pre);
+        // Apply to the program, clean monitor and downstream recording/stream sinks.
+        // Keep linear mix-minus returns and per-input pre-fader taps independent.
+        let duck = gain_for_duck(duck_db);
+        self.meter.duck = duck_db;
+        let pre = scale(pre, duck);
         let mute = self.controls.mute.step();
         let gain = self.controls.fader_gain(t.alpha, mute * ftb);
         let linear_gain = BusGain {
@@ -660,13 +679,14 @@ impl Bus {
             pan: std::array::from_fn(|i| self.controls.pan[i].follow(t.alpha)),
         };
         let post = linear_gain.apply_post(pre);
-        let clean_monitor = clean_monitor.map(|pcm| scale(pcm, gain));
+        let clean_monitor = clean_monitor.map(|pcm| scale(pcm, gain * duck));
         let (post, lim, monitor) = self.dsp.limiter.tick_with_monitor(post, clean_monitor);
         self.meter.tick(post, comp + lim, m, master);
         for sink in self.sinks.iter_mut().flatten() {
             sink.push(post);
         }
         BusFrame {
+            key,
             post,
             pre,
             monitor,
@@ -726,6 +746,7 @@ impl MixMinusBlock {
 
 #[derive(Debug)]
 pub struct AudioGraph {
+    ducking: Ducking,
     config: AudioEngineConfig,
     timing: Timing,
     meter_timing: MeterTiming,
@@ -764,6 +785,7 @@ impl AudioGraph {
             config,
             timing,
             meter_timing: MeterTiming::new(config.sample_rate),
+            ducking: Ducking::default(),
             commands,
             reclaim,
             held_reclaim: None,
@@ -816,7 +838,17 @@ impl AudioGraph {
         if let Some(value) = self.held_reclaim.take() {
             self.recycle(value);
         }
-        for _ in 0..128 {
+        for consumed in 0..128 {
+            // The producer always publishes the enable flag and 16 slots together.
+            // Defer the entire patch if it would straddle the callback budget.
+            if consumed + MAX_DUCK_RULES >= 128
+                && matches!(
+                    self.commands.peek(),
+                    Ok(Command::Set(RtAudioCommand::DuckingEnabled(_)))
+                )
+            {
+                break;
+            }
             if self.held_reclaim.is_some() {
                 break;
             }
@@ -846,6 +878,7 @@ impl AudioGraph {
                     }
                 }
                 Command::Detach(slot) => {
+                    self.ducking.detach(usize::from(slot.0));
                     if let Some(mut strip) = self.slots[usize::from(slot.0)].take() {
                         if let Some(ingest) = &strip.ingest {
                             ingest.close();
@@ -889,6 +922,9 @@ impl AudioGraph {
                 Command::Set(command) => self.update(&command),
             }
         }
+        self.finish_drain();
+    }
+    fn finish_drain(&mut self) {
         for index in 0..self.mix_minus_sinks.len() {
             if self.held_reclaim.is_some() {
                 break;
@@ -981,6 +1017,8 @@ impl AudioGraph {
             }
             RtAudioCommand::Ftb(gain) => self.ftb.target = gain,
             RtAudioCommand::ClearClip(target) => self.clear_clip(target),
+            RtAudioCommand::DuckingEnabled(on) => self.ducking.enabled = on,
+            RtAudioCommand::DuckRuleSet(i, r) => self.ducking.set(i, r),
             RtAudioCommand::ResetLoudness => self.loudness.reset(),
         }
     }
@@ -1004,67 +1042,44 @@ impl AudioGraph {
             }
         }
     }
-    fn tick(
+    fn mix_inputs(
         &mut self,
         active: &[usize],
         retiring: &[usize],
         mix_minus: &MixMinusBlock,
-    ) -> (Stereo, Stereo) {
+        inputs: &mut InputMix,
+        contributions: &mut [BusContributions; MAX_MIX_MINUS_SINKS],
+    ) {
         let t = self.timing;
         let m = self.meter_timing;
-        let mut inputs = InputMix::default();
-        let mut contributions = [[[0.0; 2]; 8]; MAX_MIX_MINUS_SINKS];
         for &index in active {
             if let Some(strip) = &mut self.slots[index] {
                 let contribution = mix_minus.active[index].map(|i| &mut contributions[i]);
-                strip.tick(&mut inputs, self.solo_mode, t, m, contribution);
+                self.ducking.prev_input_key[index] = strip.tick(
+                    inputs,
+                    self.solo_mode,
+                    t,
+                    m,
+                    contribution,
+                    self.ducking.input_duck_db[index],
+                );
             }
         }
         for &index in retiring {
             if let Some(strip) = &mut self.retiring[index] {
                 let contribution = mix_minus.retiring[index].map(|i| &mut contributions[i]);
-                strip.tick(&mut inputs, self.solo_mode, t, m, contribution);
+                strip.tick(inputs, self.solo_mode, t, m, contribution, strip.post.duck);
             }
         }
-        let mut master = inputs.buses[0];
-        let mut return_pre: BusContributions = std::array::from_fn(|i| inputs.buses[i]);
-        let mut bus_gains = [BusGain::UNITY; 8];
-        let mut route_gains = [0.0; 8];
-        for (i, bus) in self.buses.iter_mut().enumerate().skip(1) {
-            let clean = inputs.headphones_excluded[i].then_some(inputs.clean_buses[i]);
-            let BusFrame {
-                post,
-                pre,
-                monitor,
-                linear_gain,
-            } = bus.tick(inputs.buses[i], clean, 1.0, t, m, false);
-            inputs.buses[i] = post;
-            let route = bus.route.step();
-            sum(&mut master, post, route);
-            bus_gains[i] = linear_gain;
-            route_gains[i] = route;
-            if mix_minus.has_master {
-                // The return path uses the live linear controls. Compressor, EQ
-                // and limiter state belong to the shared program bus.
-                let aux = linear_gain.apply(return_pre[i]);
-                sum(&mut return_pre[0], aux, route);
-            }
-            // The selected auxiliary monitor uses its regular bus output. Only its
-            // contribution to the clean Master monitor is filtered here.
-            sum(&mut inputs.clean_buses[0], monitor.unwrap_or(post), route);
-            inputs.headphones_excluded[0] |= route != 0.0 && monitor.is_some();
-            let monitor = bus.controls.headphones.step();
-            let tap = bus.controls.solo_tap(pre, post, monitor, self.solo_mode, t);
-            sum(&mut inputs.solo, tap, 1.0);
-        }
-        let clean = inputs.headphones_excluded[0].then_some(inputs.clean_buses[0]);
-        let BusFrame {
-            post: master,
-            monitor,
-            linear_gain,
-            ..
-        } = self.buses[0].tick(master, clean, self.ftb.follow(t.alpha), t, m, true);
-        bus_gains[0] = linear_gain;
+    }
+    fn publish_mix_minus(
+        &mut self,
+        mix_minus: &MixMinusBlock,
+        contributions: &[BusContributions; MAX_MIX_MINUS_SINKS],
+        return_pre: &BusContributions,
+        bus_gains: &[BusGain; 8],
+        route_gains: &[f32; 8],
+    ) {
         for &(index, contribution) in &mix_minus.taps[..mix_minus.count] {
             let Some(tap) = &mut self.mix_minus_sinks[index] else {
                 continue;
@@ -1086,6 +1101,85 @@ impl AudioGraph {
                     .map(|sample| sample.clamp(-1.0, 1.0)),
             );
         }
+    }
+    fn tick(
+        &mut self,
+        active: &[usize],
+        retiring: &[usize],
+        mix_minus: &MixMinusBlock,
+    ) -> (Stereo, Stereo) {
+        let t = self.timing;
+        let m = self.meter_timing;
+        self.ducking.tick();
+        let mut inputs = InputMix::default();
+        let mut contributions = [[[0.0; 2]; 8]; MAX_MIX_MINUS_SINKS];
+        self.mix_inputs(active, retiring, mix_minus, &mut inputs, &mut contributions);
+        let mut master = inputs.buses[0];
+        let mut return_pre: BusContributions = std::array::from_fn(|i| inputs.buses[i]);
+        let mut bus_gains = [BusGain::UNITY; 8];
+        let mut route_gains = [0.0; 8];
+        for (i, bus) in self.buses.iter_mut().enumerate().skip(1) {
+            let clean = inputs.headphones_excluded[i].then_some(inputs.clean_buses[i]);
+            let BusFrame {
+                key,
+                post,
+                pre,
+                monitor,
+                linear_gain,
+            } = bus.tick(
+                inputs.buses[i],
+                self.ducking.bus_duck_db[i],
+                clean,
+                1.0,
+                t,
+                m,
+                false,
+            );
+            self.ducking.prev_bus_key[i] = key;
+            inputs.buses[i] = post;
+            let route = bus.route.step();
+            sum(&mut master, post, route);
+            bus_gains[i] = linear_gain;
+            route_gains[i] = route;
+            if mix_minus.has_master {
+                // The return path uses the live linear controls. Compressor, EQ
+                // and limiter state belong to the shared program bus.
+                let aux = linear_gain.apply(return_pre[i]);
+                sum(&mut return_pre[0], aux, route);
+            }
+            // The selected auxiliary monitor uses its regular bus output. Only its
+            // contribution to the clean Master monitor is filtered here.
+            sum(&mut inputs.clean_buses[0], monitor.unwrap_or(post), route);
+            inputs.headphones_excluded[0] |= route != 0.0 && monitor.is_some();
+            let monitor = bus.controls.headphones.step();
+            let tap = bus.controls.solo_tap(pre, post, monitor, self.solo_mode, t);
+            sum(&mut inputs.solo, tap, 1.0);
+        }
+        let clean = inputs.headphones_excluded[0].then_some(inputs.clean_buses[0]);
+        let BusFrame {
+            key,
+            post: master,
+            monitor,
+            linear_gain,
+            ..
+        } = self.buses[0].tick(
+            master,
+            self.ducking.bus_duck_db[0],
+            clean,
+            self.ftb.follow(t.alpha),
+            t,
+            m,
+            true,
+        );
+        self.ducking.prev_bus_key[0] = key;
+        bus_gains[0] = linear_gain;
+        self.publish_mix_minus(
+            mix_minus,
+            &contributions,
+            &return_pre,
+            &bus_gains,
+            &route_gains,
+        );
         inputs.buses[0] = monitor.unwrap_or(master);
         self.loudness.tick(master);
         let mut normal = [0.0; 2];
@@ -1233,5 +1327,164 @@ impl AudioGraph {
 
     pub(crate) fn last_snapshot(&self) -> AudioMeterSnapshot {
         self.snapshot
+    }
+}
+
+fn stereo_peak(x: Stereo) -> f32 {
+    x[0].abs().max(x[1].abs())
+}
+fn gain_for_duck(db: f32) -> f32 {
+    if db == 0.0 { 1.0 } else { db_to_linear(db) }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DuckEndpoint {
+    Input(usize),
+    Bus(usize),
+}
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RtDuckRule {
+    pub source: DuckEndpoint,
+    pub target: DuckEndpoint,
+    pub threshold: f32,
+    pub amount: f32,
+    pub attack_step: f32,
+    pub hold: usize,
+    pub release_step: f32,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct DuckEnvelope {
+    gain_db: f32,
+    hold_remaining: usize,
+    active_duck_db: f32,
+}
+impl DuckEnvelope {
+    fn tick(&mut self, r: RtDuckRule, enabled: bool, key: f32) -> f32 {
+        if enabled && key >= r.threshold {
+            self.active_duck_db = r.amount;
+            self.hold_remaining = r.hold;
+        } else if enabled && self.hold_remaining > 0 {
+            self.hold_remaining -= 1;
+        } else {
+            self.active_duck_db = 0.0;
+            self.hold_remaining = 0;
+        }
+        self.gain_db += (self.active_duck_db - self.gain_db).clamp(-r.attack_step, r.release_step);
+        self.gain_db
+    }
+}
+#[derive(Debug, Default, Clone, Copy)]
+struct DuckSlot {
+    rule: Option<RtDuckRule>,
+    env: DuckEnvelope,
+}
+
+// A removed rule must release independently of active rules sharing its target.
+// Keep the tail on the destination even when a slot is immediately reused.
+#[derive(Debug, Default, Clone, Copy)]
+struct DuckTail {
+    gain_db: f32,
+    step: f32,
+}
+
+impl DuckTail {
+    fn release(&mut self, gain_db: f32, step: f32) {
+        if gain_db < self.gain_db {
+            *self = Self { gain_db, step };
+        }
+    }
+    fn tick(&mut self) -> f32 {
+        self.gain_db = (self.gain_db + self.step).min(0.0);
+        self.gain_db
+    }
+}
+
+#[derive(Debug)]
+struct Ducking {
+    enabled: bool,
+    running: bool,
+    slots: [DuckSlot; MAX_DUCK_RULES],
+    prev_input_key: [f32; MAX_INPUT_SLOTS],
+    prev_bus_key: [f32; 8],
+    input_duck_db: [f32; MAX_INPUT_SLOTS],
+    bus_duck_db: [f32; 8],
+    input_tails: [DuckTail; MAX_INPUT_SLOTS],
+    bus_tails: [DuckTail; 8],
+}
+impl Default for Ducking {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            running: false,
+            slots: [DuckSlot::default(); MAX_DUCK_RULES],
+            prev_input_key: [0.0; MAX_INPUT_SLOTS],
+            prev_bus_key: [0.0; 8],
+            input_duck_db: [0.0; MAX_INPUT_SLOTS],
+            bus_duck_db: [0.0; 8],
+            input_tails: [DuckTail::default(); MAX_INPUT_SLOTS],
+            bus_tails: [DuckTail::default(); 8],
+        }
+    }
+}
+impl Ducking {
+    fn detach(&mut self, i: usize) {
+        self.prev_input_key[i] = 0.0;
+        self.input_duck_db[i] = 0.0;
+        self.input_tails[i] = DuckTail::default();
+        for slot in &mut self.slots {
+            if slot
+                .rule
+                .is_some_and(|r| r.target == DuckEndpoint::Input(i))
+            {
+                *slot = DuckSlot::default();
+            }
+        }
+    }
+    fn set(&mut self, i: usize, rule: Option<RtDuckRule>) {
+        let slot = &mut self.slots[i];
+        if let Some(old) = slot.rule
+            && rule.is_none_or(|r| r.target != old.target || r.source != old.source)
+        {
+            let tail = match old.target {
+                DuckEndpoint::Input(j) => &mut self.input_tails[j],
+                DuckEndpoint::Bus(j) => &mut self.bus_tails[j],
+            };
+            tail.release(slot.env.gain_db, old.release_step);
+            slot.env = DuckEnvelope::default();
+        }
+        slot.rule = rule;
+        self.running = true;
+    }
+    // Read all previous keys before any strip writes the next sample. Even
+    // cross-coupled bus/input routes have a one-sample causal delay.
+    fn tick(&mut self) {
+        if !self.running {
+            return;
+        }
+        self.running = false;
+        for (db, tail) in self
+            .input_duck_db
+            .iter_mut()
+            .zip(&mut self.input_tails)
+            .chain(self.bus_duck_db.iter_mut().zip(&mut self.bus_tails))
+        {
+            *db = tail.tick();
+            self.running |= *db < 0.0;
+        }
+        for slot in &mut self.slots {
+            let Some(r) = slot.rule else { continue };
+            self.running = true;
+            let key = match r.source {
+                DuckEndpoint::Input(i) => self.prev_input_key[i],
+                DuckEndpoint::Bus(i) => self.prev_bus_key[i],
+            };
+            let db = slot.env.tick(r, self.enabled, key);
+            let dest = match r.target {
+                DuckEndpoint::Input(i) => &mut self.input_duck_db[i],
+                DuckEndpoint::Bus(i) => &mut self.bus_duck_db[i],
+            };
+            *dest = dest.min(db);
+        }
     }
 }

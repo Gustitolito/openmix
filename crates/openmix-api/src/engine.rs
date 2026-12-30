@@ -141,6 +141,9 @@ pub trait CommandSink: Send + Sync + std::fmt::Debug {
         Box::pin(async { Vec::new() })
     }
     fn snapshot(&self) -> Arc<StudioSnapshot>;
+    fn reset_loudness(&self) -> Result<(), ApiError> {
+        Err(ApiError::Unsupported("loudness reset unavailable".into()))
+    }
     fn meters(&self) -> Arc<AudioMeterFrame>;
     /// Latest ephemeral voice auto-switch telemetry (levels, countdowns).
     fn auto_switch_runtime(&self) -> Arc<openmix_core::AutoSwitchRuntimeState> {

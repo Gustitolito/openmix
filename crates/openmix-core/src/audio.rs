@@ -9,6 +9,7 @@ use crate::error::CoreError;
 use crate::ids::InputId;
 use crate::input::InputKind;
 use crate::validate::{finite, float_range, int_range};
+use crate::{AudioDspProConfig, AutoDuckConfig, LoudnessTargetConfig};
 
 /// Canonical broadcast audio buses. All buses A–G are unconditionally unlocked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -231,6 +232,8 @@ pub struct AudioDspConfig {
     pub limiter_enabled: bool,
     /// `-12.0..=0.0`, default `-1.0`.
     pub limiter_ceiling_db: f32,
+    #[serde(default, skip_serializing_if = "AudioDspProConfig::is_default")]
+    pub pro: AudioDspProConfig,
 }
 
 impl Default for AudioDspConfig {
@@ -249,6 +252,7 @@ impl Default for AudioDspConfig {
             comp_ratio: 4.0,
             limiter_enabled: false,
             limiter_ceiling_db: -1.0,
+            pro: AudioDspProConfig::default(),
         }
     }
 }
@@ -276,7 +280,8 @@ impl AudioDspConfig {
         float_range("gate_threshold_db", self.gate_threshold_db, -80.0, 0.0)?;
         float_range("comp_threshold_db", self.comp_threshold_db, -60.0, 0.0)?;
         float_range("comp_ratio", self.comp_ratio, 1.0, 20.0)?;
-        float_range("limiter_ceiling_db", self.limiter_ceiling_db, -12.0, 0.0)
+        float_range("limiter_ceiling_db", self.limiter_ceiling_db, -12.0, 0.0)?;
+        self.pro.validate()
     }
 }
 
@@ -438,6 +443,10 @@ pub struct AudioControlState {
     /// Fixed 8-bus array indexed by `AudioBusId as usize` (`0 = Master`, `1..=7 = BusA..BusG`).
     pub buses: [AudioBusState; 8],
     pub headphones: HeadphonesState,
+    #[serde(default, skip_serializing_if = "AutoDuckConfig::is_default")]
+    pub ducking: AutoDuckConfig,
+    #[serde(default, skip_serializing_if = "LoudnessTargetConfig::is_default")]
+    pub loudness_target: LoudnessTargetConfig,
 }
 
 impl Default for AudioControlState {
@@ -445,6 +454,8 @@ impl Default for AudioControlState {
         Self {
             buses: AudioBusId::ALL.map(AudioBusState::new),
             headphones: HeadphonesState::default(),
+            ducking: AutoDuckConfig::default(),
+            loudness_target: LoudnessTargetConfig::default(),
         }
     }
 }
@@ -522,6 +533,10 @@ pub struct StereoMeterReading {
     pub rms_left: f32,
     pub rms_right: f32,
     pub clip: bool,
+    #[serde(default)]
+    pub gain_reduction_db: f32,
+    #[serde(default)]
+    pub duck_reduction_db: f32,
 }
 
 /// EBU R128 style loudness reading.

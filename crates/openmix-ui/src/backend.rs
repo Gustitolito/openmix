@@ -352,6 +352,7 @@ pub enum ActiveModal {
         input_id: InputId,
         tab: InputSettingsTab,
     },
+    DuckingLoudness,
     BusDsp {
         bus: AudioBusId,
     },

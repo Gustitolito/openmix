@@ -668,7 +668,7 @@ fn invalid_presets_are_rejected_without_mutation() {
     let mut feedback = good;
     feedback.inputs[0].source = InputSourceConfig::Mix { mix: MixId::Main };
 
-    let expected = [
+    let expected = vec![
         (
             future,
             CoreError::UnsupportedPresetVersion {

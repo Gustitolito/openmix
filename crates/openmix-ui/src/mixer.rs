@@ -41,13 +41,19 @@ impl StudioApp {
         let mut collapse = false;
         ui.horizontal_wrapped(|ui| {
             ui.heading(tr(Message::Audio));
-            ui.label(mono(format(
-                Message::DesktopLoudness,
-                &[(
-                    "value",
-                    &decimal(frame.meters.master_loudness.short_term_lufs, 1),
-                )],
-            )))
+            ui.label(
+                mono(format(
+                    Message::DesktopLoudness,
+                    &[(
+                        "value",
+                        &decimal(frame.meters.master_loudness.short_term_lufs, 1),
+                    )],
+                ))
+                .color(crate::dialogs::audio_dsp::lufs_color(
+                    frame.meters.master_loudness.short_term_lufs,
+                    frame.snapshot.audio.loudness_target,
+                )),
+            )
             .on_hover_text(format(
                 Message::DesktopMomentary,
                 &[(
@@ -55,14 +61,20 @@ impl StudioApp {
                     &decimal(frame.meters.master_loudness.momentary_lufs, 1),
                 )],
             ));
-            if icon(
-                ui,
-                tr(Message::DesktopResetShort),
-                tr(Message::DesktopResetLoudness),
-            )
-            .clicked()
+            // Narrow mixers expose Reset in the DUCK / LUFS dialog so the
+            // header stays on one row and leaves room for AFV below the fader.
+            if ui.max_rect().width() >= 360.0
+                && icon(
+                    ui,
+                    tr(Message::DesktopResetShort),
+                    tr(Message::DesktopResetLoudness),
+                )
+                .clicked()
             {
                 self.audio(AudioCommand::ResetLoudness);
+            }
+            if ui.small_button(tr(Message::DspDuckButton)).clicked() {
+                self.state.open_modal = Some(ActiveModal::DuckingLoudness);
             }
             collapse = icon(ui, ">", tr(Message::DesktopCollapseMixer)).clicked();
         });
@@ -249,6 +261,25 @@ impl StudioApp {
                     let (rect, _) =
                         ui.allocate_exact_size(vec2(36.0, meter_height), Sense::hover());
                     draw_meter(ui, rect, strip.meter, true);
+                    let mut y = rect.top();
+                    for (label, db) in [
+                        (Message::DspGr, strip.meter.gain_reduction_db),
+                        (Message::DspDuck, strip.meter.duck_reduction_db),
+                    ] {
+                        if db < -0.5 {
+                            let badge =
+                                Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), 14.0));
+                            ui.painter().rect_filled(badge, 2.0, BG_CANVAS);
+                            ui.painter().text(
+                                badge.center(),
+                                egui::Align2::CENTER_CENTER,
+                                tr(label),
+                                egui::FontId::monospace(10.0),
+                                METER_YELLOW,
+                            );
+                            y += 15.0;
+                        }
+                    }
                 });
                 ui.label(mono(format(
                     Message::DesktopDecibels,

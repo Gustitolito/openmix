@@ -10,9 +10,64 @@ fn volume(raw: &str, current: f32) -> Result<f32, ApiError> {
     }
 }
 
-pub(super) fn commands(r: &Resolve<'_>) -> Result<Vec<C>, ApiError> {
+pub(super) fn dispatch(
+    dispatcher: &super::ApiDispatcher,
+    r: &Resolve<'_>,
+) -> Result<Vec<C>, ApiError> {
+    match r.name {
+        "SetVolumeFade" => {
+            let (to, duration) = crate::http::query::parse_volume_fade_value(r.value)?;
+            let input = r.record()?;
+            dispatcher.start_fade(input.id, input.audio.volume, to, duration);
+        }
+        "ResetLoudness" => dispatcher.sink.reset_loudness()?,
+        _ => return commands(r),
+    }
+    Ok(Vec::new())
+}
+
+fn commands(r: &Resolve<'_>) -> Result<Vec<C>, ApiError> {
     let name = r.name;
     let audio = &r.snapshot.audio;
+    match name {
+        "ToggleDucking" => {
+            return Ok(vec![C::SetAudioDuckingEnabled {
+                enabled: !audio.ducking.enabled,
+            }]);
+        }
+        "SetDuckingEnabled" => {
+            let enabled = match r.value.trim().to_ascii_lowercase().as_str() {
+                "true" | "on" | "1" => true,
+                "false" | "off" | "0" => false,
+                _ => return Err(ApiError::invalid("Value", "expected a boolean")),
+            };
+            return Ok(vec![C::SetAudioDuckingEnabled { enabled }]);
+        }
+        "ApplyAudioDspPreset" => {
+            let preset = serde_json::from_value(serde_json::Value::String(r.value.trim().into()))
+                .map_err(|_| ApiError::invalid("Value", "unknown DSP preset"))?;
+            let bus = r.params.channel.trim();
+            return Ok(vec![
+                match (r.params.input.trim().is_empty(), bus.is_empty()) {
+                    (false, true) => C::ApplyInputAudioDspPreset {
+                        id: r.id()?,
+                        preset,
+                    },
+                    (true, false) => C::ApplyBusAudioDspPreset {
+                        bus: wire_bus(bus)?,
+                        preset,
+                    },
+                    _ => {
+                        return Err(ApiError::invalid(
+                            "Input",
+                            "specify exactly one Input or Bus",
+                        ));
+                    }
+                },
+            ]);
+        }
+        _ => {}
+    }
     if name == "SetHeadphonesVolume" {
         let mut headphones = audio.headphones;
         headphones.volume = r.number()?;

@@ -225,6 +225,7 @@ fn hud_renders_all_layouts_on_even_and_odd_rasters() {
         peak_left: 0.126,
         peak_right: 0.79,
         clip: false,
+        ..Default::default()
     };
     let mut meters = AudioMeterFrame::default();
     meters.buses[0] = reading;

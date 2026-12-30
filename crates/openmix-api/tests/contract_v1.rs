@@ -135,6 +135,7 @@ async fn version_and_health_preserve_auth_and_advertise_the_contract() {
                 "live_data_sources", "instant_replay", "virtual_camera", "web_browser", "ptz",
                 "media_plugins", "app_audio", "media_trim", "media_cues", "rundown", "multiview_24", "iso_audio_buses", "replay_quad_view", "config_history", "dual_canvas",
                 "omt_transport", "reference_plugins", "live_captions", "closed_captions_cea608", "voice_auto_switch",
+            "broadcast_audio_dsp", "audio_auto_ducking",
             ],
         })
     );
@@ -231,6 +232,10 @@ async fn state_cache_errors_and_catalog_keep_their_wire_shape() {
         "RedoConfig",
         "ReplaySetQuadView",
         "ReplayToggleQuadView",
+        "ApplyAudioDspPreset",
+        "SetDuckingEnabled",
+        "ToggleDucking",
+        "ResetLoudness",
     ] {
         assert!(names.contains(name));
     }
@@ -906,5 +911,86 @@ async fn multiview_and_iso_audio_routes_round_trip_and_guard_active_iso() {
     let response = post(iso, json!({})).await;
     assert_eq!(response.status(), 409);
     assert_eq!(response.json()["error"]["code"], "CoreConflict");
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn broadcast_controls_preserve_v1() {
+    let fixture = Fixture::start().await;
+    let post = async |path: &str, body: Value, status: u16| {
+        let response = post_json(&fixture, path, body).await;
+        assert_eq!(response.header(VERSION_HEADER), Some("1"));
+        assert_eq!(response.status(), status, "{path}");
+    };
+    let call = async |name: &str, params: Value, status: u16| {
+        post(
+            "command",
+            json!({"kind":"function","function":name,"params":params}),
+            status,
+        )
+        .await;
+    };
+    for path in [
+        "audio/dsp/input/1",
+        "audio/dsp/bus/master",
+        "audio/dsp/bus/M",
+        "audio/dsp/bus/G",
+    ] {
+        let get = fixture.get(path).await;
+        assert_eq!(get.header(VERSION_HEADER), Some("1"));
+        let mut dsp = get.json()["dsp"].clone();
+        dsp["hpf_enabled"] = json!(true);
+        post(path, dsp.clone(), 200).await;
+        assert_eq!(fixture.get(path).await.json()["dsp"], dsp);
+    }
+    post(
+        "audio/dsp/preset",
+        json!({"target":{"Input":fixture.program},"preset":"BroadcastVoice"}),
+        200,
+    )
+    .await;
+    assert_eq!(
+        fixture.get("audio/dsp/input/1").await.json()["dsp"]["pro"]["deesser"]["enabled"],
+        true
+    );
+    call(
+        "ApplyAudioDspPreset",
+        json!({"Bus":"M","Value":"MasterStreaming14"}),
+        200,
+    )
+    .await;
+    assert_eq!(
+        fixture.get("audio/dsp/bus/M").await.json()["dsp"]["comp_ratio"],
+        2.5
+    );
+    call(
+        "ApplyAudioDspPreset",
+        json!({"Input":"1","Value":"Flat"}),
+        200,
+    )
+    .await;
+    post(
+        "audio/ducking",
+        json!({"rules":[{"id":"00000000-0000-4000-8000-000000000043","source":{"Input":fixture.program},"target":{"Bus":"Master"}}]}),
+        200,
+    )
+    .await;
+    post("audio/ducking/enabled", json!({"enabled":true}), 200).await;
+    call("ToggleDucking", json!({}), 200).await;
+    assert_eq!(fixture.get("audio/ducking").await.json()["enabled"], false);
+    call("SetDuckingEnabled", json!({"Value":"on"}), 200).await;
+    assert_eq!(fixture.get("audio/ducking").await.json()["enabled"], true);
+    post(
+        "audio/loudness-target",
+        json!({"standard":"Custom","target_lufs":-18.0}),
+        200,
+    )
+    .await;
+    let target = fixture.get("audio/loudness-target").await.json();
+    assert_eq!(target["target"]["target_lufs"], -18.0);
+    assert!(target["current"].is_object());
+    // The test actor has no real-time audio device.
+    post("audio/loudness/reset", json!({}), 501).await;
+    call("ResetLoudness", json!({}), 501).await;
     fixture.stop().await;
 }

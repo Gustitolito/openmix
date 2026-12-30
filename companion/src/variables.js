@@ -82,6 +82,13 @@ export function getVariableDefinitions(state) {
 		)
 	}
 
+	if (state.hasCapability('audio_auto_ducking')) {
+		defs.push({ variableId: 'audio_ducking_enabled', name: 'Auto-Ducking enabled' })
+	}
+	if (state.hasCapability('broadcast_audio_dsp')) {
+		defs.push({ variableId: 'audio_loudness_target_lufs', name: 'Loudness target (LUFS)' })
+	}
+
 	if (state.supportsAutoSwitch()) {
 		defs.push(
 			{ variableId: 'auto_switch_status', name: 'Auto-Switch Status (OFF/ARMED/ACTIVE/OVERRIDE/PAUSED)' },
@@ -188,6 +195,8 @@ export function computeVariableValues(state) {
 	values.preflight_freshness = state.preflight.freshness
 	values.preflight_severity = state.preflight.worstSeverity
 
+	if (state.hasCapability('audio_auto_ducking')) values.audio_ducking_enabled = String(state.duckingEnabled)
+	if (state.hasCapability('broadcast_audio_dsp')) values.audio_loudness_target_lufs = String(state.loudnessTarget)
 	if (state.supportsAutoSwitch()) {
 		const labels = {
 			Disabled: 'OFF',

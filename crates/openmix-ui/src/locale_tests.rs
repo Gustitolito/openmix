@@ -437,3 +437,39 @@ fn preset_saved_toast_renders_horizontally_without_narrow_column_collapse() {
         "toast {label:?} collapsed into narrow column: {rect:?}"
     );
 }
+
+#[test]
+fn broadcast_audio_actions_are_reachable_in_every_locale() {
+    for lang in Locale::ALL {
+        let mut h = Harness::new(1);
+        h.app.set_locale(lang);
+        h.idle();
+        click_visible(&mut h, 1.0, Message::DspDuckButton, "Mixer");
+        assert_eq!(h.app.state.open_modal, Some(ActiveModal::DuckingLoudness));
+        h.idle();
+        click_visible(&mut h, 1.0, Message::DspEbuStandard, "Loudness");
+        assert_eq!(
+            h.take(),
+            [CoreCommand::SetLoudnessTarget {
+                target: openmix_core::LoudnessTargetConfig::for_standard(
+                    openmix_core::LoudnessStandard::EbuR128
+                )
+            }]
+        );
+        click_visible(&mut h, 1.0, Message::DspAdd, "Ducking");
+        assert!(
+            matches!(&h.take()[..],[CoreCommand::SetAudioDuckingConfig{config}] if config.rules.len()==1 && !config.rules[0].enabled)
+        );
+        let bus = AudioBusId::Master;
+        h.app.state.open_modal = Some(ActiveModal::BusDsp { bus });
+        h.idle();
+        click_visible(&mut h, 1.0, Message::DspVoice, "DSP preset");
+        assert_eq!(
+            h.take(),
+            [CoreCommand::ApplyBusAudioDspPreset {
+                bus,
+                preset: openmix_core::AudioDspPresetKind::BroadcastVoice
+            }]
+        );
+    }
+}

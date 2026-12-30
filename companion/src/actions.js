@@ -1500,6 +1500,46 @@ export function getActionDefinitions(controller) {
 		}
 	}
 
+	// Broadcast audio (v1.6.0)
+	if (state.hasCapability('audio_auto_ducking')) {
+		actions.audio_ducking_toggle = {
+			name: 'Audio: Toggle Auto-Ducking',
+			options: [],
+			callback: () => runFn('ToggleDucking', {}, { refreshAfter: true }),
+		}
+		actions.audio_ducking_set_enabled = {
+			name: 'Audio: Set Auto-Ducking',
+			options: [{
+				type: 'dropdown', id: 'enabled', label: 'State', default: 'true',
+				choices: [{ id: 'true', label: 'On' }, { id: 'false', label: 'Off' }],
+			}],
+			callback: ({ options }) => runFn('SetDuckingEnabled', { Value: String(options.enabled) === 'false' ? 'false' : 'true' }, { refreshAfter: true }),
+		}
+	}
+	if (state.hasCapability('broadcast_audio_dsp')) {
+		const presets = ['Flat', 'BroadcastVoice', 'PodcastVocal', 'MusicBed', 'MasterEbuR128', 'MasterStreaming14']
+		const buses = ['M', 'A', 'B', 'C', 'D', 'E', 'F', 'G'].map((bus) => ({
+			id: 'bus:' + bus, label: bus === 'M' ? 'Master' : 'Bus ' + bus,
+		}))
+		actions.audio_dsp_apply_preset = {
+			name: 'Audio: Apply DSP Preset',
+			options: [
+				{ type: 'dropdown', id: 'target', label: 'Input / Bus', default: 'bus:M', choices: [...buses, ...inputChoices] },
+				{ type: 'dropdown', id: 'preset', label: 'Preset', default: 'Flat', choices: presets.map((id) => ({ id, label: id })) },
+			],
+			callback: ({ options }) => {
+				const target = String(options.target)
+				const params = target.startsWith('bus:') ? { Bus: target.slice(4) } : { Input: target }
+				return runFn('ApplyAudioDspPreset', { ...params, Value: options.preset }, { refreshAfter: true })
+			},
+		}
+		actions.audio_reset_loudness = {
+			name: 'Audio: Reset Loudness',
+			options: [],
+			callback: () => runFn('ResetLoudness', {}, { refreshAfter: true }),
+		}
+	}
+
 	// --- Optional v1.5.0 Extension: Voice-Activity Auto-Switching (#39) ---
 	if (state.supportsAutoSwitch()) {
 		actions.auto_switch_toggle = {

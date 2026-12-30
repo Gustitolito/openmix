@@ -26,7 +26,7 @@ All paths in the HTTP tables are relative to `/api/v1`.
 | `POST /ws-ticket` | Issue a single-use WebSocket ticket. Returns `ticket` and `expires_in_secs` (30). |
 | `GET /ws` | Upgrade to WebSocket. See framing below. |
 
-The `capabilities` array advertises contract support for `switcher`, `overlays`, `extended_overlays`, `audio_mixer`, `recording`, `iso_recording`, `streaming`, `openmix_call`, `fullscreen_outputs`, `web_controller`, `animated_titles`, `live_data_sources`, `instant_replay`, `virtual_camera`, `web_browser`, `ptz`, `media_plugins`, `app_audio`, `multiview_24`, `iso_audio_buses`, `dual_canvas`, `omt_transport` (built-in Open Media Transport inputs and outputs), `reference_plugins` (the C ABI v1 reference adapters and the `/outputs/external` control), `live_captions` (open GPU caption overlay and local STT / live-text), `closed_captions_cea608` (ATSC A/53 `GA94` CEA-608/708 SEI injection and `.vtt`/`.srt` sidecars) and `voice_auto_switch` (voice-activity camera director). Runtime availability of platform backends is reported by their corresponding endpoints.
+The `capabilities` array advertises contract support for `switcher`, `overlays`, `extended_overlays`, `audio_mixer`, `recording`, `iso_recording`, `streaming`, `openmix_call`, `fullscreen_outputs`, `web_controller`, `animated_titles`, `live_data_sources`, `instant_replay`, `virtual_camera`, `web_browser`, `ptz`, `media_plugins`, `app_audio`, `multiview_24`, `iso_audio_buses`, `dual_canvas`, `omt_transport` (built-in Open Media Transport inputs and outputs), `reference_plugins` (the C ABI v1 reference adapters and the `/outputs/external` control), `live_captions` (open GPU caption overlay and local STT / live-text), `closed_captions_cea608` (ATSC A/53 `GA94` CEA-608/708 SEI injection and `.vtt`/`.srt` sidecars) and `voice_auto_switch` (voice-activity camera director), `broadcast_audio_dsp` and `audio_auto_ducking`. Runtime availability of platform backends is reported by their corresponding endpoints.
 
 Diagnostics returns string fields `app_version` and `api_version`. Its integer fields are `uptime_ms` (monotonic elapsed milliseconds since server startup), `revision`, `clock_us` (studio clock), `input_count`, `ws_clients`, `tcp_clients` and `streaming_active_channels` (connecting, live or reconnecting). `active_program_input` is the Main Program input UUID or null. `recording_active`, `iso_active`, `virtual_camera_active`, `replay_recording` and `replay_playing` are booleans. Replay playback is active when either channel is playing.
 
@@ -280,3 +280,21 @@ The `voice_auto_switch` capability adds a voice-activity camera director. Speake
 | `ResumeAutoSwitch` | None |
 
 Crash recovery always restores the director disarmed.
+
+## Broadcast audio DSP and automatic ducking
+
+Use JSON under `/api/v1/audio`. Configuration writes return `ok`, `revision` and `events` and support Undo/Redo. Field names and numeric bounds follow the [v1 preset schema](preset-v1.schema.json).
+
+| Method and path | Contract |
+| --- | --- |
+| GET / POST `/dsp/input/{input}` | Read `{input_id, dsp}` by input reference. POST the DSP object itself to replace it. |
+| GET / POST `/dsp/bus/{bus}` | Read `{bus, dsp}` using master, M or A through G. POST the DSP object itself. |
+| POST `/dsp/preset` | Send `{"target":{"Bus":"Master"},"preset":"MasterEbuR128"}` or use `{"Input":"<uuid>"}` for the target. Buses use Master or BusA through BusG. |
+| GET / POST `/ducking` | Read or replace `{enabled,rules}`. Up to 16 rules with unique UUIDs may connect distinct input or bus endpoints. Removing an input removes its rules. |
+| POST `/ducking/enabled` | Send `{"enabled":true}` to arm all enabled rules. |
+| GET / POST `/loudness-target` | GET returns `{target,current}`. POST the target alone. Standards lock target LUFS, peak ceiling in dBTP and tolerance in LU. Use Custom to edit all three. |
+| POST `/loudness/reset` | Reset the live measurement session. Returns `{"ok":true}` when queued or HTTP 501 if unavailable. |
+
+Named functions include `ApplyAudioDspPreset` with exactly one of `Input` or `Bus` and a `Value` of Flat, BroadcastVoice, PodcastVocal, MusicBed, MasterEbuR128 or MasterStreaming14. Use `SetDuckingEnabled` with a boolean `Value`, `ToggleDucking` or `ResetLoudness` for live control.
+
+When `pro` is omitted, the three legacy gains control bands 1, 3 and 5. With `pro` present, the five bands are authoritative. Default state may omit ducking (off, no rules) and loudness target (Streaming14, -14 LUFS, -1 dBTP, 1.5 LU tolerance). Other standards are EbuR128 (-23, -1, 1), AtscA85 (-24, -2, 2) and Podcast16 (-16, -1, 1.5). Targets guide metering without changing gain. In `/api/v1/state?meters=true`, each stereo reading adds non-positive `gain_reduction_db` (De-Esser, compressor and limiter combined) and `duck_reduction_db` (strongest sidechain attenuation).

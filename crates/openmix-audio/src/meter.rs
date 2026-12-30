@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::cell::Cell;
 use std::sync::{
     Arc,
@@ -73,7 +75,7 @@ atomic_reading!(AtomicLevels, ChannelMeter, {
     rms_l: AtomicFloat, rms_r: AtomicFloat,
     peak_hold_l: AtomicFloat, peak_hold_r: AtomicFloat,
     clip_l: AtomicBool, clip_r: AtomicBool,
-    gain_reduction_db: AtomicFloat,
+    gain_reduction_db: AtomicFloat,duck_reduction_db:AtomicFloat,
 });
 
 atomic_reading!(AtomicLoudness, LoudnessSnapshot, {
@@ -256,6 +258,7 @@ pub(crate) struct Levels {
     clip: [bool; 2],
     streak: [u8; 2],
     gr: f32,
+    pub(crate) duck: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -321,6 +324,7 @@ impl Levels {
             clip_l: self.clip[0],
             clip_r: self.clip[1],
             gain_reduction_db: self.gr,
+            duck_reduction_db: self.duck,
         }
     }
 }
