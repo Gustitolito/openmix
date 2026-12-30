@@ -273,6 +273,7 @@ export class MockOpenMixStudio {
 		}
 
 		this.protectedOutputsConflict = false
+		this.runningMacroIds = []
 		this.httpRequests = []
 		this.dispatchedCommands = []
 		this.tcpCommands = []
@@ -479,6 +480,26 @@ export class MockOpenMixStudio {
 					revision: this.snapshot.revision,
 					tcp_clients: this.tcpSockets.size,
 				})
+				return
+			}
+
+			if (method === 'GET' && path === '/api/v1/macros') {
+				const macros = Array.isArray(this.snapshot.automation?.macros)
+					? this.snapshot.automation.macros
+					: []
+				sendJson(
+					200,
+					{
+						macros,
+						runtime: {
+							running_macro_ids: [...this.runningMacroIds],
+							active_run_count: this.runningMacroIds.length,
+							last_completed: null,
+							total_runs: 0,
+						},
+					},
+					{ 'Cache-Control': 'no-store' },
+				)
 				return
 			}
 

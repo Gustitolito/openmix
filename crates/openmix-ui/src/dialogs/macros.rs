@@ -3,18 +3,18 @@
 
 use egui::{Color32, RichText, Ui};
 use openmix_core::{
-    AudioBusId, CoreCommand, InputCategory, InputTarget, MacroDefinition, MacroStep, MacroStepKind,
-    MidiOscSettings, MixId, OverlayChannel, PersistedActivatorKind, PersistedActivatorRule,
-    PersistedActivatorTarget, PersistedInputTriggerKind, PersistedKeyModifiers,
-    PersistedMidiMessageKind, PersistedShortcutAction, PersistedShortcutRule,
-    PersistedTriggerSource, StudioSnapshot,
+    AudioBusId, CoreCommand, DynamicSlot, InputCategory, InputTarget, MacroDefinition, MacroStep,
+    MacroStepKind, MidiOscSettings, MixId, OverlayChannel, PersistedActivatorKind,
+    PersistedActivatorRule, PersistedActivatorTarget, PersistedInputTriggerKind,
+    PersistedKeyModifiers, PersistedMidiMessageKind, PersistedShortcutAction,
+    PersistedShortcutRule, PersistedTriggerSource, SlotNumber, StudioSnapshot,
 };
 use openmix_i18n::Message;
 use uuid::Uuid;
 
 use super::settings::{panel_choice, panel_input_choice, panel_input_name};
 use crate::app::StudioApp;
-use crate::backend::{MidiInboundView, MidiOscStatusView, OscInboundView, UiKeyEvent};
+use crate::backend::{MidiOscStatusView, UiKeyEvent};
 use crate::i18n::{format as tr_format, tr};
 use crate::palette::{METER_GREEN, STATUS_WARN};
 
@@ -31,15 +31,19 @@ pub(crate) enum AutomationTab {
 pub(crate) struct AutomationDraft {
     pub(crate) tab: AutomationTab,
     pub(crate) macro_edit: Option<MacroDefinition>,
+    pub(crate) macro_error: Option<String>,
     pub(crate) shortcut_query: String,
     pub(crate) shortcut_edit: Option<PersistedShortcutRule>,
+    pub(crate) shortcut_error: Option<String>,
     pub(crate) function_filter: String,
     pub(crate) midi_learn: bool,
     pub(crate) osc_learn: bool,
-    pub(crate) midi_learn_baseline: Option<MidiInboundView>,
-    pub(crate) osc_learn_baseline: Option<OscInboundView>,
+    pub(crate) midi_learn_baseline_seq: Option<u64>,
+    pub(crate) osc_learn_baseline_seq: Option<u64>,
     pub(crate) activator_edit: Option<PersistedActivatorRule>,
+    pub(crate) activator_error: Option<String>,
     pub(crate) midi_osc_draft: Option<MidiOscSettings>,
+    pub(crate) midi_osc_error: Option<String>,
 }
 
 impl AutomationDraft {
@@ -107,12 +111,12 @@ const ALL_MIDI_KINDS: [PersistedMidiMessageKind; 4] = [
 ];
 
 fn midi_kind_label(kind: PersistedMidiMessageKind) -> &'static str {
-    match kind {
-        PersistedMidiMessageKind::NoteOn => "Note On",
-        PersistedMidiMessageKind::NoteOff => "Note Off",
-        PersistedMidiMessageKind::ControlChange => "CC",
-        PersistedMidiMessageKind::PitchBend => "Pitch Bend",
-    }
+    tr(match kind {
+        PersistedMidiMessageKind::NoteOn => Message::MacrosMidiNoteOn,
+        PersistedMidiMessageKind::NoteOff => Message::MacrosMidiNoteOff,
+        PersistedMidiMessageKind::ControlChange => Message::MacrosMidiCc,
+        PersistedMidiMessageKind::PitchBend => Message::MacrosMidiPitchBend,
+    })
 }
 
 fn input_trigger_label(kind: PersistedInputTriggerKind) -> &'static str {
@@ -137,6 +141,19 @@ fn mix_label(mix: MixId) -> &'static str {
     })
 }
 
+fn bus_short_label(bus: AudioBusId) -> &'static str {
+    match bus {
+        AudioBusId::Master => "M",
+        AudioBusId::BusA => "A",
+        AudioBusId::BusB => "B",
+        AudioBusId::BusC => "C",
+        AudioBusId::BusD => "D",
+        AudioBusId::BusE => "E",
+        AudioBusId::BusF => "F",
+        AudioBusId::BusG => "G",
+    }
+}
+
 fn trigger_summary(trigger: &PersistedTriggerSource) -> String {
     match trigger {
         PersistedTriggerSource::Keyboard { key, modifiers, .. } => format!(
@@ -156,13 +173,20 @@ fn trigger_summary(trigger: &PersistedTriggerSource) -> String {
             number,
             value_match,
             ..
-        } => match value_match {
-            Some(val) => format!(
-                "MIDI ch{channel} {} #{number}={val}",
-                midi_kind_label(*kind)
-            ),
-            None => format!("MIDI ch{channel} {} #{number}", midi_kind_label(*kind)),
-        },
+        } => {
+            let ch_prefix = tr(Message::MacrosMidiChPrefix);
+            let num_prefix = tr(Message::MacrosMidiNumPrefix);
+            match value_match {
+                Some(val) => format!(
+                    "MIDI {ch_prefix}{channel} {} {num_prefix}{number}={val}",
+                    midi_kind_label(*kind)
+                ),
+                None => format!(
+                    "MIDI {ch_prefix}{channel} {} {num_prefix}{number}",
+                    midi_kind_label(*kind)
+                ),
+            }
+        }
         PersistedTriggerSource::Osc { address } => format!("OSC {address}"),
         PersistedTriggerSource::InputEvent { kind, .. } => input_trigger_label(*kind).to_owned(),
     }
@@ -170,24 +194,196 @@ fn trigger_summary(trigger: &PersistedTriggerSource) -> String {
 
 fn activator_kind_label(kind: &PersistedActivatorKind) -> String {
     match kind {
-        PersistedActivatorKind::InputProgram => "Input Program".into(),
-        PersistedActivatorKind::InputPreview => "Input Preview".into(),
-        PersistedActivatorKind::InputPlaying => "Input Playing".into(),
-        PersistedActivatorKind::InputAudio => "Input Audio".into(),
-        PersistedActivatorKind::InputAudioAuto => "Input AFV".into(),
-        PersistedActivatorKind::InputSolo => "Input Solo".into(),
-        PersistedActivatorKind::OverlayActive(ch) => format!("Overlay {}", ch.number()),
-        PersistedActivatorKind::FadeToBlack => "Fade To Black".into(),
-        PersistedActivatorKind::Recording => "Recording".into(),
-        PersistedActivatorKind::Streaming => "Streaming".into(),
-        PersistedActivatorKind::External => "External".into(),
-        PersistedActivatorKind::IsoRecording => "ISO Recording".into(),
-        PersistedActivatorKind::Fullscreen => "Fullscreen".into(),
-        PersistedActivatorKind::MasterAudio => "Master Audio".into(),
-        PersistedActivatorKind::BusAudio(bus) => format!("Bus {bus:?} Audio"),
-        PersistedActivatorKind::BusVolume(bus) => format!("Bus {bus:?} Volume"),
-        PersistedActivatorKind::InputVolume => "Input Volume".into(),
+        PersistedActivatorKind::InputProgram => tr(Message::MacrosActInputProgram).to_owned(),
+        PersistedActivatorKind::InputPreview => tr(Message::MacrosActInputPreview).to_owned(),
+        PersistedActivatorKind::InputPlaying => tr(Message::MacrosActInputPlaying).to_owned(),
+        PersistedActivatorKind::InputAudio => tr(Message::MacrosActInputAudio).to_owned(),
+        PersistedActivatorKind::InputAudioAuto => tr(Message::MacrosActInputAudioAuto).to_owned(),
+        PersistedActivatorKind::InputSolo => tr(Message::MacrosActInputSolo).to_owned(),
+        PersistedActivatorKind::OverlayActive(ch) => tr_format(
+            Message::MacrosActOverlay,
+            &[("channel", &ch.number().to_string())],
+        ),
+        PersistedActivatorKind::FadeToBlack => tr(Message::MacrosActFadeToBlack).to_owned(),
+        PersistedActivatorKind::Recording => tr(Message::MacrosActRecording).to_owned(),
+        PersistedActivatorKind::Streaming => tr(Message::MacrosActStreaming).to_owned(),
+        PersistedActivatorKind::External => tr(Message::MacrosActExternal).to_owned(),
+        PersistedActivatorKind::IsoRecording => tr(Message::MacrosActIsoRecording).to_owned(),
+        PersistedActivatorKind::Fullscreen => tr(Message::MacrosActFullscreen).to_owned(),
+        PersistedActivatorKind::MasterAudio => tr(Message::MacrosActMasterAudio).to_owned(),
+        PersistedActivatorKind::BusAudio(bus) => tr_format(
+            Message::MacrosActBusAudio,
+            &[("bus", bus_short_label(*bus))],
+        ),
+        PersistedActivatorKind::BusVolume(bus) => tr_format(
+            Message::MacrosActBusVolume,
+            &[("bus", bus_short_label(*bus))],
+        ),
+        PersistedActivatorKind::InputVolume => tr(Message::MacrosActInputVolume).to_owned(),
     }
+}
+
+fn activator_kind_matches_base(a: &PersistedActivatorKind, b: &PersistedActivatorKind) -> bool {
+    std::mem::discriminant(a) == std::mem::discriminant(b)
+}
+
+fn input_target_kind_label(target: Option<&InputTarget>) -> &'static str {
+    tr(match target {
+        None => Message::MacrosTargetNone,
+        Some(InputTarget::Id(_)) => Message::MacrosTargetInput,
+        Some(InputTarget::Slot(_)) => Message::MacrosTargetSlot,
+        Some(InputTarget::Active) => Message::MacrosTargetActive,
+        Some(InputTarget::Preview) => Message::MacrosTargetPreview,
+        Some(InputTarget::Title(_)) => Message::MacrosTargetTitle,
+        Some(InputTarget::Dynamic(_)) => Message::MacrosTargetDynamic,
+    })
+}
+
+fn input_target_summary(snapshot: &StudioSnapshot, target: Option<&InputTarget>) -> String {
+    match target {
+        None => tr(Message::MacrosTargetNone).to_owned(),
+        Some(InputTarget::Id(id)) => panel_input_name(snapshot, Some(*id)),
+        Some(InputTarget::Slot(slot)) => tr_format(
+            Message::MacrosTargetSlotLabel,
+            &[("slot", &slot.0.to_string())],
+        ),
+        Some(InputTarget::Active) => tr(Message::MacrosTargetActive).to_owned(),
+        Some(InputTarget::Preview) => tr(Message::MacrosTargetPreview).to_owned(),
+        Some(InputTarget::Title(title)) => title.clone(),
+        Some(InputTarget::Dynamic(slot)) => tr_format(
+            Message::MacrosTargetDynamicLabel,
+            &[("slot", &slot.number().to_string())],
+        ),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetKindChoice {
+    None,
+    Id,
+    Slot,
+    Active,
+    Preview,
+    Title,
+    Dynamic,
+}
+
+impl TargetKindChoice {
+    const ALL: [Self; 7] = [
+        Self::None,
+        Self::Id,
+        Self::Slot,
+        Self::Active,
+        Self::Preview,
+        Self::Title,
+        Self::Dynamic,
+    ];
+
+    fn of(target: Option<&InputTarget>) -> Self {
+        match target {
+            None => Self::None,
+            Some(InputTarget::Id(_)) => Self::Id,
+            Some(InputTarget::Slot(_)) => Self::Slot,
+            Some(InputTarget::Active) => Self::Active,
+            Some(InputTarget::Preview) => Self::Preview,
+            Some(InputTarget::Title(_)) => Self::Title,
+            Some(InputTarget::Dynamic(_)) => Self::Dynamic,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        tr(match self {
+            Self::None => Message::MacrosTargetNone,
+            Self::Id => Message::MacrosTargetInput,
+            Self::Slot => Message::MacrosTargetSlot,
+            Self::Active => Message::MacrosTargetActive,
+            Self::Preview => Message::MacrosTargetPreview,
+            Self::Title => Message::MacrosTargetTitle,
+            Self::Dynamic => Message::MacrosTargetDynamic,
+        })
+    }
+}
+
+fn input_target_picker(
+    ui: &mut Ui,
+    id: &str,
+    snapshot: &StudioSnapshot,
+    target: &mut Option<InputTarget>,
+) {
+    let mut choice = TargetKindChoice::of(target.as_ref());
+    let prev = choice;
+    ui.label(tr(Message::MacrosTargetKind));
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(input_target_kind_label(target.as_ref()))
+        .show_ui(ui, |ui| {
+            for candidate in TargetKindChoice::ALL {
+                ui.selectable_value(&mut choice, candidate, candidate.label());
+            }
+        });
+    if choice != prev {
+        *target = match choice {
+            TargetKindChoice::None => None,
+            TargetKindChoice::Id => snapshot.inputs.first().map(|i| InputTarget::Id(i.id)),
+            TargetKindChoice::Slot => Some(InputTarget::Slot(SlotNumber::FIRST)),
+            TargetKindChoice::Active => Some(InputTarget::Active),
+            TargetKindChoice::Preview => Some(InputTarget::Preview),
+            TargetKindChoice::Title => Some(InputTarget::Title(String::new())),
+            TargetKindChoice::Dynamic => Some(InputTarget::Dynamic(DynamicSlot::Slot1)),
+        };
+    }
+    match target {
+        Some(InputTarget::Id(selected_id)) => {
+            let mut input_id = Some(*selected_id);
+            panel_input_choice(
+                ui,
+                Message::PanelShortcutsInput,
+                snapshot,
+                &mut input_id,
+                None,
+            );
+            if let Some(new_id) = input_id {
+                *selected_id = new_id;
+            }
+        }
+        Some(InputTarget::Slot(slot)) => {
+            let mut n = slot.0.get();
+            if ui
+                .add(egui::DragValue::new(&mut n).range(1..=999))
+                .changed()
+                && let Some(valid) = SlotNumber::new(n)
+            {
+                *slot = valid;
+            }
+        }
+        Some(InputTarget::Title(title)) => {
+            ui.add(
+                egui::TextEdit::singleline(title)
+                    .hint_text(tr(Message::MacrosTargetTitle))
+                    .desired_width(110.0),
+            );
+        }
+        Some(InputTarget::Dynamic(dyn_slot)) => {
+            egui::ComboBox::from_id_salt(format!("{id}_dyn"))
+                .selected_text(tr_format(
+                    Message::MacrosTargetDynamicLabel,
+                    &[("slot", &dyn_slot.number().to_string())],
+                ))
+                .show_ui(ui, |ui| {
+                    for slot in DynamicSlot::ALL {
+                        let label = tr_format(
+                            Message::MacrosTargetDynamicLabel,
+                            &[("slot", &slot.number().to_string())],
+                        );
+                        ui.selectable_value(dyn_slot, slot, label);
+                    }
+                });
+        }
+        None | Some(InputTarget::Active | InputTarget::Preview) => {}
+    }
+}
+
+fn format_validation_error(err: &str) -> String {
+    tr_format(Message::MacrosValidationError, &[("error", err)])
 }
 
 impl StudioApp {
@@ -195,10 +391,11 @@ impl StudioApp {
         let status = self.backend.midi_osc_status();
         let runtime = self.backend.macro_runtime();
 
-        // Poll MIDI Learn / OSC Learn when active.
+        // Poll MIDI Learn / OSC Learn using monotonic event sequence numbers so
+        // pressing the exact same button twice still registers as a new event.
         if self.automation.midi_learn
             && let Some(ev) = &status.last_midi
-            && self.automation.midi_learn_baseline.as_ref() != Some(ev)
+            && self.automation.midi_learn_baseline_seq != Some(ev.seq)
         {
             if let Some(rule) = &mut self.automation.shortcut_edit {
                 rule.trigger = PersistedTriggerSource::Midi {
@@ -214,11 +411,11 @@ impl StudioApp {
                 };
             }
             self.automation.midi_learn = false;
-            self.automation.midi_learn_baseline = None;
+            self.automation.midi_learn_baseline_seq = None;
         }
         if self.automation.osc_learn
             && let Some(ev) = &status.last_osc
-            && self.automation.osc_learn_baseline.as_ref() != Some(ev)
+            && self.automation.osc_learn_baseline_seq != Some(ev.seq)
         {
             if let Some(rule) = &mut self.automation.shortcut_edit {
                 rule.trigger = PersistedTriggerSource::Osc {
@@ -226,7 +423,7 @@ impl StudioApp {
                 };
             }
             self.automation.osc_learn = false;
-            self.automation.osc_learn_baseline = None;
+            self.automation.osc_learn_baseline_seq = None;
         }
 
         ui.horizontal_wrapped(|ui| {
@@ -251,12 +448,15 @@ impl StudioApp {
         match self.automation.tab {
             AutomationTab::Macros => self.macros_tab(ui, snapshot, &runtime.running_macro_ids),
             AutomationTab::Shortcuts => self.shortcuts_tab(ui, snapshot, &status),
-            AutomationTab::Activators => self.activators_tab(ui, snapshot),
+            AutomationTab::Activators => self.activators_tab(ui, snapshot, &status),
             AutomationTab::MidiOsc => self.midi_osc_tab(ui, snapshot, &status),
         }
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single macro builder form keeps step ordering and save validation colocated"
+    )]
     fn macros_tab(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, running_ids: &[Uuid]) {
         if let Some(mut macro_def) = self.automation.macro_edit.take() {
             let functions = self.backend.function_names();
@@ -354,18 +554,12 @@ impl StudioApp {
                                         &snapshot.automation.macros,
                                     );
                                 } else {
-                                    let mut input_id = match target {
-                                        Some(InputTarget::Id(id)) => Some(*id),
-                                        _ => None,
-                                    };
-                                    panel_input_choice(
+                                    input_target_picker(
                                         ui,
-                                        Message::PanelShortcutsInput,
+                                        &format!("macro_step_target_{idx}"),
                                         snapshot,
-                                        &mut input_id,
-                                        None,
+                                        target,
                                     );
-                                    *target = input_id.map(InputTarget::Id);
                                     ui.add(
                                         egui::TextEdit::singleline(value)
                                             .hint_text(tr(Message::MacrosStepValue))
@@ -399,8 +593,15 @@ impl StudioApp {
             if let Some(i) = remove_idx {
                 macro_def.steps.remove(i);
             }
+            let can_add_step = macro_def.steps.len() < openmix_core::MAX_MACRO_STEPS;
             ui.horizontal_wrapped(|ui| {
-                if ui.button(tr(Message::MacrosAddFunctionStep)).clicked() {
+                if ui
+                    .add_enabled(
+                        can_add_step,
+                        egui::Button::new(tr(Message::MacrosAddFunctionStep)),
+                    )
+                    .clicked()
+                {
                     macro_def.steps.push(MacroStep {
                         enabled: true,
                         label: String::new(),
@@ -417,7 +618,13 @@ impl StudioApp {
                         },
                     });
                 }
-                if ui.button(tr(Message::MacrosAddWaitStep)).clicked() {
+                if ui
+                    .add_enabled(
+                        can_add_step,
+                        egui::Button::new(tr(Message::MacrosAddWaitStep)),
+                    )
+                    .clicked()
+                {
                     macro_def.steps.push(MacroStep {
                         enabled: true,
                         label: String::new(),
@@ -425,20 +632,47 @@ impl StudioApp {
                         kind: MacroStepKind::Wait { duration_ms: 250 },
                     });
                 }
+                if !can_add_step {
+                    ui.colored_label(
+                        STATUS_WARN,
+                        tr_format(
+                            Message::MacrosStepsLimitReached,
+                            &[("max", &openmix_core::MAX_MACRO_STEPS.to_string())],
+                        ),
+                    );
+                }
             });
             ui.separator();
-            let valid = !macro_def.name.trim().is_empty();
+            let validation = macro_def.validate();
+            if let Err(err) = &validation {
+                ui.colored_label(STATUS_WARN, format_validation_error(&err.to_string()));
+            } else if let Some(err) = &self.automation.macro_error {
+                ui.colored_label(STATUS_WARN, err);
+            }
             ui.horizontal_wrapped(|ui| {
                 if ui.button(tr(Message::Cancel)).clicked() {
                     self.automation.macro_edit = None;
+                    self.automation.macro_error = None;
                 } else if ui
-                    .add_enabled(valid, egui::Button::new(tr(Message::MacrosSave)))
+                    .add_enabled(
+                        validation.is_ok(),
+                        egui::Button::new(tr(Message::MacrosSave)),
+                    )
                     .clicked()
                 {
-                    let _ = self
-                        .backend
-                        .dispatch_core(CoreCommand::UpsertMacro { macro_def });
-                    self.automation.macro_edit = None;
+                    match self.backend.dispatch_core(CoreCommand::UpsertMacro {
+                        macro_def: macro_def.clone(),
+                    }) {
+                        Ok(()) => {
+                            self.automation.macro_edit = None;
+                            self.automation.macro_error = None;
+                        }
+                        Err(err) => {
+                            self.automation.macro_error =
+                                Some(format_validation_error(&format!("{err:?}")));
+                            self.automation.macro_edit = Some(macro_def);
+                        }
+                    }
                 } else {
                     self.automation.macro_edit = Some(macro_def);
                 }
@@ -448,6 +682,7 @@ impl StudioApp {
 
         ui.horizontal_wrapped(|ui| {
             if ui.button(tr(Message::MacrosAdd)).clicked() {
+                self.automation.macro_error = None;
                 self.automation.macro_edit = Some(MacroDefinition {
                     id: Uuid::new_v4(),
                     name: String::new(),
@@ -492,6 +727,7 @@ impl StudioApp {
                         self.notice(notice);
                     }
                     if ui.button(tr(Message::PanelShortcutsEdit)).clicked() {
+                        self.automation.macro_error = None;
                         self.automation.macro_edit = Some(macro_def.clone());
                     }
                     if ui.button(tr(Message::PanelDelete)).clicked() {
@@ -507,7 +743,10 @@ impl StudioApp {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "shortcut editor combines trigger learn, typed target picker, and validation"
+    )]
     fn shortcuts_tab(
         &mut self,
         ui: &mut Ui,
@@ -600,11 +839,11 @@ impl StudioApp {
                     }
                 }
                 PersistedTriggerSource::Midi {
+                    device,
                     channel,
                     kind,
                     number,
                     value_match,
-                    ..
                 } => {
                     ui.horizontal_wrapped(|ui| {
                         let learn_label = if self.automation.midi_learn {
@@ -614,10 +853,16 @@ impl StudioApp {
                         };
                         if ui.button(learn_label).clicked() {
                             self.automation.midi_learn = !self.automation.midi_learn;
-                            self.automation
-                                .midi_learn_baseline
-                                .clone_from(&status.last_midi);
+                            self.automation.midi_learn_baseline_seq =
+                                status.last_midi.as_ref().map(|ev| ev.seq);
                         }
+                        device_selector(
+                            ui,
+                            "shortcut_midi_device",
+                            Message::MacrosMidiDevice,
+                            device,
+                            &status.midi_devices.inputs,
+                        );
                         ui.add(
                             egui::DragValue::new(channel)
                                 .range(1..=16)
@@ -656,9 +901,8 @@ impl StudioApp {
                         };
                         if ui.button(learn_label).clicked() {
                             self.automation.osc_learn = !self.automation.osc_learn;
-                            self.automation
-                                .osc_learn_baseline
-                                .clone_from(&status.last_osc);
+                            self.automation.osc_learn_baseline_seq =
+                                status.last_osc.as_ref().map(|ev| ev.seq);
                         }
                         ui.label(tr(Message::MacrosOscAddress));
                         ui.text_edit_singleline(address);
@@ -745,18 +989,12 @@ impl StudioApp {
                     &snapshot.automation.macros,
                 );
             } else {
-                let mut input_id = match rule.action.target {
-                    Some(InputTarget::Id(id)) => Some(id),
-                    _ => None,
-                };
-                panel_input_choice(
+                input_target_picker(
                     ui,
-                    Message::PanelShortcutsInput,
+                    "shortcut_target_picker",
                     snapshot,
-                    &mut input_id,
-                    None,
+                    &mut rule.action.target,
                 );
-                rule.action.target = input_id.map(InputTarget::Id);
                 ui.horizontal(|ui| {
                     ui.label(tr(Message::PanelShortcutsValue));
                     ui.text_edit_singleline(&mut rule.action.value);
@@ -783,17 +1021,22 @@ impl StudioApp {
                     mix_label,
                 );
             });
-            let valid = !rule.action.function.trim().is_empty()
-                && !matches!(&rule.trigger, PersistedTriggerSource::Keyboard { key, .. } if key.is_empty());
+            let validation = rule.validate();
+            if let Err(err) = &validation {
+                ui.colored_label(STATUS_WARN, format_validation_error(&err.to_string()));
+            } else if let Some(err) = &self.automation.shortcut_error {
+                ui.colored_label(STATUS_WARN, err);
+            }
             ui.horizontal_wrapped(|ui| {
                 if ui.button(tr(Message::Cancel)).clicked() {
                     self.state.modal_key_capture_active = false;
                     self.automation.midi_learn = false;
                     self.automation.osc_learn = false;
                     self.automation.shortcut_edit = None;
+                    self.automation.shortcut_error = None;
                 } else if ui
                     .add_enabled(
-                        valid && !self.state.modal_key_capture_active,
+                        validation.is_ok() && !self.state.modal_key_capture_active,
                         egui::Button::new(tr(Message::PanelShortcutsSaveRule)),
                     )
                     .clicked()
@@ -801,12 +1044,22 @@ impl StudioApp {
                     if rule.title.trim().is_empty() {
                         rule.title.clone_from(&rule.action.function);
                     }
-                    let _ = self
+                    match self
                         .backend
-                        .dispatch_core(CoreCommand::UpsertAutomationShortcut { rule });
-                    self.automation.midi_learn = false;
-                    self.automation.osc_learn = false;
-                    self.automation.shortcut_edit = None;
+                        .dispatch_core(CoreCommand::UpsertAutomationShortcut { rule: rule.clone() })
+                    {
+                        Ok(()) => {
+                            self.automation.midi_learn = false;
+                            self.automation.osc_learn = false;
+                            self.automation.shortcut_edit = None;
+                            self.automation.shortcut_error = None;
+                        }
+                        Err(err) => {
+                            self.automation.shortcut_error =
+                                Some(format_validation_error(&format!("{err:?}")));
+                            self.automation.shortcut_edit = Some(rule);
+                        }
+                    }
                 } else {
                     self.automation.shortcut_edit = Some(rule);
                 }
@@ -821,6 +1074,7 @@ impl StudioApp {
                     .desired_width(200.0),
             );
             if ui.button(tr(Message::PanelShortcutsAddShortcut)).clicked() {
+                self.automation.shortcut_error = None;
                 self.automation.shortcut_edit = Some(PersistedShortcutRule {
                     id: Uuid::new_v4(),
                     title: String::new(),
@@ -879,15 +1133,12 @@ impl StudioApp {
                                 )
                             });
                             ui.label(&rule.action.function);
-                            let target_id = match rule.action.target {
-                                Some(InputTarget::Id(id)) => Some(id),
-                                _ => None,
-                            };
-                            ui.label(panel_input_name(snapshot, target_id));
+                            ui.label(input_target_summary(snapshot, rule.action.target.as_ref()));
                             ui.label(&rule.action.value);
                             ui.label(mix_label(rule.action.mix));
                             ui.horizontal(|ui| {
                                 if ui.button(tr(Message::PanelShortcutsEdit)).clicked() {
+                                    self.automation.shortcut_error = None;
                                     self.automation.shortcut_edit = Some(rule.clone());
                                 }
                                 if ui.button(tr(Message::PanelDelete)).clicked() {
@@ -902,20 +1153,35 @@ impl StudioApp {
             });
     }
 
-    #[allow(clippy::too_many_lines)]
-    fn activators_tab(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot) {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "activator editor covers all 17 source kinds, overlay/bus sub-selectors, and MIDI/OSC targets"
+    )]
+    fn activators_tab(
+        &mut self,
+        ui: &mut Ui,
+        snapshot: &StudioSnapshot,
+        status: &MidiOscStatusView,
+    ) {
         if let Some(mut rule) = self.automation.activator_edit.take() {
             let kinds = [
                 PersistedActivatorKind::InputProgram,
                 PersistedActivatorKind::InputPreview,
                 PersistedActivatorKind::InputPlaying,
                 PersistedActivatorKind::InputAudio,
+                PersistedActivatorKind::InputAudioAuto,
+                PersistedActivatorKind::InputSolo,
+                PersistedActivatorKind::InputVolume,
                 PersistedActivatorKind::OverlayActive(OverlayChannel::Channel1),
                 PersistedActivatorKind::FadeToBlack,
                 PersistedActivatorKind::Recording,
                 PersistedActivatorKind::Streaming,
+                PersistedActivatorKind::External,
+                PersistedActivatorKind::IsoRecording,
+                PersistedActivatorKind::Fullscreen,
                 PersistedActivatorKind::MasterAudio,
                 PersistedActivatorKind::BusAudio(AudioBusId::BusA),
+                PersistedActivatorKind::BusVolume(AudioBusId::BusA),
             ];
             ui.horizontal_wrapped(|ui| {
                 ui.label(tr(Message::MacrosActivatorSource));
@@ -924,9 +1190,43 @@ impl StudioApp {
                     .show_ui(ui, |ui| {
                         for k in kinds {
                             let label = activator_kind_label(&k);
-                            ui.selectable_value(&mut rule.kind, k, label);
+                            let selected = activator_kind_matches_base(&rule.kind, &k);
+                            if ui.selectable_label(selected, label).clicked() && !selected {
+                                rule.kind = k;
+                            }
                         }
                     });
+                match &mut rule.kind {
+                    PersistedActivatorKind::OverlayActive(ch) => {
+                        ui.label(tr(Message::MacrosOverlayChannel));
+                        egui::ComboBox::from_id_salt("activator_overlay_channel")
+                            .selected_text(tr_format(
+                                Message::MacrosActOverlay,
+                                &[("channel", &ch.number().to_string())],
+                            ))
+                            .show_ui(ui, |ui| {
+                                for candidate in OverlayChannel::ALL {
+                                    let label = tr_format(
+                                        Message::MacrosActOverlay,
+                                        &[("channel", &candidate.number().to_string())],
+                                    );
+                                    ui.selectable_value(ch, candidate, label);
+                                }
+                            });
+                    }
+                    PersistedActivatorKind::BusAudio(bus)
+                    | PersistedActivatorKind::BusVolume(bus) => {
+                        ui.label(tr(Message::MacrosAudioBus));
+                        egui::ComboBox::from_id_salt("activator_audio_bus")
+                            .selected_text(bus_short_label(*bus))
+                            .show_ui(ui, |ui| {
+                                for candidate in AudioBusId::ALL {
+                                    ui.selectable_value(bus, candidate, bus_short_label(candidate));
+                                }
+                            });
+                    }
+                    _ => {}
+                }
                 panel_input_choice(
                     ui,
                     Message::PanelShortcutsInput,
@@ -965,15 +1265,26 @@ impl StudioApp {
             });
             match &mut rule.target {
                 PersistedActivatorTarget::MidiOut {
+                    device,
                     channel,
                     kind,
                     number,
                     on_value,
                     off_value,
-                    ..
                 } => {
                     ui.horizontal_wrapped(|ui| {
-                        ui.add(egui::DragValue::new(channel).range(1..=16).prefix("Ch: "));
+                        device_selector(
+                            ui,
+                            "activator_midi_device",
+                            Message::MacrosMidiDevice,
+                            device,
+                            &status.midi_devices.outputs,
+                        );
+                        ui.add(
+                            egui::DragValue::new(channel)
+                                .range(1..=16)
+                                .prefix(format!("{}: ", tr(Message::MacrosMidiChPrefix))),
+                        );
                         panel_choice(
                             ui,
                             Message::MacrosMidiKind,
@@ -981,7 +1292,11 @@ impl StudioApp {
                             ALL_MIDI_KINDS,
                             midi_kind_label,
                         );
-                        ui.add(egui::DragValue::new(number).range(0..=127).prefix("#: "));
+                        ui.add(
+                            egui::DragValue::new(number)
+                                .range(0..=127)
+                                .prefix(format!("{}: ", tr(Message::MacrosMidiNumPrefix))),
+                        );
                         ui.add(
                             egui::DragValue::new(on_value)
                                 .range(0..=127)
@@ -1008,14 +1323,38 @@ impl StudioApp {
                     });
                 }
             }
+            let validation = rule.validate(snapshot.automation.midi_osc.allow_remote_osc);
+            if let Err(err) = &validation {
+                ui.colored_label(STATUS_WARN, format_validation_error(&err.to_string()));
+            } else if let Some(err) = &self.automation.activator_error {
+                ui.colored_label(STATUS_WARN, err);
+            }
             ui.horizontal_wrapped(|ui| {
                 if ui.button(tr(Message::Cancel)).clicked() {
                     self.automation.activator_edit = None;
-                } else if ui.button(tr(Message::PanelShortcutsSaveRule)).clicked() {
-                    let _ = self
+                    self.automation.activator_error = None;
+                } else if ui
+                    .add_enabled(
+                        validation.is_ok(),
+                        egui::Button::new(tr(Message::PanelShortcutsSaveRule)),
+                    )
+                    .clicked()
+                {
+                    match self
                         .backend
-                        .dispatch_core(CoreCommand::UpsertAutomationActivator { rule });
-                    self.automation.activator_edit = None;
+                        .dispatch_core(CoreCommand::UpsertAutomationActivator {
+                            rule: rule.clone(),
+                        }) {
+                        Ok(()) => {
+                            self.automation.activator_edit = None;
+                            self.automation.activator_error = None;
+                        }
+                        Err(err) => {
+                            self.automation.activator_error =
+                                Some(format_validation_error(&format!("{err:?}")));
+                            self.automation.activator_edit = Some(rule);
+                        }
+                    }
                 } else {
                     self.automation.activator_edit = Some(rule);
                 }
@@ -1024,6 +1363,7 @@ impl StudioApp {
         }
 
         if ui.button(tr(Message::MacrosAddActivator)).clicked() {
+            self.automation.activator_error = None;
             self.automation.activator_edit = Some(PersistedActivatorRule {
                 id: Uuid::new_v4(),
                 kind: PersistedActivatorKind::Recording,
@@ -1038,6 +1378,8 @@ impl StudioApp {
             ui.label(tr(Message::MacrosActivatorsEmpty));
             return;
         }
+        let ch_prefix = tr(Message::MacrosMidiChPrefix);
+        let num_prefix = tr(Message::MacrosMidiNumPrefix);
         for rule in &snapshot.automation.activators {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(activator_kind_label(&rule.kind));
@@ -1050,7 +1392,10 @@ impl StudioApp {
                         kind,
                         number,
                         ..
-                    } => format!("MIDI ch{channel} {} #{number}", midi_kind_label(*kind)),
+                    } => format!(
+                        "MIDI {ch_prefix}{channel} {} {num_prefix}{number}",
+                        midi_kind_label(*kind)
+                    ),
                     PersistedActivatorTarget::OscOut {
                         target_addr,
                         address,
@@ -1058,6 +1403,7 @@ impl StudioApp {
                 };
                 ui.label(target_desc);
                 if ui.button(tr(Message::PanelShortcutsEdit)).clicked() {
+                    self.automation.activator_error = None;
                     self.automation.activator_edit = Some(rule.clone());
                 }
                 if ui.button(tr(Message::PanelDelete)).clicked() {
@@ -1069,6 +1415,10 @@ impl StudioApp {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "MIDI/OSC settings tab keeps bind status, errors, device pickers, and monitor together"
+    )]
     fn midi_osc_tab(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot, status: &MidiOscStatusView) {
         let draft = self
             .automation
@@ -1096,11 +1446,23 @@ impl StudioApp {
                 .as_deref()
                 .unwrap_or_else(|| tr(Message::MacrosOscInactive))
         ));
+        if let Some(err) = &status.osc_error {
+            ui.colored_label(
+                STATUS_WARN,
+                tr_format(Message::MacrosBackendErrorOsc, &[("error", err)]),
+            );
+        }
 
         ui.separator();
         ui.checkbox(&mut draft.midi_enabled, tr(Message::MacrosMidiEnabled));
         if !status.midi_devices.available {
             ui.colored_label(STATUS_WARN, tr(Message::MacrosMidiUnavailable));
+        }
+        if let Some(err) = &status.midi_error {
+            ui.colored_label(
+                STATUS_WARN,
+                tr_format(Message::MacrosBackendErrorMidi, &[("error", err)]),
+            );
         }
         ui.horizontal_wrapped(|ui| {
             device_selector(
@@ -1122,22 +1484,44 @@ impl StudioApp {
             }
         });
 
+        let validation = draft.validate();
+        if let Err(err) = &validation {
+            ui.colored_label(STATUS_WARN, format_validation_error(&err.to_string()));
+        } else if let Some(err) = &self.automation.midi_osc_error {
+            ui.colored_label(STATUS_WARN, err);
+        }
         ui.horizontal_wrapped(|ui| {
-            if ui.button(tr(Message::MacrosApplySettings)).clicked() {
+            if ui
+                .add_enabled(
+                    validation.is_ok(),
+                    egui::Button::new(tr(Message::MacrosApplySettings)),
+                )
+                .clicked()
+            {
                 let settings = draft.clone();
-                let _ = self
+                match self
                     .backend
-                    .dispatch_core(CoreCommand::SetMidiOscSettings { settings });
+                    .dispatch_core(CoreCommand::SetMidiOscSettings { settings })
+                {
+                    Ok(()) => self.automation.midi_osc_error = None,
+                    Err(err) => {
+                        self.automation.midi_osc_error =
+                            Some(format_validation_error(&format!("{err:?}")));
+                    }
+                }
             }
         });
 
         ui.separator();
         ui.strong(tr(Message::MacrosActivityMonitor));
+        let ch_prefix = tr(Message::MacrosMidiChPrefix);
+        let num_prefix = tr(Message::MacrosMidiNumPrefix);
+        let val_prefix = tr(Message::MacrosMidiValPrefix);
         let last_midi = status.last_midi.as_ref().map_or_else(
             || tr(Message::MacrosActivityNone).to_owned(),
             |m| {
                 format!(
-                    "{} ch{} {} #{} val={}",
+                    "{} {ch_prefix}{} {} {num_prefix}{} {val_prefix}={}",
                     m.device,
                     m.channel,
                     midi_kind_label(m.kind),

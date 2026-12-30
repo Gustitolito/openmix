@@ -188,6 +188,14 @@ fn sanitize(preset: &mut StudioPreset) {
     sanitize_automation(preset);
 }
 
+fn scrub_target(target: &mut Option<openmix_core::InputTarget>) {
+    if let Some(openmix_core::InputTarget::Title(title)) = target
+        && sensitive(title)
+    {
+        *target = None;
+    }
+}
+
 // A recovered studio must never expose remote network listeners, transmit to
 // external hosts, or fire MIDI/OSC hardware without explicit operator action.
 fn sanitize_automation(preset: &mut StudioPreset) {
@@ -205,11 +213,15 @@ fn sanitize_automation(preset: &mut StudioPreset) {
         for step in &mut macro_def.steps {
             scrub(&mut step.label);
             if let openmix_core::MacroStepKind::Function {
+                function,
+                target,
                 value,
                 selected_name,
                 ..
             } = &mut step.kind
             {
+                scrub(function);
+                scrub_target(target);
                 scrub(value);
                 if let Some(name) = selected_name {
                     scrub(name);
@@ -218,8 +230,18 @@ fn sanitize_automation(preset: &mut StudioPreset) {
         }
     }
 
+    // Drop any trigger rule whose semantic trigger identifier contains secrets.
+    automation.shortcuts.retain(|rule| match &rule.trigger {
+        openmix_core::PersistedTriggerSource::Keyboard { key, .. } => !sensitive(key),
+        openmix_core::PersistedTriggerSource::Http { endpoint_tag } => !sensitive(endpoint_tag),
+        openmix_core::PersistedTriggerSource::Tcp { command_tag } => !sensitive(command_tag),
+        openmix_core::PersistedTriggerSource::WebSocket { client_tag } => !sensitive(client_tag),
+        _ => true,
+    });
     for rule in &mut automation.shortcuts {
         scrub(&mut rule.title);
+        scrub(&mut rule.action.function);
+        scrub_target(&mut rule.action.target);
         scrub(&mut rule.action.value);
         if let Some(name) = &mut rule.action.selected_name {
             scrub(name);
@@ -422,4 +444,109 @@ fn recovered_automation_is_disarmed_loopback_only_and_scrubbed() {
         &recovered.automation.activators[1].target,
         PersistedActivatorTarget::MidiOut { device: Some(d), .. } if d == "Removed"
     ));
+
+    // Verify exhaustive scrubbing across every remaining string-bearing variant (H5).
+    let mut s2 =
+        openmix_core::StudioEngine::new(openmix_core::ProductionSettings::default()).snapshot();
+    s2.automation.macros.push(MacroDefinition {
+        id: uuid::Uuid::new_v4(),
+        name: "M".into(),
+        description: String::new(),
+        category: openmix_core::InputCategory::None,
+        allow_concurrent: false,
+        steps: vec![MacroStep {
+            enabled: true,
+            label: String::new(),
+            continue_on_error: false,
+            kind: MacroStepKind::Function {
+                function: "token=M_FN_SECRET".into(),
+                target: Some(openmix_core::InputTarget::Title(
+                    "password=M_TITLE_SECRET".into(),
+                )),
+                value: "api_key=M_VAL_SECRET".into(),
+                duration_ms: 0,
+                selected_name: Some("stream_key=M_SEL_SECRET".into()),
+                selected_index: None,
+                mix: openmix_core::MixId::Main,
+                channel: None,
+            },
+        }],
+    });
+    for trig in [
+        PersistedTriggerSource::Keyboard {
+            key: "token=KB_SECRET".into(),
+            modifiers: openmix_core::PersistedKeyModifiers::default(),
+            global: false,
+        },
+        PersistedTriggerSource::Http {
+            endpoint_tag: "token=HTTP_SECRET".into(),
+        },
+        PersistedTriggerSource::Tcp {
+            command_tag: "token=TCP_SECRET".into(),
+        },
+        PersistedTriggerSource::WebSocket {
+            client_tag: "token=WS_SECRET".into(),
+        },
+    ] {
+        s2.automation.shortcuts.push(PersistedShortcutRule {
+            id: uuid::Uuid::new_v4(),
+            title: "T".into(),
+            enabled: true,
+            trigger: trig,
+            action: PersistedShortcutAction {
+                function: "token=ACT_FN_SECRET".into(),
+                target: Some(openmix_core::InputTarget::Title(
+                    "token=ACT_TITLE_SECRET".into(),
+                )),
+                value: String::new(),
+                duration_ms: 0,
+                selected_name: None,
+                selected_index: None,
+                mix: openmix_core::MixId::Main,
+                channel: None,
+                delay_ms: 0,
+            },
+        });
+    }
+    s2.automation.shortcuts.push(PersistedShortcutRule {
+        id: uuid::Uuid::new_v4(),
+        title: "Keep".into(),
+        enabled: true,
+        trigger: PersistedTriggerSource::Osc {
+            address: "/ok".into(),
+        },
+        action: PersistedShortcutAction {
+            function: "bearer SC_FN_SECRET".into(),
+            target: Some(openmix_core::InputTarget::Title(
+                "bearer SC_TITLE_SECRET".into(),
+            )),
+            value: String::new(),
+            duration_ms: 0,
+            selected_name: None,
+            selected_index: None,
+            mix: openmix_core::MixId::Main,
+            channel: None,
+            delay_ms: 0,
+        },
+    });
+    let text2 = encode(&s2).expect("exhaustive recovery encode must succeed");
+    for marker in [
+        "M_FN_SECRET",
+        "M_TITLE_SECRET",
+        "M_VAL_SECRET",
+        "M_SEL_SECRET",
+        "KB_SECRET",
+        "HTTP_SECRET",
+        "TCP_SECRET",
+        "WS_SECRET",
+        "ACT_FN_SECRET",
+        "ACT_TITLE_SECRET",
+        "SC_FN_SECRET",
+        "SC_TITLE_SECRET",
+    ] {
+        assert!(!text2.contains(marker), "leaked secret marker: {marker}");
+    }
+    let dec2 = decode(&text2).expect("exhaustive recovery decode must validate");
+    assert_eq!(dec2.automation.shortcuts.len(), 1);
+    assert_eq!(dec2.automation.macros[0].steps.len(), 1);
 }

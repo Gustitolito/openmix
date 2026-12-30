@@ -111,10 +111,25 @@ pub struct ControlRateLimiter {
 impl ControlRateLimiter {
     const RATE_PER_SEC: f64 = 120.0;
     const BURST: f64 = 64.0;
+    const MAX_BUCKETS: usize = 512;
+    const IDLE_EVICT: Duration = Duration::from_secs(10);
 
-    /// Dedicated token-bucket limiter for continuous MIDI/OSC controls
-    /// (`120 msgs/sec`, burst `64` per source key).
+    /// Bounded token-bucket limiter for continuous MIDI/OSC controls
+    /// (`120 msgs/sec`, burst `64` per matched rule key, max `512` buckets with TTL eviction).
     pub fn check_and_record(&mut self, key: &str, now: Instant) -> bool {
+        if !self.buckets.contains_key(key) && self.buckets.len() >= Self::MAX_BUCKETS {
+            self.buckets
+                .retain(|_, (_, last)| now.checked_duration_since(*last) < Some(Self::IDLE_EVICT));
+            if self.buckets.len() >= Self::MAX_BUCKETS
+                && let Some(oldest_key) = self
+                    .buckets
+                    .iter()
+                    .min_by_key(|(_, (_, last))| *last)
+                    .map(|(k, _)| k.clone())
+            {
+                self.buckets.remove(&oldest_key);
+            }
+        }
         let entry = self
             .buckets
             .entry(key.to_owned())
@@ -157,5 +172,25 @@ pub fn scale_normalized_control_value(function: &str, norm_0_1: f32) -> Option<f
         "setzoom" => Some(n * 10.0),
         "setfader" => Some(n),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ControlRateLimiter;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn control_rate_limiter_bounds_bucket_count_and_evicts_idle() {
+        let mut limiter = ControlRateLimiter::default();
+        let t0 = Instant::now();
+        for i in 0..1_000 {
+            assert!(limiter.check_and_record(&format!("k{i}"), t0));
+        }
+        assert!(limiter.buckets.len() <= ControlRateLimiter::MAX_BUCKETS);
+
+        let t1 = t0 + Duration::from_secs(11);
+        assert!(limiter.check_and_record("fresh", t1));
+        assert_eq!(limiter.buckets.len(), 1);
     }
 }

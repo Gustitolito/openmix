@@ -604,6 +604,19 @@ function renderOutputs() {
 }
 let macroRuntime = { running_macro_ids: [], active_run_count: 0 };
 let macroPollTimer = null;
+let macroRequest = null;
+function scheduleMacroPoll(delayMs) {
+  clearTimeout(macroPollTimer);
+  macroPollTimer = null;
+  if (!online() || !(studio?.automation?.macros?.length)) return;
+  macroPollTimer = setTimeout(refreshMacros, delayMs);
+}
+function clearMacroState() {
+  clearTimeout(macroPollTimer);
+  macroPollTimer = null;
+  macroRequest = null;
+  macroRuntime = { running_macro_ids: [], active_run_count: 0 };
+}
 function renderMacros() {
   const deck = $('macros-deck');
   const list = $('macros-list');
@@ -611,8 +624,7 @@ function renderMacros() {
   deck.hidden = saved.length === 0;
   if (saved.length === 0) {
     list.replaceChildren();
-    clearTimeout(macroPollTimer);
-    macroPollTimer = null;
+    clearMacroState();
     return;
   }
   const running = new Set(macroRuntime?.running_macro_ids ?? []);
@@ -639,18 +651,25 @@ function renderMacros() {
   list.replaceChildren(fragment);
 }
 async function refreshMacros() {
-  if (!online() || !(studio?.automation?.macros?.length)) return;
+  if (!online() || !(studio?.automation?.macros?.length) || macroRequest) return;
+  const current = epoch;
+  const currentSocket = socket;
+  const token = {};
+  macroRequest = token;
   try {
     const response = await api('/api/v1/macros');
     if (!response.ok) return;
     const data = await response.json();
+    if (current !== epoch || socket !== currentSocket || !online()) return;
     macroRuntime = data.runtime ?? { running_macro_ids: [], active_run_count: 0 };
     renderMacros();
-    clearTimeout(macroPollTimer);
-    if ((macroRuntime.active_run_count ?? 0) > 0 && online()) {
-      macroPollTimer = setTimeout(refreshMacros, 400);
-    }
-  } catch {}
+    const active = (macroRuntime.active_run_count ?? 0) > 0;
+    scheduleMacroPoll(active ? 400 : 2000);
+  } catch {
+    if (current === epoch && socket === currentSocket && online()) scheduleMacroPoll(2000);
+  } finally {
+    if (macroRequest === token) macroRequest = null;
+  }
 }
 function renderCaptions() {
   const available = Boolean(studio?.captions) || Boolean(studio?.capabilities?.includes?.('live_captions'));
@@ -1438,6 +1457,12 @@ function renderSnapshot() {
   $('empty').hidden = !studio || ordered.length > 0;
   renderOutputs();
   renderCaptions();
+  renderMacros();
+  if (online() && (studio?.automation?.macros?.length ?? 0) > 0) {
+    if (!macroPollTimer && !macroRequest) refreshMacros();
+  } else {
+    clearMacroState();
+  }
   renderSwitcher();
   renderMeters();
 }
@@ -1684,6 +1709,7 @@ function stop() {
   rundownRequest = undefined;
   rundownBarrier += 1;
   rundownRevision = -1;
+  clearMacroState();
   const oldSocket = socket;
   socket = undefined;
   oldSocket?.close();
@@ -1717,6 +1743,8 @@ function retry(current) {
   renderPtz();
   renderRundown();
   renderVirtualCamera();
+  clearMacroState();
+  renderMacros();
   for (const strip of strips.values()) {
     strip.dragging = null;
     strip.committing = null;
@@ -1785,6 +1813,7 @@ async function connect(current) {
       refreshing = refreshNeeded = false;
       rundownRequest = undefined;
       rundownBarrier += 1;
+      clearMacroState();
       retry(current);
     };
   } catch {
@@ -1833,6 +1862,8 @@ function localize() {
   renderPtz();
   renderRundown();
   renderVirtualCamera();
+  clearMacroState();
+  renderMacros();
   renderCaptions();
   renderMacros();
   for (const strip of strips.values()) {

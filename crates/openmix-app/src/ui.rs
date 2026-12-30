@@ -624,10 +624,12 @@ impl UiBackend for AppUiBackend {
 
     fn midi_osc_status(&self) -> MidiOscStatusView {
         let inv = self.shortcuts.midi_devices();
+        let apply = self.shortcuts.backend_apply_status();
         let last_midi = self
             .shortcuts
             .last_midi_inbound()
             .map(|ev| MidiInboundView {
+                seq: ev.seq,
                 device: ev.device,
                 channel: ev.channel,
                 kind: ev.kind.into(),
@@ -635,6 +637,7 @@ impl UiBackend for AppUiBackend {
                 value: ev.value,
             });
         let last_osc = self.shortcuts.last_osc_inbound().map(|ev| OscInboundView {
+            seq: ev.seq,
             source: ev.source,
             address: ev.address,
             value_display: ev.value.map(|v| format!("{v:.3}")),
@@ -649,6 +652,10 @@ impl UiBackend for AppUiBackend {
             osc_bound_addr: self.shortcuts.osc_bound_addr().map(|a| a.to_string()),
             last_midi,
             last_osc,
+            desired_revision: apply.desired_revision,
+            applied_revision: apply.applied_revision,
+            osc_error: apply.osc_error,
+            midi_error: apply.midi_error,
         }
     }
 

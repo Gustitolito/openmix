@@ -1859,13 +1859,45 @@
       },
       "additionalProperties": false
     },
+    "InputTarget": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": ["Active", "Preview"]
+        },
+        {
+          "type": "object",
+          "properties": {"Id": {"$ref": "#/$defs/InputId"}},
+          "required": ["Id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"Slot": {"type": "integer", "minimum": 1}},
+          "required": ["Slot"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"Title": {"type": "string"}},
+          "required": ["Title"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"Dynamic": {"type": "string", "enum": ["Slot1", "Slot2", "Slot3", "Slot4"]}},
+          "required": ["Dynamic"],
+          "additionalProperties": false
+        }
+      ]
+    },
     "MacroDefinition": {
       "type": "object",
       "properties": {
         "id": {"type": "string", "format": "uuid"},
         "name": {"type": "string", "minLength": 1, "maxLength": 64},
         "description": {"type": "string", "maxLength": 256},
-        "category": {"type": "string"},
+        "category": {"$ref": "#/$defs/InputCategory"},
         "allow_concurrent": {"type": "boolean"},
         "steps": {
           "type": "array",
@@ -1882,9 +1914,219 @@
         "enabled": {"type": "boolean"},
         "label": {"type": "string", "maxLength": 64},
         "continue_on_error": {"type": "boolean"},
-        "kind": {"type": "object"}
+        "kind": {"$ref": "#/$defs/MacroStepKind"}
       },
       "required": ["kind"],
+      "additionalProperties": false
+    },
+    "MacroStepKind": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "Function": {
+              "type": "object",
+              "properties": {
+                "function": {"type": "string", "minLength": 1, "maxLength": 64},
+                "target": {"$ref": "#/$defs/InputTarget"},
+                "value": {"type": "string", "maxLength": 1024},
+                "duration_ms": {"type": "integer", "minimum": 0, "maximum": 30000},
+                "selected_name": {"type": "string", "maxLength": 64},
+                "selected_index": {"type": "integer"},
+                "mix": {"$ref": "#/$defs/MixId"},
+                "channel": {"type": "integer", "minimum": 0, "maximum": 255}
+              },
+              "required": ["function"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["Function"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Wait": {
+              "type": "object",
+              "properties": {
+                "duration_ms": {"type": "integer", "minimum": 0, "maximum": 60000}
+              },
+              "required": ["duration_ms"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["Wait"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "PersistedKeyModifiers": {
+      "type": "object",
+      "properties": {
+        "ctrl": {"type": "boolean"},
+        "alt": {"type": "boolean"},
+        "shift": {"type": "boolean"},
+        "meta": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "PersistedMidiMessageKind": {
+      "type": "string",
+      "enum": ["NoteOn", "NoteOff", "ControlChange", "PitchBend"]
+    },
+    "PersistedInputTriggerKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": ["OnTransitionIn", "OnTransitionOut", "OnOverlayIn", "OnOverlayOut", "OnCompletion", "OnSourceConnected", "OnSourceDisconnected"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "OnAudioThresholdDb": {
+              "type": "object",
+              "properties": {
+                "threshold_centi_db": {"type": "integer"}
+              },
+              "required": ["threshold_centi_db"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["OnAudioThresholdDb"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "PersistedTriggerSource": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "Keyboard": {
+              "type": "object",
+              "properties": {
+                "key": {"type": "string", "minLength": 1, "maxLength": 64},
+                "modifiers": {"$ref": "#/$defs/PersistedKeyModifiers"},
+                "global": {"type": "boolean"}
+              },
+              "required": ["key"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["Keyboard"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Http": {
+              "type": "object",
+              "properties": {
+                "endpoint_tag": {"type": "string", "minLength": 1, "maxLength": 64}
+              },
+              "required": ["endpoint_tag"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["Http"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Tcp": {
+              "type": "object",
+              "properties": {
+                "command_tag": {"type": "string", "minLength": 1, "maxLength": 64}
+              },
+              "required": ["command_tag"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["Tcp"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "WebSocket": {
+              "type": "object",
+              "properties": {
+                "client_tag": {"type": "string", "minLength": 1, "maxLength": 64}
+              },
+              "required": ["client_tag"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["WebSocket"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Midi": {
+              "type": "object",
+              "properties": {
+                "device": {"type": "string", "maxLength": 128},
+                "channel": {"type": "integer", "minimum": 1, "maximum": 16},
+                "kind": {"$ref": "#/$defs/PersistedMidiMessageKind"},
+                "number": {"type": "integer", "minimum": 0, "maximum": 127},
+                "value_match": {"type": "integer", "minimum": 0, "maximum": 127}
+              },
+              "required": ["channel", "kind", "number"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["Midi"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Osc": {
+              "type": "object",
+              "properties": {
+                "address": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^/[!-~]+$"}
+              },
+              "required": ["address"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["Osc"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "InputEvent": {
+              "type": "object",
+              "properties": {
+                "input": {"$ref": "#/$defs/InputId"},
+                "kind": {"$ref": "#/$defs/PersistedInputTriggerKind"}
+              },
+              "required": ["input", "kind"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["InputEvent"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "PersistedShortcutAction": {
+      "type": "object",
+      "properties": {
+        "function": {"type": "string", "minLength": 1, "maxLength": 64},
+        "target": {"$ref": "#/$defs/InputTarget"},
+        "value": {"type": "string", "maxLength": 1024},
+        "duration_ms": {"type": "integer", "minimum": 0, "maximum": 30000},
+        "selected_name": {"type": "string", "maxLength": 64},
+        "selected_index": {"type": "integer"},
+        "mix": {"$ref": "#/$defs/MixId"},
+        "channel": {"type": "integer", "minimum": 0, "maximum": 255},
+        "delay_ms": {"type": "integer", "minimum": 0, "maximum": 60000}
+      },
+      "required": ["function"],
       "additionalProperties": false
     },
     "PersistedShortcutRule": {
@@ -1893,19 +2135,85 @@
         "id": {"type": "string", "format": "uuid"},
         "title": {"type": "string", "maxLength": 64},
         "enabled": {"type": "boolean"},
-        "trigger": {"type": "object"},
-        "action": {"type": "object"}
+        "trigger": {"$ref": "#/$defs/PersistedTriggerSource"},
+        "action": {"$ref": "#/$defs/PersistedShortcutAction"}
       },
       "required": ["id", "trigger", "action"],
       "additionalProperties": false
+    },
+    "PersistedActivatorKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": ["InputProgram", "InputPreview", "InputPlaying", "InputAudio", "InputAudioAuto", "InputSolo", "FadeToBlack", "Recording", "Streaming", "External", "IsoRecording", "Fullscreen", "MasterAudio", "InputVolume"]
+        },
+        {
+          "type": "object",
+          "properties": {"OverlayActive": {"$ref": "#/$defs/OverlayChannel"}},
+          "required": ["OverlayActive"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"BusAudio": {"$ref": "#/$defs/AudioBusId"}},
+          "required": ["BusAudio"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"BusVolume": {"$ref": "#/$defs/AudioBusId"}},
+          "required": ["BusVolume"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "PersistedActivatorTarget": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "MidiOut": {
+              "type": "object",
+              "properties": {
+                "device": {"type": "string", "maxLength": 128},
+                "channel": {"type": "integer", "minimum": 1, "maximum": 16},
+                "kind": {"$ref": "#/$defs/PersistedMidiMessageKind"},
+                "number": {"type": "integer", "minimum": 0, "maximum": 127},
+                "on_value": {"type": "integer", "minimum": 0, "maximum": 127},
+                "off_value": {"type": "integer", "minimum": 0, "maximum": 127}
+              },
+              "required": ["channel", "kind", "number", "on_value", "off_value"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["MidiOut"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "OscOut": {
+              "type": "object",
+              "properties": {
+                "target_addr": {"type": "string", "minLength": 1},
+                "address": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^/[!-~]+$"}
+              },
+              "required": ["target_addr", "address"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["OscOut"],
+          "additionalProperties": false
+        }
+      ]
     },
     "PersistedActivatorRule": {
       "type": "object",
       "properties": {
         "id": {"type": "string", "format": "uuid"},
-        "kind": {"oneOf": [{"type": "string"}, {"type": "object"}]},
-        "input": {"type": "string", "format": "uuid"},
-        "target": {"type": "object"}
+        "kind": {"$ref": "#/$defs/PersistedActivatorKind"},
+        "input": {"$ref": "#/$defs/InputId"},
+        "target": {"$ref": "#/$defs/PersistedActivatorTarget"}
       },
       "required": ["id", "kind", "target"],
       "additionalProperties": false
@@ -1915,7 +2223,12 @@
       "properties": {
         "osc_enabled": {"type": "boolean"},
         "osc_listen_host": {"type": "string"},
-        "osc_listen_port": {"type": "integer", "minimum": 0, "maximum": 65535},
+        "osc_listen_port": {
+          "oneOf": [
+            {"const": 0},
+            {"type": "integer", "minimum": 1024, "maximum": 65535}
+          ]
+        },
         "allow_remote_osc": {"type": "boolean"},
         "midi_enabled": {"type": "boolean"},
         "midi_input_device": {"type": "string", "maxLength": 128},

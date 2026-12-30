@@ -2226,6 +2226,8 @@ async fn api_18_midi_osc_and_feedback() {
             kind: MidiMessageKind::ControlChange,
             number: 7,
             value: 64,
+            seq: 1,
+            generation: 0,
         })
         .await
         .unwrap();
@@ -2235,6 +2237,8 @@ async fn api_18_midi_osc_and_feedback() {
             source: server.tcp_addr,
             address: "/openmix/cut".into(),
             value: None,
+            seq: 1,
+            generation: 0,
         })
         .await
         .unwrap();

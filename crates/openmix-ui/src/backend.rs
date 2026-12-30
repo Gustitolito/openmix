@@ -573,6 +573,7 @@ pub struct MidiDeviceInventoryView {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MidiInboundView {
+    pub seq: u64,
     pub device: String,
     pub channel: u8,
     pub kind: openmix_core::PersistedMidiMessageKind,
@@ -582,6 +583,7 @@ pub struct MidiInboundView {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OscInboundView {
+    pub seq: u64,
     pub source: String,
     pub address: String,
     pub value_display: Option<String>,
@@ -593,4 +595,8 @@ pub struct MidiOscStatusView {
     pub osc_bound_addr: Option<String>,
     pub last_midi: Option<MidiInboundView>,
     pub last_osc: Option<OscInboundView>,
+    pub desired_revision: u64,
+    pub applied_revision: Option<u64>,
+    pub osc_error: Option<String>,
+    pub midi_error: Option<String>,
 }

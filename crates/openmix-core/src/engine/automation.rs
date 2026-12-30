@@ -48,6 +48,24 @@ impl StudioEngine {
 
     fn upsert_macro(&mut self, macro_def: MacroDefinition, tx: &mut Tx) -> Result<(), CoreError> {
         macro_def.validate()?;
+        if self
+            .state
+            .automation
+            .shortcuts
+            .iter()
+            .any(|item| item.id == macro_def.id)
+            || self
+                .state
+                .automation
+                .activators
+                .iter()
+                .any(|item| item.id == macro_def.id)
+        {
+            return Err(CoreError::InvalidParameter {
+                field: "automation.macros.id",
+                detail: "duplicate automation id across macros/shortcuts/activators".into(),
+            });
+        }
         let macros = &mut self.state.automation.macros;
         if let Some(existing) = macros.iter_mut().find(|item| item.id == macro_def.id) {
             if *existing != macro_def {
@@ -88,6 +106,24 @@ impl StudioEngine {
         if let PersistedTriggerSource::InputEvent { input, .. } = rule.trigger {
             self.require_input(input)?;
         }
+        if self
+            .state
+            .automation
+            .macros
+            .iter()
+            .any(|item| item.id == rule.id)
+            || self
+                .state
+                .automation
+                .activators
+                .iter()
+                .any(|item| item.id == rule.id)
+        {
+            return Err(CoreError::InvalidParameter {
+                field: "automation.shortcuts.id",
+                detail: "duplicate automation id across macros/shortcuts/activators".into(),
+            });
+        }
         let shortcuts = &mut self.state.automation.shortcuts;
         if let Some(existing) = shortcuts.iter_mut().find(|item| item.id == rule.id) {
             if *existing != rule {
@@ -127,6 +163,24 @@ impl StudioEngine {
         rule.validate(self.state.automation.midi_osc.allow_remote_osc)?;
         if let Some(input) = rule.input {
             self.require_input(input)?;
+        }
+        if self
+            .state
+            .automation
+            .macros
+            .iter()
+            .any(|item| item.id == rule.id)
+            || self
+                .state
+                .automation
+                .shortcuts
+                .iter()
+                .any(|item| item.id == rule.id)
+        {
+            return Err(CoreError::InvalidParameter {
+                field: "automation.activators.id",
+                detail: "duplicate automation id across macros/shortcuts/activators".into(),
+            });
         }
         let activators = &mut self.state.automation.activators;
         if let Some(existing) = activators.iter_mut().find(|item| item.id == rule.id) {

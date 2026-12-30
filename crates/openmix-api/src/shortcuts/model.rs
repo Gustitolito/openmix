@@ -16,8 +16,21 @@ pub struct MidiDeviceInventory {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BackendApplyStatus {
+    pub desired_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub osc_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MidiInboundSummary {
+    #[serde(default)]
+    pub seq: u64,
     pub device: String,
     pub channel: u8,
     pub kind: MidiMessageKind,
@@ -28,6 +41,7 @@ pub struct MidiInboundSummary {
 impl From<MidiInboundEvent> for MidiInboundSummary {
     fn from(event: MidiInboundEvent) -> Self {
         Self {
+            seq: event.seq,
             device: event.device,
             channel: event.channel,
             kind: event.kind,
@@ -39,6 +53,8 @@ impl From<MidiInboundEvent> for MidiInboundSummary {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OscInboundSummary {
+    #[serde(default)]
+    pub seq: u64,
     pub source: String,
     pub address: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,6 +64,7 @@ pub struct OscInboundSummary {
 impl From<OscInboundEvent> for OscInboundSummary {
     fn from(event: OscInboundEvent) -> Self {
         Self {
+            seq: event.seq,
             source: event.source.to_string(),
             address: event.address,
             value: event.value,
@@ -89,6 +106,10 @@ pub trait MidiBackend: Send + Sync + std::fmt::Debug {
     fn last_inbound(&self) -> Option<MidiInboundEvent> {
         None
     }
+    fn generation(&self) -> u64 {
+        0
+    }
+    fn shutdown(&self) {}
 }
 
 pub trait OscBackend: Send + Sync + std::fmt::Debug {
@@ -97,12 +118,23 @@ pub trait OscBackend: Send + Sync + std::fmt::Debug {
     fn reconfigure(&self, _settings: &MidiOscSettings) -> Result<(), String> {
         Ok(())
     }
+    fn reconfigure_async<'a>(
+        &'a self,
+        settings: &'a MidiOscSettings,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        let res = self.reconfigure(settings);
+        Box::pin(async move { res })
+    }
     fn bound_addr(&self) -> Option<std::net::SocketAddr> {
         None
     }
     fn last_inbound(&self) -> Option<OscInboundEvent> {
         None
     }
+    fn generation(&self) -> u64 {
+        0
+    }
+    fn shutdown(&self) {}
 }
 
 // --- Lossless conversions with openmix-core::automation ---
@@ -613,6 +645,8 @@ pub struct MidiInboundEvent {
     pub kind: MidiMessageKind,
     pub number: u8, // 0..=127
     pub value: u8,  // 0..=127 (or 14-bit scaled to 0..=127)
+    pub seq: u64,
+    pub generation: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -620,4 +654,6 @@ pub struct OscInboundEvent {
     pub source: std::net::SocketAddr,
     pub address: String,
     pub value: Option<f32>,
+    pub seq: u64,
+    pub generation: u64,
 }

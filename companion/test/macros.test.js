@@ -14,8 +14,8 @@ async function connect(t, { capable = true, runningIds = [] } = {}) {
 	const studio = new MockOpenMixStudio({ capabilities })
 	studio.snapshot.automation = {
 		macros: [{ id: MACRO_ID, name: 'Go Live', category: 'Red', steps: [] }],
-		running_macro_ids: runningIds,
 	}
+	studio.runningMacroIds = [...runningIds]
 	await studio.start()
 	t.after(() => studio.stop())
 	const host = new TestCompanionHost()
@@ -28,7 +28,7 @@ async function connect(t, { capable = true, runningIds = [] } = {}) {
 		authMode: 'none',
 	})
 	assert.equal(host.currentStatus, STATUS.Ok)
-	return { studio, host }
+	return { studio, host, controller }
 }
 
 test('macro actions dispatch RunMacro, StopMacro, and StopAllMacros', async (t) => {
@@ -56,18 +56,28 @@ test('macro actions dispatch RunMacro, StopMacro, and StopAllMacros', async (t) 
 	})
 })
 
-test('macro feedback, variable, and presets reflect running state', async (t) => {
-	const idle = await connect(t, { runningIds: [] })
-	assert.equal(idle.host.evalFeedback('macro_running', { macro: MACRO_ID }), false)
-	assert.equal(idle.host.evalFeedback('macro_running', { macro: '' }), false)
-	assert.equal(idle.host.variableValues.macros_running_count, '0')
-	assert.ok(idle.host.presets.macro_stop_all)
-	assert.ok(idle.host.presets[`macro_run_${MACRO_ID}`])
+test('macro feedback, variable, and presets reflect live /api/v1/macros runtime independent of /state ETag', async (t) => {
+	const { studio, host, controller } = await connect(t, { runningIds: [] })
+	assert.equal(host.evalFeedback('macro_running', { macro: MACRO_ID }), false)
+	assert.equal(host.evalFeedback('macro_running', { macro: '' }), false)
+	assert.equal(host.variableValues.macros_running_count, '0')
+	assert.ok(host.presets.macro_stop_all)
+	assert.ok(host.presets[`macro_run_${MACRO_ID}`])
 
-	const running = await connect(t, { runningIds: [MACRO_ID] })
-	assert.equal(running.host.evalFeedback('macro_running', { macro: MACRO_ID }), true)
-	assert.equal(running.host.evalFeedback('macro_running', { macro: '' }), true)
-	assert.equal(running.host.variableValues.macros_running_count, '1')
+	// Change runtime status without bumping snapshot.revision (ETag returns 304)
+	studio.runningMacroIds = [MACRO_ID]
+	await controller.refreshStateConditional({ includeDiagnostics: false })
+	assert.equal(host.evalFeedback('macro_running', { macro: MACRO_ID }), true)
+	assert.equal(host.evalFeedback('macro_running', { macro: '' }), true)
+	assert.equal(host.variableValues.macros_running_count, '1')
+
+	// Removing automation from snapshot clears obsolete macros and runningIds
+	studio.snapshot.revision++
+	delete studio.snapshot.automation
+	await controller.refreshStateConditional({ includeDiagnostics: false })
+	assert.equal(controller.state.macros.list.length, 0)
+	assert.equal(controller.state.macros.runningIds.size, 0)
+	assert.equal(host.variableValues.macros_running_count, '0')
 })
 
 test('servers without the macros capability expose no macro controls', async (t) => {

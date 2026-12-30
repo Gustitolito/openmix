@@ -437,3 +437,82 @@ fn preset_saved_toast_renders_horizontally_without_narrow_column_collapse() {
         "toast {label:?} collapsed into narrow column: {rect:?}"
     );
 }
+
+#[test]
+fn automation_dialog_renders_all_tabs_across_locales_and_preserves_target() {
+    use crate::dialogs::AutomationTab;
+    use openmix_core::{
+        InputTarget, MixId, PersistedKeyModifiers, PersistedShortcutAction, PersistedShortcutRule,
+        PersistedTriggerSource, SlotNumber,
+    };
+
+    for locale in [Locale::En, Locale::PtBr, Locale::Es] {
+        let mut h = Harness::new(2);
+        h.app.select_language(Some(locale));
+        h.size = vec2(1280.0, 800.0);
+        h.app.state.open_modal = Some(ActiveModal::ShortcutsAndTriggers);
+
+        for tab in [
+            AutomationTab::Macros,
+            AutomationTab::Shortcuts,
+            AutomationTab::Activators,
+            AutomationTab::MidiOsc,
+        ] {
+            h.app.automation.tab = tab;
+            scaled_frame(&mut h, 1.0, vec![]);
+        }
+
+        // Verify all 4 tab labels are visible in this locale.
+        let tabs = with_locale(locale, false, || {
+            [
+                tr(Message::MacrosTabTitle).to_owned(),
+                tr(Message::MacrosTabShortcuts).to_owned(),
+                tr(Message::MacrosTabActivators).to_owned(),
+                tr(Message::MacrosTabMidiOsc).to_owned(),
+            ]
+        });
+        for label in &tabs {
+            let found = h
+                .output
+                .shapes
+                .iter()
+                .rev()
+                .any(|item| visible_text(&item.shape, label).is_some());
+            assert!(found, "locale {locale:?}: missing tab label {label:?}");
+        }
+
+        // M7: opening a shortcut with InputTarget::Slot preserves it without user edits.
+        h.app.automation.tab = AutomationTab::Shortcuts;
+        h.app.automation.shortcut_edit = Some(PersistedShortcutRule {
+            id: uuid::Uuid::new_v4(),
+            title: "Slot Shortcut".into(),
+            enabled: true,
+            trigger: PersistedTriggerSource::Keyboard {
+                key: "F1".into(),
+                modifiers: PersistedKeyModifiers::default(),
+                global: false,
+            },
+            action: PersistedShortcutAction {
+                function: "CutDirect".into(),
+                target: Some(InputTarget::Slot(SlotNumber::new(2).unwrap())),
+                value: String::new(),
+                duration_ms: 0,
+                selected_name: None,
+                selected_index: None,
+                mix: MixId::Main,
+                channel: None,
+                delay_ms: 0,
+            },
+        });
+        scaled_frame(&mut h, 1.0, vec![]);
+        assert_eq!(
+            h.app
+                .automation
+                .shortcut_edit
+                .as_ref()
+                .and_then(|r| r.action.target.clone()),
+            Some(InputTarget::Slot(SlotNumber::new(2).unwrap())),
+            "locale {locale:?}: InputTarget::Slot must be preserved"
+        );
+    }
+}

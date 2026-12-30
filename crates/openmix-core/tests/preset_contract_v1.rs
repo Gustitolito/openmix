@@ -584,4 +584,89 @@ fn v160_automation_round_trips_in_both_formats_and_validates_bounds() {
     );
     assert_eq!(engine.snapshot().automation.shortcuts.len(), 1);
     assert_eq!(engine.snapshot().automation.activators.len(), 1);
+
+    // Cross-collection UUID collision rejected in both validate() and incremental upserts (M10).
+    let shared_id = uuid::Uuid::new_v4();
+    let mut engine = common::engine();
+    common::apply(
+        &mut engine,
+        CoreCommand::UpsertMacro {
+            macro_def: MacroDefinition {
+                id: shared_id,
+                name: "M1".into(),
+                description: String::new(),
+                category: InputCategory::None,
+                allow_concurrent: false,
+                steps: Vec::new(),
+            },
+        },
+    );
+    assert!(
+        engine
+            .apply(CoreCommand::UpsertAutomationShortcut {
+                rule: PersistedShortcutRule {
+                    id: shared_id,
+                    title: "Dup".into(),
+                    enabled: true,
+                    trigger: PersistedTriggerSource::Osc {
+                        address: "/dup".into()
+                    },
+                    action: PersistedShortcutAction {
+                        function: "Cut".into(),
+                        target: None,
+                        value: String::new(),
+                        duration_ms: 0,
+                        selected_name: None,
+                        selected_index: None,
+                        mix: MixId::Main,
+                        channel: None,
+                        delay_ms: 0,
+                    },
+                },
+            })
+            .is_err()
+    );
+    assert!(
+        engine
+            .apply(CoreCommand::UpsertAutomationActivator {
+                rule: PersistedActivatorRule {
+                    id: shared_id,
+                    kind: PersistedActivatorKind::Recording,
+                    input: None,
+                    target: PersistedActivatorTarget::OscOut {
+                        target_addr: "127.0.0.1:9005".into(),
+                        address: "/dup".into(),
+                    },
+                },
+            })
+            .is_err()
+    );
+
+    // Undo / Redo restores automation and emits AutomationUpdated.
+    let undo_out = common::apply(&mut engine, CoreCommand::Undo);
+    assert_eq!(engine.snapshot().automation.macros, []);
+    assert!(
+        undo_out
+            .events
+            .iter()
+            .any(|e| matches!(e.kind, openmix_core::StudioEventKind::AutomationUpdated))
+    );
+    let redo_out = common::apply(&mut engine, CoreCommand::Redo);
+    assert_eq!(engine.snapshot().automation.macros.len(), 1);
+    assert!(
+        redo_out
+            .events
+            .iter()
+            .any(|e| matches!(e.kind, openmix_core::StudioEventKind::AutomationUpdated))
+    );
+
+    // Default keyboard modifiers and global=false are omitted (L1).
+    let kb_json = serde_json::to_string(&PersistedTriggerSource::Keyboard {
+        key: "Space".into(),
+        modifiers: PersistedKeyModifiers::default(),
+        global: false,
+    })
+    .unwrap();
+    assert!(!kb_json.contains("modifiers"));
+    assert!(!kb_json.contains("global"));
 }

@@ -38,11 +38,12 @@ pub(super) fn routes() -> Router<Arc<ServerState>> {
         .route("/api/v1/automation/midi/rescan", post(rescan_midi))
 }
 
-fn sync_now(state: &ServerState) {
+async fn sync_now(state: &ServerState) {
     let snapshot = state.dispatcher().sink().snapshot();
     state
         .shortcuts
-        .sync_from_automation(&snapshot.automation, snapshot.revision, false);
+        .sync_from_automation_async(&snapshot.automation, snapshot.revision, false)
+        .await;
 }
 
 #[derive(Deserialize)]
@@ -91,7 +92,7 @@ async fn upsert_macro(State(state): State<Arc<ServerState>>, request: Request) -
             .dispatcher()
             .execute_core(CoreCommand::UpsertMacro { macro_def })
             .await?;
-        sync_now(&state);
+        sync_now(&state).await;
         Ok::<_, ApiError>((id, outcome))
     }
     .await;
@@ -131,14 +132,13 @@ async fn delete_macro(State(state): State<Arc<ServerState>>, Path(id): Path<Stri
             None,
         );
     }
-    let _ = state.shortcuts.stop_macro(id);
     match state
         .dispatcher()
         .execute_core(CoreCommand::RemoveMacro { id })
         .await
     {
         Ok(_) => {
-            sync_now(&state);
+            sync_now(&state).await;
             StatusCode::NO_CONTENT.into_response()
         }
         Err(err) => error(&err, HttpErrorMode::StrictSemantic, true),
@@ -153,7 +153,7 @@ async fn run_macro(State(state): State<Arc<ServerState>>, Path(id): Path<String>
             true,
         );
     };
-    sync_now(&state);
+    sync_now(&state).await;
     match state.shortcuts.run_macro(id) {
         Ok(()) => Json(json!({
             "ok": true,
@@ -221,7 +221,7 @@ async fn upsert_activator(State(state): State<Arc<ServerState>>, request: Reques
             .dispatcher()
             .execute_core(CoreCommand::UpsertAutomationActivator { rule: rule.clone() })
             .await?;
-        sync_now(&state);
+        sync_now(&state).await;
         Ok::<_, ApiError>((rule, outcome))
     }
     .await;
@@ -271,7 +271,7 @@ async fn delete_activator(
         .await
     {
         Ok(_) => {
-            sync_now(&state);
+            sync_now(&state).await;
             StatusCode::NO_CONTENT.into_response()
         }
         Err(err) => error(&err, HttpErrorMode::StrictSemantic, true),
@@ -288,6 +288,7 @@ async fn get_midi_osc(State(state): State<Arc<ServerState>>) -> Response {
             "osc_bound_addr": state.shortcuts.osc_bound_addr().map(|a| a.to_string()),
             "last_midi": state.shortcuts.last_midi_inbound(),
             "last_osc": state.shortcuts.last_osc_inbound(),
+            "backend_status": state.shortcuts.backend_apply_status(),
         })),
     )
         .into_response()
@@ -303,7 +304,7 @@ async fn set_midi_osc(State(state): State<Arc<ServerState>>, request: Request) -
             .dispatcher()
             .execute_core(CoreCommand::SetMidiOscSettings { settings })
             .await?;
-        sync_now(&state);
+        sync_now(&state).await;
         Ok::<_, ApiError>(outcome)
     }
     .await;
@@ -317,6 +318,7 @@ async fn set_midi_osc(State(state): State<Arc<ServerState>>, request: Request) -
                 "settings": snapshot.automation.midi_osc,
                 "midi_devices": state.shortcuts.midi_devices(),
                 "osc_bound_addr": state.shortcuts.osc_bound_addr().map(|a| a.to_string()),
+                "backend_status": state.shortcuts.backend_apply_status(),
             }))
             .into_response()
         }
@@ -365,7 +367,7 @@ pub(super) async fn upsert_shortcut(
             .dispatcher()
             .execute_core(CoreCommand::UpsertAutomationShortcut { rule: persisted })
             .await?;
-        sync_now(&state);
+        sync_now(&state).await;
         Ok::<_, ApiError>(rule)
     }
     .await;
@@ -408,7 +410,7 @@ pub(super) async fn delete_shortcut(
         .await
     {
         Ok(_) => {
-            sync_now(&state);
+            sync_now(&state).await;
             StatusCode::NO_CONTENT.into_response()
         }
         Err(err) => error(&err, HttpErrorMode::StrictSemantic, true),

@@ -142,6 +142,10 @@ async fn version_and_health_preserve_auth_and_advertise_the_contract() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "contract test checks state cache, errors, catalog, and Track B additive routes"
+)]
 async fn state_cache_errors_and_catalog_keep_their_wire_shape() {
     let fixture = Fixture::start().await;
     let addr = fixture.server.http_addr;
@@ -231,9 +235,24 @@ async fn state_cache_errors_and_catalog_keep_their_wire_shape() {
         "RedoConfig",
         "ReplaySetQuadView",
         "ReplayToggleQuadView",
+        "RunMacro",
+        "StopMacro",
+        "StopAllMacros",
     ] {
-        assert!(names.contains(name));
+        assert!(names.contains(name), "missing function {name}");
     }
+    for route in [
+        "/api/v1/macros",
+        "/api/v1/activators",
+        "/api/v1/automation/midi-osc",
+    ] {
+        let resp = http(addr, "GET", route, AUTH, "").await;
+        assert_eq!(resp.status(), 200, "route {route}");
+        assert_eq!(resp.header(VERSION_HEADER), Some("1"), "route {route}");
+    }
+    let rescan = http(addr, "POST", "/api/v1/automation/midi/rescan", AUTH, "").await;
+    assert_eq!(rescan.status(), 200);
+    assert_eq!(rescan.header(VERSION_HEADER), Some("1"));
     fixture.stop().await;
 }
 

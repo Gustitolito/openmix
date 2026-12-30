@@ -198,6 +198,8 @@ fn faders_and_mock_devices() {
         kind: MidiMessageKind::ControlChange,
         number: 7,
         value: 64,
+        seq: 1,
+        generation: 0,
     };
     let mut rx = midi.take_inbound_rx().unwrap();
     assert!(midi.take_inbound_rx().is_none());
@@ -219,6 +221,8 @@ fn faders_and_mock_devices() {
         source: addr,
         address: "/fader".into(),
         value: Some(0.5),
+        seq: 1,
+        generation: 0,
     };
     osc.inbound_sender().try_send(event.clone()).unwrap();
     assert_eq!(osc.take_inbound_rx().unwrap().try_recv().unwrap(), event);

@@ -3,14 +3,19 @@
 #![forbid(unsafe_code)]
 
 use std::{
+    future::Future,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    sync::{Arc, Mutex},
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use openmix_core::{
     MidiOscSettings, validate_osc_address, validate_osc_listen_host, validate_osc_target_addr,
 };
-use tokio::{net::UdpSocket, runtime::Handle, sync::mpsc};
+use tokio::{net::UdpSocket, runtime::Handle, sync::mpsc, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 use super::model::{OscBackend, OscInboundEvent};
@@ -38,19 +43,23 @@ fn pad4(len: usize) -> usize {
     (len + 3) & !3
 }
 
-fn push_osc_string(out: &mut Vec<u8>, s: &str) {
+fn push_osc_string(out: &mut Vec<u8>, s: &str) -> Result<(), String> {
+    if s.as_bytes().contains(&0) {
+        return Err("OSC string must not contain embedded NUL bytes".into());
+    }
     out.extend_from_slice(s.as_bytes());
     out.push(0);
     while !out.len().is_multiple_of(4) {
         out.push(0);
     }
+    Ok(())
 }
 
 /// Encodes an OSC 1.0 message into a 4-byte-aligned byte buffer.
 pub fn encode_osc_message(address: &str, args: &[OscArg]) -> Result<Vec<u8>, String> {
     validate_osc_address(address).map_err(|e| e.to_string())?;
     let mut out = Vec::with_capacity(64);
-    push_osc_string(&mut out, address);
+    push_osc_string(&mut out, address)?;
 
     let mut tags = String::with_capacity(1 + args.len());
     tags.push(',');
@@ -63,18 +72,23 @@ pub fn encode_osc_message(address: &str, args: &[OscArg]) -> Result<Vec<u8>, Str
                 tags.push('f');
             }
             OscArg::Int(_) => tags.push('i'),
-            OscArg::String(_) => tags.push('s'),
+            OscArg::String(s) => {
+                if s.as_bytes().contains(&0) {
+                    return Err("OSC string must not contain embedded NUL bytes".into());
+                }
+                tags.push('s');
+            }
             OscArg::Bool(true) => tags.push('T'),
             OscArg::Bool(false) => tags.push('F'),
         }
     }
-    push_osc_string(&mut out, &tags);
+    push_osc_string(&mut out, &tags)?;
 
     for arg in args {
         match arg {
             OscArg::Float(v) => out.extend_from_slice(&v.to_be_bytes()),
             OscArg::Int(v) => out.extend_from_slice(&v.to_be_bytes()),
-            OscArg::String(s) => push_osc_string(&mut out, s),
+            OscArg::String(s) => push_osc_string(&mut out, s)?,
             OscArg::Bool(_) => {}
         }
     }
@@ -115,6 +129,9 @@ fn read_osc_string<'a>(bytes: &'a [u8], cursor: &mut usize) -> Result<&'a str, S
     let padded = pad4(nul + 1);
     if padded > slice.len() {
         return Err("misaligned OSC string padding".into());
+    }
+    if slice[nul + 1..padded].iter().any(|&b| b != 0) {
+        return Err("non-zero OSC string padding byte".into());
     }
     *cursor += padded;
     Ok(text)
@@ -175,7 +192,7 @@ fn decode_inner(bytes: &[u8], depth: usize, out: &mut Vec<OscMessage>) -> Result
     let mut cursor = 0_usize;
     let address = read_osc_string(bytes, &mut cursor)?;
     validate_osc_address(address).map_err(|e| e.to_string())?;
-    if cursor >= bytes.len() {
+    if cursor == bytes.len() {
         out.push(OscMessage {
             address: address.to_owned(),
             args: Vec::new(),
@@ -217,6 +234,9 @@ fn decode_inner(bytes: &[u8], depth: usize, out: &mut Vec<OscMessage>) -> Result
             other => return Err(format!("unsupported OSC type tag '{other}'")),
         }
     }
+    if cursor != bytes.len() {
+        return Err("trailing bytes after declared OSC arguments".into());
+    }
     out.push(OscMessage {
         address: address.to_owned(),
         args,
@@ -226,9 +246,12 @@ fn decode_inner(bytes: &[u8], depth: usize, out: &mut Vec<OscMessage>) -> Result
 
 #[derive(Debug, Default)]
 struct OscRuntime {
-    bound_addr: Option<SocketAddr>,
+    enabled: bool,
     allow_remote: bool,
+    effective_bind: Option<(IpAddr, u16, bool)>,
+    bound_addr: Option<SocketAddr>,
     listener_cancel: Option<CancellationToken>,
+    listener_task: Option<JoinHandle<()>>,
     send_v4: Option<std::net::UdpSocket>,
     send_v6: Option<std::net::UdpSocket>,
     last_inbound: Option<OscInboundEvent>,
@@ -243,6 +266,9 @@ pub struct UdpOscBackend {
     inbound_tx: mpsc::Sender<OscInboundEvent>,
     inbound_rx: Mutex<Option<mpsc::Receiver<OscInboundEvent>>>,
     runtime: Arc<Mutex<OscRuntime>>,
+    generation: Arc<AtomicU64>,
+    seq: Arc<AtomicU64>,
+    reconfig_lock: tokio::sync::Mutex<()>,
 }
 
 impl UdpOscBackend {
@@ -255,6 +281,9 @@ impl UdpOscBackend {
             inbound_tx,
             inbound_rx: Mutex::new(Some(inbound_rx)),
             runtime: Arc::default(),
+            generation: Arc::new(AtomicU64::new(0)),
+            seq: Arc::new(AtomicU64::new(0)),
+            reconfig_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -287,6 +316,111 @@ impl UdpOscBackend {
             }
         }
     }
+
+    fn prepare_bind(settings: &MidiOscSettings) -> Result<(IpAddr, u16), String> {
+        settings.validate().map_err(|e| e.to_string())?;
+        let ip = validate_osc_listen_host(&settings.osc_listen_host, settings.allow_remote_osc)
+            .map_err(|e| e.to_string())?;
+        Ok((ip, settings.osc_listen_port))
+    }
+
+    fn bind_and_spawn(
+        &self,
+        ip: IpAddr,
+        port: u16,
+        allow_remote: bool,
+        expected_gen: u64,
+    ) -> Result<(), String> {
+        let bind_addr = SocketAddr::new(ip, port);
+        let std_sock = std::net::UdpSocket::bind(bind_addr)
+            .map_err(|e| format!("failed to bind OSC UDP listener on {bind_addr}: {e}"))?;
+        std_sock
+            .set_nonblocking(true)
+            .map_err(|e| format!("failed to configure OSC UDP listener: {e}"))?;
+        let bound_addr = std_sock
+            .local_addr()
+            .map_err(|e| format!("failed to read OSC local address: {e}"))?;
+
+        let _guard = self.handle.enter();
+        let socket = UdpSocket::from_std(std_sock)
+            .map_err(|e| format!("failed to register OSC UDP socket: {e}"))?;
+        let cancel = self.shutdown.child_token();
+        let task_cancel = cancel.clone();
+        let tx = self.inbound_tx.clone();
+        let runtime = self.runtime.clone();
+        let seq = self.seq.clone();
+        let generation = self.generation.clone();
+        let join = self.handle.spawn(async move {
+            let mut buf = vec![0_u8; MAX_OSC_PACKET_BYTES + 1];
+            loop {
+                tokio::select! {
+                    biased;
+                    () = task_cancel.cancelled() => break,
+                    res = socket.recv_from(&mut buf) => match res {
+                        Ok((len, source)) => {
+                            if len == 0 || len > MAX_OSC_PACKET_BYTES {
+                                continue;
+                            }
+                            if generation.load(Ordering::Acquire) != expected_gen {
+                                continue;
+                            }
+                            let Ok(messages) = decode_osc_packet(&buf[..len]) else {
+                                continue;
+                            };
+                            for msg in messages {
+                                let value = msg.args.first().and_then(|arg| match arg {
+                                    OscArg::Float(f) => Some(*f),
+                                    #[expect(clippy::cast_precision_loss, reason = "OSC integer normalized preview")]
+                                    OscArg::Int(i) => Some(*i as f32),
+                                    OscArg::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+                                    OscArg::String(_) => None,
+                                });
+                                let event_seq = seq.fetch_add(1, Ordering::Relaxed) + 1;
+                                let event = OscInboundEvent {
+                                    source,
+                                    address: msg.address,
+                                    value,
+                                    seq: event_seq,
+                                    generation: expected_gen,
+                                };
+                                runtime.lock().expect("osc runtime mutex").last_inbound = Some(event.clone());
+                                let _ = tx.try_send(event);
+                            }
+                        }
+                        Err(err) => {
+                            tracing::debug!(%err, "OSC UDP recv error");
+                        }
+                    }
+                }
+            }
+        });
+        let mut rt = self.runtime.lock().expect("osc runtime mutex");
+        rt.enabled = true;
+        rt.allow_remote = allow_remote;
+        rt.effective_bind = Some((ip, port, allow_remote));
+        rt.bound_addr = Some(bound_addr);
+        rt.listener_cancel = Some(cancel);
+        rt.listener_task = Some(join);
+        Ok(())
+    }
+
+    fn take_listener(&self) -> Option<(CancellationToken, Option<JoinHandle<()>>)> {
+        let mut rt = self.runtime.lock().expect("osc runtime mutex");
+        rt.enabled = false;
+        rt.effective_bind = None;
+        rt.bound_addr = None;
+        let cancel = rt.listener_cancel.take();
+        let task = rt.listener_task.take();
+        cancel.map(|c| (c, task))
+    }
+
+    fn effective_matches(&self, ip: IpAddr, port: u16, allow_remote: bool) -> bool {
+        let rt = self.runtime.lock().expect("osc runtime mutex");
+        rt.enabled
+            && port != 0
+            && rt.effective_bind == Some((ip, port, allow_remote))
+            && rt.listener_task.as_ref().is_some_and(|t| !t.is_finished())
+    }
 }
 
 fn is_self_loop(bound: SocketAddr, target: SocketAddr) -> bool {
@@ -295,12 +429,17 @@ fn is_self_loop(bound: SocketAddr, target: SocketAddr) -> bool {
     }
     let bound_ip = bound.ip().to_canonical();
     let target_ip = target.ip().to_canonical();
-    bound_ip == target_ip || (bound_ip.is_unspecified() && target_ip.is_loopback())
+    // For wildcard binds (0.0.0.0 / ::), conservatively block any same-port send
+    // because the listener owns that port on every local interface (M5).
+    bound_ip == target_ip || bound_ip.is_unspecified()
 }
 
 impl OscBackend for UdpOscBackend {
     fn send_osc(&self, addr: SocketAddr, path: &str, arg: f32) -> Result<(), String> {
         let mut rt = self.runtime.lock().expect("osc runtime mutex");
+        if !rt.enabled {
+            return Err("OSC transport is disabled".into());
+        }
         let canonical = validate_osc_target_addr(&addr.to_string(), rt.allow_remote)
             .map_err(|e| e.to_string())?;
         if let Some(bound) = rt.bound_addr
@@ -320,77 +459,57 @@ impl OscBackend for UdpOscBackend {
     }
 
     fn reconfigure(&self, settings: &MidiOscSettings) -> Result<(), String> {
-        settings.validate().map_err(|e| e.to_string())?;
-        let mut rt = self.runtime.lock().expect("osc runtime mutex");
-        if let Some(cancel) = rt.listener_cancel.take() {
-            cancel.cancel();
-        }
-        rt.bound_addr = None;
-        rt.allow_remote = settings.allow_remote_osc;
+        let (ip, port) = Self::prepare_bind(settings)?;
         if !settings.osc_enabled {
+            self.generation.fetch_add(1, Ordering::Release);
+            if let Some((cancel, _)) = self.take_listener() {
+                cancel.cancel();
+            }
+            self.runtime.lock().expect("osc runtime mutex").allow_remote =
+                settings.allow_remote_osc;
             return Ok(());
         }
+        if self.effective_matches(ip, port, settings.allow_remote_osc) {
+            return Ok(());
+        }
+        let expected_gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Some((cancel, _)) = self.take_listener() {
+            cancel.cancel();
+        }
+        self.bind_and_spawn(ip, port, settings.allow_remote_osc, expected_gen)
+    }
 
-        let ip = validate_osc_listen_host(&settings.osc_listen_host, settings.allow_remote_osc)
-            .map_err(|e| e.to_string())?;
-        let bind_addr = SocketAddr::new(ip, settings.osc_listen_port);
-        let std_sock = std::net::UdpSocket::bind(bind_addr)
-            .map_err(|e| format!("failed to bind OSC UDP listener on {bind_addr}: {e}"))?;
-        std_sock
-            .set_nonblocking(true)
-            .map_err(|e| format!("failed to configure OSC UDP listener: {e}"))?;
-        let bound_addr = std_sock
-            .local_addr()
-            .map_err(|e| format!("failed to read OSC local address: {e}"))?;
-
-        let _guard = self.handle.enter();
-        let socket = UdpSocket::from_std(std_sock)
-            .map_err(|e| format!("failed to register OSC UDP socket: {e}"))?;
-        let cancel = self.shutdown.child_token();
-        rt.bound_addr = Some(bound_addr);
-        rt.listener_cancel = Some(cancel.clone());
-
-        let tx = self.inbound_tx.clone();
-        let runtime = self.runtime.clone();
-        self.handle.spawn(async move {
-            let mut buf = vec![0_u8; MAX_OSC_PACKET_BYTES + 1];
-            loop {
-                tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => break,
-                    res = socket.recv_from(&mut buf) => match res {
-                        Ok((len, source)) => {
-                            if len == 0 || len > MAX_OSC_PACKET_BYTES {
-                                continue;
-                            }
-                            let Ok(messages) = decode_osc_packet(&buf[..len]) else {
-                                continue;
-                            };
-                            for msg in messages {
-                                let value = msg.args.first().and_then(|arg| match arg {
-                                    OscArg::Float(f) => Some(*f),
-                                    #[expect(clippy::cast_precision_loss, reason = "OSC integer normalized preview")]
-                                    OscArg::Int(i) => Some(*i as f32),
-                                    OscArg::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
-                                    OscArg::String(_) => None,
-                                });
-                                let event = OscInboundEvent {
-                                    source,
-                                    address: msg.address,
-                                    value,
-                                };
-                                runtime.lock().expect("osc runtime mutex").last_inbound = Some(event.clone());
-                                let _ = tx.try_send(event);
-                            }
-                        }
-                        Err(err) => {
-                            tracing::debug!(%err, "OSC UDP recv error");
-                        }
+    fn reconfigure_async<'a>(
+        &'a self,
+        settings: &'a MidiOscSettings,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            let _guard = self.reconfig_lock.lock().await;
+            let (ip, port) = Self::prepare_bind(settings)?;
+            if !settings.osc_enabled {
+                self.generation.fetch_add(1, Ordering::Release);
+                if let Some((cancel, task)) = self.take_listener() {
+                    cancel.cancel();
+                    if let Some(handle) = task {
+                        let _ = handle.await;
                     }
                 }
+                self.runtime.lock().expect("osc runtime mutex").allow_remote =
+                    settings.allow_remote_osc;
+                return Ok(());
             }
-        });
-        Ok(())
+            if self.effective_matches(ip, port, settings.allow_remote_osc) {
+                return Ok(());
+            }
+            let expected_gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+            if let Some((cancel, task)) = self.take_listener() {
+                cancel.cancel();
+                if let Some(handle) = task {
+                    let _ = handle.await;
+                }
+            }
+            self.bind_and_spawn(ip, port, settings.allow_remote_osc, expected_gen)
+        })
     }
 
     fn bound_addr(&self) -> Option<SocketAddr> {
@@ -403,6 +522,17 @@ impl OscBackend for UdpOscBackend {
             .expect("osc runtime mutex")
             .last_inbound
             .clone()
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    fn shutdown(&self) {
+        self.generation.fetch_add(1, Ordering::Release);
+        if let Some((cancel, _)) = self.take_listener() {
+            cancel.cancel();
+        }
     }
 }
 
@@ -423,7 +553,7 @@ mod tests {
         .unwrap();
         let m2 = encode_osc_message("/openmix/flag", &[OscArg::Bool(true), OscArg::Bool(false)])
             .unwrap();
-        let bundle = encode_osc_bundle(&[m1.clone(), m2.clone()]).unwrap();
+        let bundle = encode_osc_bundle(&[m1, m2]).unwrap();
         let decoded = decode_osc_packet(&bundle).unwrap();
         assert_eq!(decoded.len(), 2);
         assert_eq!(decoded[0].address, "/openmix/fader");
@@ -442,11 +572,19 @@ mod tests {
     }
 
     #[test]
-    fn codec_rejects_malformed_and_oversized_packets() {
+    fn codec_rejects_malformed_padded_trailing_and_oversized_packets() {
         // Oversized
         assert!(decode_osc_packet(&vec![0; MAX_OSC_PACKET_BYTES + 4]).is_err());
         // Unaligned
         assert!(decode_osc_packet(b"/a\0").is_err());
+        // Non-zero padding (L2)
+        assert!(decode_osc_packet(b"/a\0\x01").is_err());
+        // Trailing bytes after declared arguments (L2)
+        let mut trailing = encode_osc_message("/a", &[OscArg::Int(1)]).unwrap();
+        trailing.extend_from_slice(&[0, 0, 0, 0]);
+        assert!(decode_osc_packet(&trailing).is_err());
+        // Embedded NUL in string argument (L2)
+        assert!(encode_osc_message("/a", &[OscArg::String("x\0y".into())]).is_err());
         // Non-finite float
         let mut bad_float = b"/a\0\0,f\0\0".to_vec();
         bad_float.extend_from_slice(&f32::NAN.to_be_bytes());
@@ -460,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn loopback_and_self_loop_guards_work() {
+    fn loopback_and_wildcard_self_loop_guards_work() {
         let bound: SocketAddr = "127.0.0.1:9000".parse().unwrap();
         assert!(is_self_loop(bound, "127.0.0.1:9000".parse().unwrap()));
         assert!(is_self_loop(
@@ -468,6 +606,11 @@ mod tests {
             "[::ffff:127.0.0.1]:9000".parse().unwrap()
         ));
         assert!(!is_self_loop(bound, "127.0.0.1:9001".parse().unwrap()));
+        // Wildcard bind blocks same-port sends to LAN addresses too (M5).
+        let wildcard: SocketAddr = "0.0.0.0:9000".parse().unwrap();
+        assert!(is_self_loop(wildcard, "127.0.0.1:9000".parse().unwrap()));
+        assert!(is_self_loop(wildcard, "192.0.2.15:9000".parse().unwrap()));
+        assert!(!is_self_loop(wildcard, "192.0.2.15:9001".parse().unwrap()));
         assert!(validate_osc_listen_host("0.0.0.0", false).is_err());
         assert!(validate_osc_listen_host("::", false).is_err());
         assert!(validate_osc_listen_host("::ffff:192.0.2.1", false).is_err());

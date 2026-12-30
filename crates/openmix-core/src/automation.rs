@@ -332,10 +332,22 @@ impl MacroDefinition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PersistedKeyModifiers {
+    #[serde(default, skip_serializing_if = "is_false")]
     pub ctrl: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub alt: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub shift: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub meta: bool,
+}
+
+impl PersistedKeyModifiers {
+    /// Returns `true` when no modifier keys are set.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        !self.ctrl && !self.alt && !self.shift && !self.meta
+    }
 }
 
 /// Persisted MIDI channel-voice message type.
@@ -368,9 +380,9 @@ pub enum PersistedInputTriggerKind {
 pub enum PersistedTriggerSource {
     Keyboard {
         key: String,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "PersistedKeyModifiers::is_default")]
         modifiers: PersistedKeyModifiers,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "is_false")]
         global: bool,
     },
     Http {
@@ -711,26 +723,30 @@ impl AutomationConfig {
                 format!("at most {MAX_ACTIVATOR_RULES} activators"),
             ));
         }
-        let mut macro_ids = BTreeSet::new();
+        let mut seen_ids = BTreeSet::new();
         for macro_def in &self.macros {
-            if !macro_ids.insert(macro_def.id) {
-                return Err(invalid("automation.macros.id", "duplicate macro id"));
+            if !seen_ids.insert(macro_def.id) {
+                return Err(invalid(
+                    "automation.macros.id",
+                    "duplicate automation id across macros/shortcuts/activators",
+                ));
             }
             macro_def.validate()?;
         }
-        let mut shortcut_ids = BTreeSet::new();
         for rule in &self.shortcuts {
-            if !shortcut_ids.insert(rule.id) {
-                return Err(invalid("automation.shortcuts.id", "duplicate shortcut id"));
+            if !seen_ids.insert(rule.id) {
+                return Err(invalid(
+                    "automation.shortcuts.id",
+                    "duplicate automation id across macros/shortcuts/activators",
+                ));
             }
             rule.validate()?;
         }
-        let mut activator_ids = BTreeSet::new();
         for rule in &self.activators {
-            if !activator_ids.insert(rule.id) {
+            if !seen_ids.insert(rule.id) {
                 return Err(invalid(
                     "automation.activators.id",
-                    "duplicate activator id",
+                    "duplicate automation id across macros/shortcuts/activators",
                 ));
             }
             rule.validate(self.midi_osc.allow_remote_osc)?;

@@ -1,12 +1,16 @@
 //! Cross-platform native MIDI backend built on `midir` (feature `midi-backend`).
 //!
 //! Preserves a single persistent `mpsc::Sender` across live `reconfigure()` and
-//! `rescan()` calls, and degrades gracefully when no MIDI hardware or OS
-//! sequencer is available.
+//! `rescan()` calls, breaks the callback `Arc` ownership cycle by storing
+//! callback state separately from connection handles, and degrades gracefully
+//! when no MIDI hardware or OS sequencer is available.
 
 #![forbid(unsafe_code)]
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 
 use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use openmix_core::MidiOscSettings;
@@ -55,24 +59,34 @@ pub fn parse_midi_message(device: &str, bytes: &[u8]) -> Option<MidiInboundEvent
         kind,
         number,
         value,
+        seq: 0,
+        generation: 0,
     })
+}
+
+/// Callback-shared state kept separate from connection ownership (no `Arc` cycle — M6).
+struct CallbackState {
+    tx: mpsc::Sender<MidiInboundEvent>,
+    last_inbound: Mutex<Option<MidiInboundEvent>>,
+    seq: AtomicU64,
+    generation: AtomicU64,
 }
 
 #[derive(Default)]
 struct NativeMidiInner {
+    enabled: bool,
     input_conn: Option<MidiInputConnection<()>>,
     output_conn: Option<MidiOutputConnection>,
     output_device_name: Option<String>,
     inventory: MidiDeviceInventory,
-    last_inbound: Option<MidiInboundEvent>,
 }
 
 /// Cross-platform native MIDI backend wrapping `midir` connections inside a
 /// `Mutex<Option<...>>` so it is `Send + Sync + Debug`.
 pub struct NativeMidiBackend {
-    inbound_tx: mpsc::Sender<MidiInboundEvent>,
+    callback: Arc<CallbackState>,
     inbound_rx: Mutex<Option<mpsc::Receiver<MidiInboundEvent>>>,
-    inner: Arc<Mutex<NativeMidiInner>>,
+    inner: Mutex<NativeMidiInner>,
 }
 
 impl std::fmt::Debug for NativeMidiBackend {
@@ -80,10 +94,23 @@ impl std::fmt::Debug for NativeMidiBackend {
         let inner = self.inner.lock().expect("midi inner mutex");
         f.debug_struct("NativeMidiBackend")
             .field("available", &inner.inventory.available)
+            .field("enabled", &inner.enabled)
             .field("input_connected", &inner.input_conn.is_some())
             .field("output_connected", &inner.output_conn.is_some())
             .field("output_device_name", &inner.output_device_name)
             .finish_non_exhaustive()
+    }
+}
+
+impl Drop for NativeMidiBackend {
+    fn drop(&mut self) {
+        self.callback.generation.fetch_add(1, Ordering::Release);
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.enabled = false;
+            inner.input_conn = None;
+            inner.output_conn = None;
+            inner.output_device_name = None;
+        }
     }
 }
 
@@ -96,11 +123,16 @@ impl Default for NativeMidiBackend {
 impl NativeMidiBackend {
     #[must_use]
     pub fn new() -> Self {
-        let (inbound_tx, inbound_rx) = mpsc::channel(256);
+        let (tx, rx) = mpsc::channel(256);
         let backend = Self {
-            inbound_tx,
-            inbound_rx: Mutex::new(Some(inbound_rx)),
-            inner: Arc::default(),
+            callback: Arc::new(CallbackState {
+                tx,
+                last_inbound: Mutex::new(None),
+                seq: AtomicU64::new(0),
+                generation: AtomicU64::new(0),
+            }),
+            inbound_rx: Mutex::new(Some(rx)),
+            inner: Mutex::default(),
         };
         let _ = backend.rescan();
         backend
@@ -146,6 +178,9 @@ impl NativeMidiBackend {
 impl MidiBackend for NativeMidiBackend {
     fn send_message(&self, device: Option<&str>, bytes: [u8; 3]) -> Result<(), String> {
         let mut inner = self.inner.lock().expect("midi inner mutex");
+        if !inner.enabled {
+            return Err("MIDI transport is disabled".into());
+        }
         if let Some(requested) = device
             && inner.output_device_name.as_deref() != Some(requested)
         {
@@ -166,7 +201,9 @@ impl MidiBackend for NativeMidiBackend {
     }
 
     fn reconfigure(&self, settings: &MidiOscSettings) -> Result<(), String> {
+        let generation = self.callback.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let mut inner = self.inner.lock().expect("midi inner mutex");
+        inner.enabled = false;
         inner.input_conn = None;
         inner.output_conn = None;
         inner.output_device_name = None;
@@ -180,6 +217,7 @@ impl MidiBackend for NativeMidiBackend {
                 .error
                 .unwrap_or_else(|| "OS MIDI subsystem unavailable".into()));
         }
+        inner.enabled = true;
 
         let mut errors = Vec::new();
         match MidiInput::new("openmix-midi-in") {
@@ -195,18 +233,22 @@ impl MidiBackend for NativeMidiBackend {
                     let name = midi_in
                         .port_name(&port)
                         .unwrap_or_else(|_| "MIDI In".to_owned());
-                    let tx = self.inbound_tx.clone();
-                    let inner_ref = self.inner.clone();
+                    let cb_state = self.callback.clone();
                     let cb_name = name.clone();
                     match midi_in.connect(
                         &port,
                         "openmix-in",
                         move |_stamp, message, ()| {
-                            if let Some(event) = parse_midi_message(&cb_name, message) {
-                                if let Ok(mut guard) = inner_ref.try_lock() {
-                                    guard.last_inbound = Some(event.clone());
+                            if cb_state.generation.load(Ordering::Acquire) != generation {
+                                return;
+                            }
+                            if let Some(mut event) = parse_midi_message(&cb_name, message) {
+                                event.seq = cb_state.seq.fetch_add(1, Ordering::Relaxed) + 1;
+                                event.generation = generation;
+                                if let Ok(mut guard) = cb_state.last_inbound.try_lock() {
+                                    *guard = Some(event.clone());
                                 }
-                                let _ = tx.try_send(event);
+                                let _ = cb_state.tx.try_send(event);
                             }
                         },
                         (),
@@ -278,11 +320,24 @@ impl MidiBackend for NativeMidiBackend {
     }
 
     fn last_inbound(&self) -> Option<MidiInboundEvent> {
-        self.inner
-            .lock()
-            .expect("midi inner mutex")
+        self.callback
             .last_inbound
+            .lock()
+            .expect("midi last_inbound mutex")
             .clone()
+    }
+
+    fn generation(&self) -> u64 {
+        self.callback.generation.load(Ordering::Acquire)
+    }
+
+    fn shutdown(&self) {
+        self.callback.generation.fetch_add(1, Ordering::Release);
+        let mut inner = self.inner.lock().expect("midi inner mutex");
+        inner.enabled = false;
+        inner.input_conn = None;
+        inner.output_conn = None;
+        inner.output_device_name = None;
     }
 }
 
@@ -312,5 +367,16 @@ mod tests {
         assert_eq!(pb_max.value, 127);
 
         assert!(parse_midi_message("SysEx", &[0xF0, 0x7E, 0xF7]).is_none());
+    }
+
+    #[test]
+    fn native_midi_backend_handles_disabled_and_shutdown_cleanly() {
+        let backend = NativeMidiBackend::new();
+        let inv = backend.list_devices();
+        assert!(inv.available || inv.error.is_some());
+        assert!(backend.send_message(None, [0x90, 60, 127]).is_err());
+        let g0 = backend.generation();
+        backend.shutdown();
+        assert!(backend.generation() > g0);
     }
 }
