@@ -43,7 +43,9 @@ struct Bus {
 #[derive(Debug, Clone)]
 struct State {
     ducking: openmix_core::AutoDuckConfig,
-    inputs: [Option<Input>; MAX_INPUT_SLOTS],
+    // These control-thread snapshots contain both core and rack DSP settings.
+    // Keep the fixed bank off the stack when constructing or cloning a controller.
+    inputs: Box<[Option<Input>]>,
     buses: [Bus; 8],
     hp: StripParams,
     hp_sinks: [Option<u16>; MAX_SINKS_PER_BUS],
@@ -56,7 +58,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             ducking: openmix_core::AutoDuckConfig::default(),
-            inputs: std::array::from_fn(|_| None),
+            inputs: vec![None; MAX_INPUT_SLOTS].into_boxed_slice(),
             buses: std::array::from_fn(|i| {
                 let mut params = StripParams::default();
                 params.dsp.limiter.enabled = i == 0;
