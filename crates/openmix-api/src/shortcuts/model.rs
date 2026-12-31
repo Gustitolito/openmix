@@ -109,6 +109,7 @@ pub trait MidiBackend: Send + Sync + std::fmt::Debug {
     fn generation(&self) -> u64 {
         0
     }
+    fn invalidate_generation(&self) {}
     fn shutdown(&self) {}
 }
 
@@ -134,7 +135,14 @@ pub trait OscBackend: Send + Sync + std::fmt::Debug {
     fn generation(&self) -> u64 {
         0
     }
+    fn invalidate_generation(&self) {}
     fn shutdown(&self) {}
+    fn shutdown_async<'a>(
+        &'a self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        self.shutdown();
+        Box::pin(async {})
+    }
 }
 
 // --- Lossless conversions with openmix-core::automation ---

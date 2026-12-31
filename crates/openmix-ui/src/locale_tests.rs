@@ -439,6 +439,10 @@ fn preset_saved_toast_renders_horizontally_without_narrow_column_collapse() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "checks all 4 automation tabs with real clicks across locales, pseudo-locale, DPI, zoom, Slot(1000), and session reset"
+)]
 fn automation_dialog_renders_all_tabs_across_locales_and_preserves_target() {
     use crate::dialogs::AutomationTab;
     use openmix_core::{
@@ -446,46 +450,90 @@ fn automation_dialog_renders_all_tabs_across_locales_and_preserves_target() {
         PersistedTriggerSource, SlotNumber,
     };
 
-    for locale in [Locale::En, Locale::PtBr, Locale::Es] {
+    for (locale, pseudo, scale, zoom) in [
+        (Locale::En, false, 1.0_f32, 1.0_f32),
+        (Locale::PtBr, false, 1.5_f32, 1.0_f32),
+        (Locale::Es, false, 2.0_f32, 1.0_f32),
+        (Locale::En, true, 1.0_f32, 1.25_f32),
+    ] {
         let mut h = Harness::new(2);
-        h.app.select_language(Some(locale));
+        h.app.set_locale(locale);
+        h.app.set_pseudo_locale(pseudo);
         h.size = vec2(1280.0, 800.0);
         h.app.state.open_modal = Some(ActiveModal::ShortcutsAndTriggers);
+        let session = h.backend.snapshot().session_revision;
+        h.app.automation.sync_session(session);
+        h.ctx.set_zoom_factor(zoom);
 
-        for tab in [
-            AutomationTab::Macros,
-            AutomationTab::Shortcuts,
-            AutomationTab::Activators,
-            AutomationTab::MidiOsc,
-        ] {
-            h.app.automation.tab = tab;
-            scaled_frame(&mut h, 1.0, vec![]);
-        }
-
-        // Verify all 4 tab labels are visible in this locale.
-        let tabs = with_locale(locale, false, || {
+        let tabs = with_locale(locale, pseudo, || {
             [
-                tr(Message::MacrosTabTitle).to_owned(),
-                tr(Message::MacrosTabShortcuts).to_owned(),
-                tr(Message::MacrosTabActivators).to_owned(),
-                tr(Message::MacrosTabMidiOsc).to_owned(),
+                (
+                    AutomationTab::Macros,
+                    tr(Message::MacrosTabTitle).to_owned(),
+                ),
+                (
+                    AutomationTab::Shortcuts,
+                    tr(Message::MacrosTabShortcuts).to_owned(),
+                ),
+                (
+                    AutomationTab::Activators,
+                    tr(Message::MacrosTabActivators).to_owned(),
+                ),
+                (
+                    AutomationTab::MidiOsc,
+                    tr(Message::MacrosTabMidiOsc).to_owned(),
+                ),
             ]
         });
-        for label in &tabs {
-            let found = h
+
+        // Run two warm-up frames so egui lays out the newly opened modal.
+        for _ in 0..2 {
+            with_locale(locale, pseudo, || scaled_frame(&mut h, scale, vec![]));
+        }
+
+        // Real pointer click hit-testing across all 4 tabs.
+        for (expected_tab, label) in &tabs {
+            let rect = h
                 .output
                 .shapes
                 .iter()
                 .rev()
-                .any(|item| visible_text(&item.shape, label).is_some());
-            assert!(found, "locale {locale:?}: missing tab label {label:?}");
+                .find_map(|item| visible_text(&item.shape, label))
+                .unwrap_or_else(|| {
+                    panic!("locale {locale:?} pseudo={pseudo} dpi={scale} zoom={zoom}: missing {label:?}")
+                });
+            let pos = rect.center();
+            with_locale(locale, pseudo, || {
+                scaled_frame(&mut h, scale, vec![Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    scaled_frame(
+                        &mut h,
+                        scale,
+                        vec![
+                            Event::PointerMoved(pos),
+                            Event::PointerButton {
+                                pos,
+                                button: PointerButton::Primary,
+                                pressed,
+                                modifiers: Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+                scaled_frame(&mut h, scale, vec![]);
+            });
+            assert_eq!(
+                h.app.automation.tab, *expected_tab,
+                "locale {locale:?} pseudo={pseudo}: clicking {label:?} did not activate {expected_tab:?}"
+            );
         }
 
-        // M7: opening a shortcut with InputTarget::Slot preserves it without user edits.
+        // M7: Slot(1000) must survive editing without clamping down to 999.
         h.app.automation.tab = AutomationTab::Shortcuts;
+        let slot_1000 = SlotNumber::new(1000).unwrap();
         h.app.automation.shortcut_edit = Some(PersistedShortcutRule {
             id: uuid::Uuid::new_v4(),
-            title: "Slot Shortcut".into(),
+            title: "High Slot".into(),
             enabled: true,
             trigger: PersistedTriggerSource::Keyboard {
                 key: "F1".into(),
@@ -494,7 +542,7 @@ fn automation_dialog_renders_all_tabs_across_locales_and_preserves_target() {
             },
             action: PersistedShortcutAction {
                 function: "CutDirect".into(),
-                target: Some(InputTarget::Slot(SlotNumber::new(2).unwrap())),
+                target: Some(InputTarget::Slot(slot_1000)),
                 value: String::new(),
                 duration_ms: 0,
                 selected_name: None,
@@ -504,15 +552,22 @@ fn automation_dialog_renders_all_tabs_across_locales_and_preserves_target() {
                 delay_ms: 0,
             },
         });
-        scaled_frame(&mut h, 1.0, vec![]);
+        with_locale(locale, pseudo, || scaled_frame(&mut h, scale, vec![]));
         assert_eq!(
             h.app
                 .automation
                 .shortcut_edit
                 .as_ref()
                 .and_then(|r| r.action.target.clone()),
-            Some(InputTarget::Slot(SlotNumber::new(2).unwrap())),
-            "locale {locale:?}: InputTarget::Slot must be preserved"
+            Some(InputTarget::Slot(slot_1000)),
+            "locale {locale:?}: InputTarget::Slot(1000) must not be clamped"
         );
+
+        // NEW-M3: Session change clears stale drafts.
+        h.app.automation.sync_session(session + 1);
+        assert!(h.app.automation.shortcut_edit.is_none());
+        assert!(h.app.automation.macro_edit.is_none());
+        assert!(h.app.automation.activator_edit.is_none());
+        assert!(h.app.automation.midi_osc_draft.is_none());
     }
 }

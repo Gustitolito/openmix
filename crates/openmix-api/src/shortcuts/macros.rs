@@ -1,9 +1,10 @@
 //! Deadlock-free multi-step macro runner.
 //!
 //! Macro invocations spawn detached Tokio tasks outside `ApiDispatcher::mutation`,
-//! guard against recursion / unbounded concurrency via `MACRO_CALL_STACK` and
-//! `Semaphore` permits held until actual task termination, and reconcile active
-//! runs cleanly whenever definitions are removed or modified.
+//! guard against recursion / unbounded concurrency via task-local `MACRO_CALL_CTX`
+//! (carrying stack, cancellation generation, and parent token) and `Semaphore`
+//! permits held until actual task termination, and keep the single authoritative
+//! macro definition registry reconciled monotonically by `(session, revision)`.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -27,8 +28,15 @@ use super::{
 };
 use crate::{ApiError, engine::TRIGGER_SESSION};
 
+#[derive(Clone)]
+struct MacroCallContext {
+    stack: Vec<Uuid>,
+    stop_generation: u64,
+    cancel: CancellationToken,
+}
+
 tokio::task_local! {
-    static MACRO_CALL_STACK: Vec<Uuid>;
+    static MACRO_CALL_CTX: MacroCallContext;
 }
 
 struct ActiveRun {
@@ -39,7 +47,12 @@ struct ActiveRun {
 #[derive(Debug, Default)]
 struct ActiveState {
     runs: HashMap<Uuid, Vec<ActiveRun>>,
+    /// Single authoritative macro definition registry (H6).
     definitions: HashMap<Uuid, MacroDefinition>,
+    has_synced: bool,
+    synced_session: u64,
+    synced_revision: u64,
+    definitions_generation: u64,
     stop_generation: u64,
     last_completed: Option<MacroRunOutcome>,
 }
@@ -109,16 +122,31 @@ impl MacroRunner {
         }
     }
 
-    pub(super) fn stop_generation(&self) -> u64 {
+    pub(super) fn macro_id_by_name(&self, name: &str) -> Option<Uuid> {
         self.active
             .lock()
             .expect("macro runner mutex")
-            .stop_generation
+            .definitions
+            .values()
+            .find(|m| m.name.eq_ignore_ascii_case(name))
+            .map(|m| m.id)
     }
 
-    /// Cancels runs for any macro that was removed or whose definition changed (H6).
-    pub(super) fn reconcile_definitions(&self, committed: &BTreeMap<Uuid, MacroDefinition>) {
+    /// Monotonically reconciles the authoritative macro definition registry by
+    /// `(session_revision, revision)` and cancels runs for removed or changed
+    /// macros (H2, H6). Returns `true` if the update was accepted.
+    pub(super) fn reconcile_definitions_at(
+        &self,
+        session_revision: u64,
+        revision: u64,
+        committed: &BTreeMap<Uuid, MacroDefinition>,
+    ) -> bool {
         let mut active = self.active.lock().expect("macro runner mutex");
+        if active.has_synced
+            && (session_revision, revision) < (active.synced_session, active.synced_revision)
+        {
+            return false;
+        }
         let mut to_cancel = Vec::new();
         for (id, entries) in &active.runs {
             let matches = committed
@@ -128,11 +156,16 @@ impl MacroRunner {
                 for run in entries {
                     to_cancel.push(run.token.clone());
                 }
-                to_cancel.reserve(0);
             }
         }
         let ActiveState {
-            runs, definitions, ..
+            runs,
+            definitions,
+            has_synced,
+            synced_session,
+            synced_revision,
+            definitions_generation,
+            ..
         } = &mut *active;
         runs.retain(|id, _| {
             committed
@@ -140,9 +173,24 @@ impl MacroRunner {
                 .is_some_and(|new_def| definitions.get(id) == Some(new_def))
         });
         *definitions = committed.iter().map(|(k, v)| (*k, v.clone())).collect();
+        *has_synced = true;
+        *synced_session = session_revision;
+        *synced_revision = revision;
+        *definitions_generation = definitions_generation.wrapping_add(1);
         drop(active);
         for token in to_cancel {
             token.cancel();
+        }
+        true
+    }
+
+    /// Advances the runner's session baseline without wiping unrelated state
+    /// when a default/unsynced session replaces another default/unsynced session.
+    pub(super) fn advance_session_baseline(&self, session_revision: u64, revision: u64) {
+        let mut active = self.active.lock().expect("macro runner mutex");
+        if (session_revision, revision) >= (active.synced_session, active.synced_revision) {
+            active.synced_session = session_revision;
+            active.synced_revision = revision;
         }
     }
 
@@ -176,15 +224,18 @@ impl MacroRunner {
         count
     }
 
+    /// Atomically looks up `macro_id` in the authoritative registry, validates
+    /// session, parent cancellation generation/token (M2), recursion stack, and
+    /// concurrency cap (H6), then spawns the execution task.
     pub(super) fn spawn(
         &self,
         engine: &ShortcutEngine,
-        macro_def: MacroDefinition,
+        macro_id: Uuid,
         session: u64,
-        expected_stop_gen: Option<u64>,
     ) -> Result<(), ApiError> {
-        let current_stack = MACRO_CALL_STACK.try_with(Clone::clone).unwrap_or_default();
-        if current_stack.contains(&macro_def.id) {
+        let parent_ctx = MACRO_CALL_CTX.try_with(Clone::clone).ok();
+        let current_stack = parent_ctx.as_ref().map_or_default(|c| c.stack.clone());
+        if current_stack.contains(&macro_id) {
             return Err(ApiError::invalid(
                 "Macro",
                 "recursive macro call cycle detected",
@@ -197,17 +248,34 @@ impl MacroRunner {
             ));
         }
 
-        let macro_id = macro_def.id;
         let run_id = self.next_run_id.fetch_add(1, Ordering::Relaxed);
-        let token = engine.shutdown.child_token();
-
-        let (superseded, permit) = {
+        let (macro_def, token, stop_gen, superseded, permit) = {
             let mut active = self.active.lock().expect("macro runner mutex");
-            if let Some(expected) = expected_stop_gen
-                && active.stop_generation != expected
+            if let Some(parent) = &parent_ctx
+                && (parent.stop_generation != active.stop_generation
+                    || parent.cancel.is_cancelled())
             {
-                return Err(ApiError::invalid("Macro", "macro cancelled by stop-all"));
+                return Err(ApiError::invalid(
+                    "Macro",
+                    "macro cancelled by parent or stop-all",
+                ));
             }
+            if active.has_synced && active.synced_session != session {
+                return Err(ApiError::invalid(
+                    "Macro",
+                    "macro registry lags behind current session",
+                ));
+            }
+            let Some(macro_def) = active.definitions.get(&macro_id).cloned() else {
+                return Err(ApiError::invalid(
+                    "Macro",
+                    &format!("macro {macro_id} not found"),
+                ));
+            };
+            let token = parent_ctx.as_ref().map_or_else(
+                || engine.shutdown.child_token(),
+                |parent| parent.cancel.child_token(),
+            );
             let superseded = if macro_def.allow_concurrent {
                 Vec::new()
             } else {
@@ -222,12 +290,12 @@ impl MacroRunner {
                     &format!("maximum concurrent macro runs ({MAX_CONCURRENT_MACRO_RUNS}) reached"),
                 ));
             };
-            active.definitions.insert(macro_id, macro_def.clone());
+            let stop_gen = active.stop_generation;
             active.runs.entry(macro_id).or_default().push(ActiveRun {
                 run_id,
                 token: token.clone(),
             });
-            (superseded, permit)
+            (macro_def, token, stop_gen, superseded, permit)
         };
         for run in superseded {
             run.token.cancel();
@@ -236,6 +304,11 @@ impl MacroRunner {
         self.total_runs.fetch_add(1, Ordering::Relaxed);
         let mut next_stack = current_stack;
         next_stack.push(macro_id);
+        let next_ctx = MacroCallContext {
+            stack: next_stack,
+            stop_generation: stop_gen,
+            cancel: token.clone(),
+        };
 
         let guard = RunGuard {
             active: self.active.clone(),
@@ -246,7 +319,7 @@ impl MacroRunner {
         let runner = self.clone();
         let engine_clone = engine.clone();
         engine.tasks.spawn_on(
-            MACRO_CALL_STACK.scope(next_stack, async move {
+            MACRO_CALL_CTX.scope(next_ctx, async move {
                 let outcome = run_steps(&engine_clone, &macro_def, session, &token).await;
                 runner
                     .active

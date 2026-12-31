@@ -42,7 +42,12 @@ async fn sync_now(state: &ServerState) {
     let snapshot = state.dispatcher().sink().snapshot();
     state
         .shortcuts
-        .sync_from_automation_async(&snapshot.automation, snapshot.revision, false)
+        .sync_from_automation_async(
+            &snapshot.automation,
+            snapshot.session_revision,
+            snapshot.revision,
+            false,
+        )
         .await;
 }
 

@@ -823,19 +823,19 @@ async fn session_replacement_cancels_sleeping_macros_and_resets_osc() {
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "verifies OSC port change, same-port rebind, continuous fader, disable, and bind error"
+    reason = "verifies distinct OSC ports, real same-port rebind, ephemeral MIDI-only stability, continuous coalescing, discrete non-coalescing, disable, and bind error"
 )]
 async fn osc_port_change_same_port_rebind_and_continuous_fader() {
     let (server, _sink, shutdown, cam1, _cam2) = setup_studio_with_osc().await;
     let addr = server.http_addr;
 
-    // Reserve two distinct local UDP ports
+    // Hold probe1 while reserving probe2 so the two ports are guaranteed distinct.
     let probe1 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let port1 = probe1.local_addr().unwrap().port();
-    drop(probe1);
     let probe2 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let port1 = probe1.local_addr().unwrap().port();
     let port2 = probe2.local_addr().unwrap().port();
-    drop(probe2);
+    assert_ne!(port1, port2);
+    drop((probe1, probe2));
 
     let cfg = |port| MidiOscSettings {
         osc_enabled: true,
@@ -847,47 +847,37 @@ async fn osc_port_change_same_port_rebind_and_continuous_fader() {
         midi_output_device: None,
     };
 
-    // Bind port1
-    let r1 = http(
+    // Ephemeral port must stay stable across MIDI-only edits (H3).
+    let r_eph1 = http(
         addr,
         "POST",
         "/api/v1/automation/midi-osc",
         "Content-Type: application/json\r\n",
-        &serde_json::to_string(&cfg(port1)).unwrap(),
+        &serde_json::to_string(&cfg(0)).unwrap(),
     )
     .await;
-    assert_eq!(r1.status(), 200);
-    assert_eq!(r1.json()["osc_bound_addr"], format!("127.0.0.1:{port1}"));
-
-    // Same-port rebind (effective OSC unchanged — keeps bound addr)
-    let r_same = http(
+    assert_eq!(r_eph1.status(), 200);
+    let eph_addr1 = r_eph1.json()["osc_bound_addr"].as_str().unwrap().to_owned();
+    let mut eph_midi = cfg(0);
+    eph_midi.midi_input_device = Some("NonExistentTestDevice".into());
+    let r_eph2 = http(
         addr,
         "POST",
         "/api/v1/automation/midi-osc",
         "Content-Type: application/json\r\n",
-        &serde_json::to_string(&cfg(port1)).unwrap(),
+        &serde_json::to_string(&eph_midi).unwrap(),
     )
     .await;
-    assert_eq!(r_same.status(), 200);
+    assert_eq!(r_eph2.status(), 200);
     assert_eq!(
-        r_same.json()["osc_bound_addr"],
-        format!("127.0.0.1:{port1}")
+        r_eph2.json()["osc_bound_addr"].as_str().unwrap(),
+        eph_addr1,
+        "MIDI-only edit must not replace ephemeral-port OSC listener"
     );
 
-    // Move to port2 (real port change)
-    let r2 = http(
-        addr,
-        "POST",
-        "/api/v1/automation/midi-osc",
-        "Content-Type: application/json\r\n",
-        &serde_json::to_string(&cfg(port2)).unwrap(),
-    )
-    .await;
-    assert_eq!(r2.status(), 200);
-    assert_eq!(r2.json()["osc_bound_addr"], format!("127.0.0.1:{port2}"));
-
-    // Bind a shortcut mapping /fader/cam1 -> SetVolume on cam1
-    let sc_rule = PersistedShortcutRule {
+    // Register a continuous fader rule (/fader/cam1 -> SetVolume) and verify
+    // receipt both BEFORE and AFTER a real distinct port replacement.
+    let fader_rule = PersistedShortcutRule {
         id: Uuid::new_v4(),
         title: "Cam1 Fader".into(),
         enabled: true,
@@ -912,43 +902,109 @@ async fn osc_port_change_same_port_rebind_and_continuous_fader() {
             "POST",
             "/api/v1/shortcuts",
             "Content-Type: application/json\r\n",
-            &serde_json::to_string(&sc_rule).unwrap()
+            &serde_json::to_string(&fader_rule).unwrap()
         )
         .await
         .status(),
         200
     );
 
+    // Bind port1 and verify receipt BEFORE replacement.
+    let r1 = http(
+        addr,
+        "POST",
+        "/api/v1/automation/midi-osc",
+        "Content-Type: application/json\r\n",
+        &serde_json::to_string(&cfg(port1)).unwrap(),
+    )
+    .await;
+    assert_eq!(r1.status(), 200);
+    assert_eq!(r1.json()["osc_bound_addr"], format!("127.0.0.1:{port1}"));
     let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let pkt = encode_osc_message("/fader/cam1", &[OscArg::Float(0.42)]).unwrap();
+    let pkt1 = encode_osc_message("/fader/cam1", &[OscArg::Float(0.25)]).unwrap();
     sender
-        .send_to(&pkt, format!("127.0.0.1:{port2}"))
+        .send_to(&pkt1, format!("127.0.0.1:{port1}"))
         .await
         .unwrap();
+    let wait_vol = |expected: f64| async move {
+        let deadline = time::Instant::now() + Duration::from_secs(2);
+        while time::Instant::now() < deadline {
+            let state = http(addr, "GET", "/api/v1/state", "", "").await.json();
+            let vol = state["inputs"][0]["audio"]["volume"]
+                .as_f64()
+                .unwrap_or(-1.0);
+            if (vol - expected).abs() < 1.0 {
+                return true;
+            }
+            time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    };
+    assert!(wait_vol(25.0).await, "expected cam1 volume ~25 on port1");
 
-    // Unmatched spam should be ignored harmlessly (H4)
+    // Real same-port rebind: disable -> re-enable on port1 (must not AddrInUse).
+    let mut off1 = cfg(port1);
+    off1.osc_enabled = false;
+    assert!(
+        http(
+            addr,
+            "POST",
+            "/api/v1/automation/midi-osc",
+            "Content-Type: application/json\r\n",
+            &serde_json::to_string(&off1).unwrap(),
+        )
+        .await
+        .json()["osc_bound_addr"]
+            .is_null()
+    );
+    let r_rebind = http(
+        addr,
+        "POST",
+        "/api/v1/automation/midi-osc",
+        "Content-Type: application/json\r\n",
+        &serde_json::to_string(&cfg(port1)).unwrap(),
+    )
+    .await;
+    assert_eq!(r_rebind.status(), 200);
+    assert_eq!(
+        r_rebind.json()["osc_bound_addr"],
+        format!("127.0.0.1:{port1}")
+    );
+
+    // Move to distinct port2 and flood continuous fader updates (latest value 0.42 wins — H4).
+    let r2 = http(
+        addr,
+        "POST",
+        "/api/v1/automation/midi-osc",
+        "Content-Type: application/json\r\n",
+        &serde_json::to_string(&cfg(port2)).unwrap(),
+    )
+    .await;
+    assert_eq!(r2.status(), 200);
+    assert_eq!(r2.json()["osc_bound_addr"], format!("127.0.0.1:{port2}"));
+    for i in 1_u8..=20 {
+        let v = if i == 20 {
+            0.42
+        } else {
+            f32::from(i).mul_add(0.01, 0.1)
+        };
+        let pkt = encode_osc_message("/fader/cam1", &[OscArg::Float(v)]).unwrap();
+        sender
+            .send_to(&pkt, format!("127.0.0.1:{port2}"))
+            .await
+            .unwrap();
+    }
     let spam = encode_osc_message("/unmatched/noise", &[OscArg::Float(0.99)]).unwrap();
     sender
         .send_to(&spam, format!("127.0.0.1:{port2}"))
         .await
         .unwrap();
+    assert!(
+        wait_vol(42.0).await,
+        "expected latest fader value ~42 on port2"
+    );
 
-    let deadline = time::Instant::now() + Duration::from_secs(2);
-    let mut vol_ok = false;
-    while time::Instant::now() < deadline {
-        let state = http(addr, "GET", "/api/v1/state", "", "").await.json();
-        let vol = state["inputs"][0]["audio"]["volume"]
-            .as_f64()
-            .unwrap_or(-1.0);
-        if (vol - 42.0).abs() < 1.0 {
-            vol_ok = true;
-            break;
-        }
-        time::sleep(Duration::from_millis(25)).await;
-    }
-    assert!(vol_ok, "expected SetVolume to update cam1 volume to ~42");
-
-    // Disable OSC and verify backend_status reports no error and listener closes (M4)
+    // Disable OSC and verify backend_status reports no error and applied_revision == desired_revision (H2, M4).
     let mut off = cfg(port2);
     off.osc_enabled = false;
     let r_off = http(
@@ -960,10 +1016,42 @@ async fn osc_port_change_same_port_rebind_and_continuous_fader() {
     )
     .await;
     assert_eq!(r_off.status(), 200);
-    assert!(r_off.json()["osc_bound_addr"].is_null());
-    assert!(r_off.json()["backend_status"]["osc_error"].is_null());
+    let r_off_json = r_off.json();
+    assert!(r_off_json["osc_bound_addr"].is_null());
+    assert!(r_off_json["backend_status"]["osc_error"].is_null());
+    assert_eq!(
+        r_off_json["backend_status"]["applied_revision"],
+        r_off_json["backend_status"]["desired_revision"]
+    );
 
-    // Bind conflict should surface in backend_status.osc_error (H2)
+    // Unrelated macro edit advances applied_revision when transport settings are unchanged (H2).
+    let m_res = http(
+        addr,
+        "POST",
+        "/api/v1/macros",
+        "Content-Type: application/json\r\n",
+        &serde_json::to_string(&MacroDefinition {
+            id: Uuid::new_v4(),
+            name: "Noop".into(),
+            description: String::new(),
+            category: InputCategory::None,
+            allow_concurrent: false,
+            steps: vec![],
+        })
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(m_res.status(), 200);
+    let st_after = http(addr, "GET", "/api/v1/automation/midi-osc", "", "")
+        .await
+        .json();
+    assert_eq!(
+        st_after["backend_status"]["applied_revision"],
+        st_after["backend_status"]["desired_revision"],
+        "applied_revision must advance on unchanged transport settings"
+    );
+
+    // Bind conflict surfaces in backend_status.osc_error (H2).
     let blocker = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let blocked_port = blocker.local_addr().unwrap().port();
     let r_fail = http(
@@ -980,6 +1068,285 @@ async fn osc_port_change_same_port_rebind_and_continuous_fader() {
         "expected osc_error on bind failure"
     );
     drop(blocker);
+
+    shutdown.cancel();
+    server.wait().await.unwrap();
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies continue_on_error=false step suppression and ClearPendingTriggers cancelling macro + delayed shortcut"
+)]
+async fn continue_on_error_false_suppresses_next_step_and_clear_pending_cancels_delayed_shortcut() {
+    let (server, _sink, shutdown, _cam1, cam2) = setup_studio_with_osc().await;
+    let addr = server.http_addr;
+    let sc = server.shortcuts().clone();
+
+    // 1. continue_on_error = false suppresses the subsequent CutDirect step.
+    let stop_id = Uuid::new_v4();
+    let macro_def = MacroDefinition {
+        id: stop_id,
+        name: "Stop On Err".into(),
+        description: String::new(),
+        category: InputCategory::Red,
+        allow_concurrent: false,
+        steps: vec![
+            step_fn("NoSuchFunctionXYZ", None, "", false),
+            step_fn(
+                "CutDirect",
+                Some(openmix_core::InputTarget::Id(cam2)),
+                "",
+                false,
+            ),
+        ],
+    };
+    assert_eq!(
+        http(
+            addr,
+            "POST",
+            "/api/v1/macros",
+            "Content-Type: application/json\r\n",
+            &serde_json::to_string(&macro_def).unwrap()
+        )
+        .await
+        .status(),
+        200
+    );
+    assert_eq!(
+        http(
+            addr,
+            "POST",
+            &format!("/api/v1/macros/{stop_id}/run"),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        200
+    );
+    time::sleep(Duration::from_millis(120)).await;
+    let state = http(addr, "GET", "/api/v1/state", "", "").await.json();
+    assert_ne!(
+        state["mixes"][0]["program"],
+        cam2.to_string(),
+        "second step must not run after continue_on_error = false failure"
+    );
+
+    // 2. ClearPendingTriggers cancels BOTH a sleeping macro AND a delayed shortcut.
+    let delayed_cut = PersistedShortcutRule {
+        id: Uuid::new_v4(),
+        title: "Delayed Cut".into(),
+        enabled: true,
+        trigger: PersistedTriggerSource::Osc {
+            address: "/delayed/cut".into(),
+        },
+        action: PersistedShortcutAction {
+            function: "CutDirect".into(),
+            target: Some(openmix_core::InputTarget::Id(cam2)),
+            value: String::new(),
+            duration_ms: 0,
+            selected_name: None,
+            selected_index: None,
+            mix: MixId::Main,
+            channel: None,
+            delay_ms: 300,
+        },
+    };
+    let sleeper = MacroDefinition {
+        id: Uuid::new_v4(),
+        name: "Sleep Victim".into(),
+        description: String::new(),
+        category: InputCategory::None,
+        allow_concurrent: false,
+        steps: vec![step_wait(5000)],
+    };
+    for (route, payload) in [
+        (
+            "/api/v1/shortcuts",
+            serde_json::to_string(&delayed_cut).unwrap(),
+        ),
+        ("/api/v1/macros", serde_json::to_string(&sleeper).unwrap()),
+    ] {
+        assert_eq!(
+            http(
+                addr,
+                "POST",
+                route,
+                "Content-Type: application/json\r\n",
+                &payload
+            )
+            .await
+            .status(),
+            200
+        );
+    }
+    let osc_cfg = MidiOscSettings {
+        osc_enabled: true,
+        osc_listen_host: "127.0.0.1".into(),
+        osc_listen_port: 0,
+        allow_remote_osc: false,
+        midi_enabled: false,
+        midi_input_device: None,
+        midi_output_device: None,
+    };
+    let r = http(
+        addr,
+        "POST",
+        "/api/v1/automation/midi-osc",
+        "Content-Type: application/json\r\n",
+        &serde_json::to_string(&osc_cfg).unwrap(),
+    )
+    .await;
+    let bound: std::net::SocketAddr = r.json()["osc_bound_addr"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    assert_eq!(
+        http(
+            addr,
+            "POST",
+            &format!("/api/v1/macros/{}/run", sleeper.id),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        200
+    );
+    let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let pkt = encode_osc_message("/delayed/cut", &[OscArg::Float(1.0)]).unwrap();
+    sender.send_to(&pkt, bound).await.unwrap();
+    time::sleep(Duration::from_millis(40)).await;
+
+    let clear = http(
+        addr,
+        "POST",
+        "/api/v1/command",
+        "Content-Type: application/json\r\n",
+        r#"{"kind":"function","function":"ClearPendingTriggers","params":{}}"#,
+    )
+    .await;
+    assert_eq!(clear.status(), 200);
+    time::sleep(Duration::from_millis(380)).await;
+    assert_eq!(sc.macro_runtime_status().active_run_count, 0);
+    let state2 = http(addr, "GET", "/api/v1/state", "", "").await.json();
+    assert_ne!(
+        state2["mixes"][0]["program"],
+        cam2.to_string(),
+        "delayed shortcut must have been cancelled by ClearPendingTriggers"
+    );
+
+    shutdown.cancel();
+    server.wait().await.unwrap();
+}
+
+#[tokio::test]
+async fn load_preset_cancels_sleeping_macro_on_identical_fixed_port() {
+    let (server, _sink, shutdown, _cam1, cam2) = setup_studio_with_osc().await;
+    let addr = server.http_addr;
+    let sc = server.shortcuts().clone();
+
+    let probe = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let fixed_port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let osc_cfg = MidiOscSettings {
+        osc_enabled: true,
+        osc_listen_host: "127.0.0.1".into(),
+        osc_listen_port: fixed_port,
+        allow_remote_osc: false,
+        midi_enabled: false,
+        midi_input_device: None,
+        midi_output_device: None,
+    };
+    assert_eq!(
+        http(
+            addr,
+            "POST",
+            "/api/v1/automation/midi-osc",
+            "Content-Type: application/json\r\n",
+            &serde_json::to_string(&osc_cfg).unwrap()
+        )
+        .await
+        .status(),
+        200
+    );
+    let sleeper = MacroDefinition {
+        id: Uuid::new_v4(),
+        name: "Preset Sleep".into(),
+        description: String::new(),
+        category: InputCategory::None,
+        allow_concurrent: false,
+        steps: vec![step_wait(5000)],
+    };
+    assert_eq!(
+        http(
+            addr,
+            "POST",
+            "/api/v1/macros",
+            "Content-Type: application/json\r\n",
+            &serde_json::to_string(&sleeper).unwrap()
+        )
+        .await
+        .status(),
+        200
+    );
+    assert_eq!(
+        http(
+            addr,
+            "POST",
+            &format!("/api/v1/macros/{}/run", sleeper.id),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        200
+    );
+    assert_eq!(sc.macro_runtime_status().active_run_count, 1);
+
+    // Build a replacement preset keeping the exact same fixed OSC port.
+    let mut preset = openmix_core::StudioPreset::from_snapshot(
+        &openmix_core::StudioEngine::new(ProductionSettings::default()).snapshot(),
+        "Replacement",
+        "",
+    );
+    preset.automation.midi_osc = osc_cfg;
+    let load_cmd = json!({
+        "kind": "core",
+        "command": {
+            "LoadPreset": {
+                "preset": preset,
+                "source_label": "replacement.json"
+            }
+        }
+    });
+    let res = http(
+        addr,
+        "POST",
+        "/api/v1/command",
+        "Content-Type: application/json\r\n",
+        &load_cmd.to_string(),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+
+    let deadline = time::Instant::now() + Duration::from_secs(2);
+    while time::Instant::now() < deadline {
+        if sc.macro_runtime_status().active_run_count == 0 {
+            break;
+        }
+        time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        sc.macro_runtime_status().active_run_count,
+        0,
+        "LoadPreset must cancel sleeping macros even on identical fixed port"
+    );
+    let _ = cam2;
 
     shutdown.cancel();
     server.wait().await.unwrap();

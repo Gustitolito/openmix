@@ -29,6 +29,7 @@ pub(crate) enum AutomationTab {
 
 #[derive(Debug, Default)]
 pub(crate) struct AutomationDraft {
+    pub(crate) session_revision: Option<u64>,
     pub(crate) tab: AutomationTab,
     pub(crate) macro_edit: Option<MacroDefinition>,
     pub(crate) macro_error: Option<String>,
@@ -47,6 +48,25 @@ pub(crate) struct AutomationDraft {
 }
 
 impl AutomationDraft {
+    /// Clears stale edit drafts whenever the studio session changes (NEW-M3).
+    pub(crate) fn sync_session(&mut self, session_revision: u64) {
+        if self.session_revision != Some(session_revision) {
+            self.session_revision = Some(session_revision);
+            self.macro_edit = None;
+            self.macro_error = None;
+            self.shortcut_edit = None;
+            self.shortcut_error = None;
+            self.midi_learn = false;
+            self.osc_learn = false;
+            self.midi_learn_baseline_seq = None;
+            self.osc_learn_baseline_seq = None;
+            self.activator_edit = None;
+            self.activator_error = None;
+            self.midi_osc_draft = None;
+            self.midi_osc_error = None;
+        }
+    }
+
     pub(crate) fn capture_key(&mut self, key: UiKeyEvent) {
         if let Some(rule) = &mut self.shortcut_edit {
             rule.trigger = PersistedTriggerSource::Keyboard {
@@ -348,7 +368,7 @@ fn input_target_picker(
         Some(InputTarget::Slot(slot)) => {
             let mut n = slot.0.get();
             if ui
-                .add(egui::DragValue::new(&mut n).range(1..=999))
+                .add(egui::DragValue::new(&mut n).range(1..=u32::MAX))
                 .changed()
                 && let Some(valid) = SlotNumber::new(n)
             {
@@ -388,6 +408,7 @@ fn format_validation_error(err: &str) -> String {
 
 impl StudioApp {
     pub(super) fn automation_dialog(&mut self, ui: &mut Ui, snapshot: &StudioSnapshot) {
+        self.automation.sync_session(snapshot.session_revision);
         let status = self.backend.midi_osc_status();
         let runtime = self.backend.macro_runtime();
 
@@ -660,9 +681,11 @@ impl StudioApp {
                     )
                     .clicked()
                 {
-                    match self.backend.dispatch_core(CoreCommand::UpsertMacro {
-                        macro_def: macro_def.clone(),
-                    }) {
+                    match self
+                        .backend
+                        .apply_automation_command(CoreCommand::UpsertMacro {
+                            macro_def: macro_def.clone(),
+                        }) {
                         Ok(()) => {
                             self.automation.macro_edit = None;
                             self.automation.macro_error = None;
@@ -733,7 +756,9 @@ impl StudioApp {
                     if ui.button(tr(Message::PanelDelete)).clicked() {
                         let _ = self
                             .backend
-                            .dispatch_core(CoreCommand::RemoveMacro { id: macro_def.id });
+                            .apply_automation_command(CoreCommand::RemoveMacro {
+                                id: macro_def.id,
+                            });
                     }
                 });
                 if !macro_def.description.is_empty() {
@@ -1044,10 +1069,9 @@ impl StudioApp {
                     if rule.title.trim().is_empty() {
                         rule.title.clone_from(&rule.action.function);
                     }
-                    match self
-                        .backend
-                        .dispatch_core(CoreCommand::UpsertAutomationShortcut { rule: rule.clone() })
-                    {
+                    match self.backend.apply_automation_command(
+                        CoreCommand::UpsertAutomationShortcut { rule: rule.clone() },
+                    ) {
                         Ok(()) => {
                             self.automation.midi_learn = false;
                             self.automation.osc_learn = false;
@@ -1142,7 +1166,7 @@ impl StudioApp {
                                     self.automation.shortcut_edit = Some(rule.clone());
                                 }
                                 if ui.button(tr(Message::PanelDelete)).clicked() {
-                                    let _ = self.backend.dispatch_core(
+                                    let _ = self.backend.apply_automation_command(
                                         CoreCommand::RemoveAutomationShortcut { id: rule.id },
                                     );
                                 }
@@ -1340,11 +1364,9 @@ impl StudioApp {
                     )
                     .clicked()
                 {
-                    match self
-                        .backend
-                        .dispatch_core(CoreCommand::UpsertAutomationActivator {
-                            rule: rule.clone(),
-                        }) {
+                    match self.backend.apply_automation_command(
+                        CoreCommand::UpsertAutomationActivator { rule: rule.clone() },
+                    ) {
                         Ok(()) => {
                             self.automation.activator_edit = None;
                             self.automation.activator_error = None;
@@ -1407,9 +1429,9 @@ impl StudioApp {
                     self.automation.activator_edit = Some(rule.clone());
                 }
                 if ui.button(tr(Message::PanelDelete)).clicked() {
-                    let _ = self
-                        .backend
-                        .dispatch_core(CoreCommand::RemoveAutomationActivator { id: rule.id });
+                    let _ = self.backend.apply_automation_command(
+                        CoreCommand::RemoveAutomationActivator { id: rule.id },
+                    );
                 }
             });
         }
@@ -1501,7 +1523,7 @@ impl StudioApp {
                 let settings = draft.clone();
                 match self
                     .backend
-                    .dispatch_core(CoreCommand::SetMidiOscSettings { settings })
+                    .apply_automation_command(CoreCommand::SetMidiOscSettings { settings })
                 {
                     Ok(()) => self.automation.midi_osc_error = None,
                     Err(err) => {

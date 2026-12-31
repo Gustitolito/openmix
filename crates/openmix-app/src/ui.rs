@@ -595,6 +595,31 @@ impl UiBackend for AppUiBackend {
         self.dispatch_core(cmd).map_err(UiNotice::DispatchFailed)
     }
 
+    fn apply_automation_command(&self, command: CoreCommand) -> Result<(), UiNotice> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.send(Request::Core(Box::new(command), Some(tx)))
+            .map_err(UiNotice::DispatchFailed)?;
+        let result = rx
+            .blocking_recv()
+            .map_err(|_| UiNotice::DispatchFailed(UiDispatchError::Disconnected))?;
+        match result {
+            Ok(_) => {
+                let snap = self.snapshot();
+                self.shortcuts.sync_from_automation(
+                    &snap.automation,
+                    snap.session_revision,
+                    snap.revision,
+                    false,
+                );
+                Ok(())
+            }
+            Err(ApiDispatchError::Core(openmix_core::CoreError::Conflict(_))) => {
+                Err(UiNotice::ConfigHistoryConflict)
+            }
+            Err(err) => Err(UiNotice::FileIoError(err.to_string())),
+        }
+    }
+
     fn macro_runtime(&self) -> MacroRuntimeView {
         let status = self.shortcuts.macro_runtime_status();
         MacroRuntimeView {
@@ -607,8 +632,12 @@ impl UiBackend for AppUiBackend {
 
     fn run_macro(&self, id: Uuid) -> Result<(), UiNotice> {
         let snap = self.snapshot();
-        self.shortcuts
-            .sync_from_automation(&snap.automation, snap.revision, false);
+        self.shortcuts.sync_from_automation(
+            &snap.automation,
+            snap.session_revision,
+            snap.revision,
+            false,
+        );
         self.shortcuts
             .run_macro(id)
             .map_err(|err| UiNotice::FileIoError(err.to_string()))

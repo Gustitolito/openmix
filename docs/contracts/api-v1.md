@@ -293,4 +293,11 @@ Crash recovery always restores the director disarmed.
 | `POST /automation/midi/rescan` | Rescan OS MIDI input/output devices and return `MidiDeviceInventory`. |
 
 Named functions: `RunMacro` (`Value`: macro UUID or name), `StopMacro` (`Value`: macro UUID), and `StopAllMacros`. Shortcuts created via `GET/POST/DELETE /shortcuts` persist in `StudioSnapshot.automation.shortcuts` and synchronize immediately before returning.
-Crash recovery always disables OSC and MIDI, resets `osc_listen_host` to `127.0.0.1`, drops non-loopback `OscOut` activators, and scrubs sensitive user-authored strings.
+Crash recovery always disables OSC and MIDI, resets `osc_listen_host` to `127.0.0.1`, drops non-loopback `OscOut` activators, disables rules/steps whose sensitive `InputTarget::Title` would otherwise redirect to Preview, and scrubs sensitive user-authored strings.
+
+`GET /api/v1/automation/midi-osc` and `POST /api/v1/automation/midi-osc` include a `backend_status` object:
+
+- `desired_revision`: latest committed automation revision requested for transport application.
+- `applied_revision`: last revision whose OSC and MIDI settings both applied successfully (`null` when not yet applied).
+- `osc_error` (optional): last OSC listener bind/reconfigure failure message. A `POST` can return HTTP `200` once core settings commit even if OS port binding fails; clients must inspect `backend_status.osc_error` to detect bind failures and retry.
+- `midi_error` (optional): last native MIDI open/reconfigure failure message. Failed settings are never cached as applied.

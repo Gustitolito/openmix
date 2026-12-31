@@ -266,6 +266,7 @@ pub struct UdpOscBackend {
     inbound_tx: mpsc::Sender<OscInboundEvent>,
     inbound_rx: Mutex<Option<mpsc::Receiver<OscInboundEvent>>>,
     runtime: Arc<Mutex<OscRuntime>>,
+    listener_gen: Arc<AtomicU64>,
     generation: Arc<AtomicU64>,
     seq: Arc<AtomicU64>,
     reconfig_lock: tokio::sync::Mutex<()>,
@@ -281,6 +282,7 @@ impl UdpOscBackend {
             inbound_tx,
             inbound_rx: Mutex::new(Some(inbound_rx)),
             runtime: Arc::default(),
+            listener_gen: Arc::new(AtomicU64::new(0)),
             generation: Arc::new(AtomicU64::new(0)),
             seq: Arc::new(AtomicU64::new(0)),
             reconfig_lock: tokio::sync::Mutex::new(()),
@@ -329,7 +331,7 @@ impl UdpOscBackend {
         ip: IpAddr,
         port: u16,
         allow_remote: bool,
-        expected_gen: u64,
+        expected_listener_gen: u64,
     ) -> Result<(), String> {
         let bind_addr = SocketAddr::new(ip, port);
         let std_sock = std::net::UdpSocket::bind(bind_addr)
@@ -349,6 +351,7 @@ impl UdpOscBackend {
         let tx = self.inbound_tx.clone();
         let runtime = self.runtime.clone();
         let seq = self.seq.clone();
+        let listener_gen = self.listener_gen.clone();
         let generation = self.generation.clone();
         let join = self.handle.spawn(async move {
             let mut buf = vec![0_u8; MAX_OSC_PACKET_BYTES + 1];
@@ -361,9 +364,10 @@ impl UdpOscBackend {
                             if len == 0 || len > MAX_OSC_PACKET_BYTES {
                                 continue;
                             }
-                            if generation.load(Ordering::Acquire) != expected_gen {
+                            if listener_gen.load(Ordering::Acquire) != expected_listener_gen {
                                 continue;
                             }
+                            let packet_gen = generation.load(Ordering::Acquire);
                             let Ok(messages) = decode_osc_packet(&buf[..len]) else {
                                 continue;
                             };
@@ -381,7 +385,7 @@ impl UdpOscBackend {
                                     address: msg.address,
                                     value,
                                     seq: event_seq,
-                                    generation: expected_gen,
+                                    generation: packet_gen,
                                 };
                                 runtime.lock().expect("osc runtime mutex").last_inbound = Some(event.clone());
                                 let _ = tx.try_send(event);
@@ -416,8 +420,9 @@ impl UdpOscBackend {
 
     fn effective_matches(&self, ip: IpAddr, port: u16, allow_remote: bool) -> bool {
         let rt = self.runtime.lock().expect("osc runtime mutex");
+        // Match the configured (ip, port, allow_remote) — including ephemeral port 0 —
+        // so unrelated MIDI-only edits never replace an active OSC listener (H3).
         rt.enabled
-            && port != 0
             && rt.effective_bind == Some((ip, port, allow_remote))
             && rt.listener_task.as_ref().is_some_and(|t| !t.is_finished())
     }
@@ -459,24 +464,14 @@ impl OscBackend for UdpOscBackend {
     }
 
     fn reconfigure(&self, settings: &MidiOscSettings) -> Result<(), String> {
-        let (ip, port) = Self::prepare_bind(settings)?;
-        if !settings.osc_enabled {
-            self.generation.fetch_add(1, Ordering::Release);
-            if let Some((cancel, _)) = self.take_listener() {
-                cancel.cancel();
-            }
-            self.runtime.lock().expect("osc runtime mutex").allow_remote =
-                settings.allow_remote_osc;
-            return Ok(());
+        if self.shutdown.is_cancelled() {
+            return Err("OSC backend is shutting down".into());
         }
-        if self.effective_matches(ip, port, settings.allow_remote_osc) {
-            return Ok(());
+        if Handle::try_current().is_ok() {
+            tokio::task::block_in_place(|| self.handle.block_on(self.reconfigure_async(settings)))
+        } else {
+            self.handle.block_on(self.reconfigure_async(settings))
         }
-        let expected_gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        if let Some((cancel, _)) = self.take_listener() {
-            cancel.cancel();
-        }
-        self.bind_and_spawn(ip, port, settings.allow_remote_osc, expected_gen)
     }
 
     fn reconfigure_async<'a>(
@@ -485,9 +480,13 @@ impl OscBackend for UdpOscBackend {
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
         Box::pin(async move {
             let _guard = self.reconfig_lock.lock().await;
+            if self.shutdown.is_cancelled() {
+                return Err("OSC backend is shutting down".into());
+            }
             let (ip, port) = Self::prepare_bind(settings)?;
             if !settings.osc_enabled {
-                self.generation.fetch_add(1, Ordering::Release);
+                self.listener_gen.fetch_add(1, Ordering::AcqRel);
+                self.generation.fetch_add(1, Ordering::AcqRel);
                 if let Some((cancel, task)) = self.take_listener() {
                     cancel.cancel();
                     if let Some(handle) = task {
@@ -501,14 +500,15 @@ impl OscBackend for UdpOscBackend {
             if self.effective_matches(ip, port, settings.allow_remote_osc) {
                 return Ok(());
             }
-            let expected_gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+            let expected_listener_gen = self.listener_gen.fetch_add(1, Ordering::AcqRel) + 1;
+            self.generation.fetch_add(1, Ordering::AcqRel);
             if let Some((cancel, task)) = self.take_listener() {
                 cancel.cancel();
                 if let Some(handle) = task {
                     let _ = handle.await;
                 }
             }
-            self.bind_and_spawn(ip, port, settings.allow_remote_osc, expected_gen)
+            self.bind_and_spawn(ip, port, settings.allow_remote_osc, expected_listener_gen)
         })
     }
 
@@ -528,11 +528,42 @@ impl OscBackend for UdpOscBackend {
         self.generation.load(Ordering::Acquire)
     }
 
-    fn shutdown(&self) {
-        self.generation.fetch_add(1, Ordering::Release);
-        if let Some((cancel, _)) = self.take_listener() {
-            cancel.cancel();
+    fn invalidate_generation(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut rt) = self.runtime.lock() {
+            rt.last_inbound = None;
         }
+    }
+
+    fn shutdown(&self) {
+        self.shutdown.cancel();
+        self.listener_gen.fetch_add(1, Ordering::AcqRel);
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        if let Some((cancel, task)) = self.take_listener() {
+            cancel.cancel();
+            if let Some(handle) = task {
+                if Handle::try_current().is_ok() {
+                    let _ = tokio::task::block_in_place(|| self.handle.block_on(handle));
+                } else {
+                    let _ = self.handle.block_on(handle);
+                }
+            }
+        }
+    }
+
+    fn shutdown_async<'a>(&'a self) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            self.shutdown.cancel();
+            let _guard = self.reconfig_lock.lock().await;
+            self.listener_gen.fetch_add(1, Ordering::AcqRel);
+            self.generation.fetch_add(1, Ordering::AcqRel);
+            if let Some((cancel, task)) = self.take_listener() {
+                cancel.cancel();
+                if let Some(handle) = task {
+                    let _ = handle.await;
+                }
+            }
+        })
     }
 }
 
@@ -585,10 +616,25 @@ mod tests {
         assert!(decode_osc_packet(&trailing).is_err());
         // Embedded NUL in string argument (L2)
         assert!(encode_osc_message("/a", &[OscArg::String("x\0y".into())]).is_err());
-        // Non-finite float
-        let mut bad_float = b"/a\0\0,f\0\0".to_vec();
-        bad_float.extend_from_slice(&f32::NAN.to_be_bytes());
-        assert!(decode_osc_packet(&bad_float).is_err());
+        // Non-finite floats: NaN, +Inf, -Inf
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut bad_float = b"/a\0\0,f\0\0".to_vec();
+            bad_float.extend_from_slice(&bad.to_be_bytes());
+            assert!(decode_osc_packet(&bad_float).is_err());
+        }
+        // Invalid UTF-8 string argument
+        let mut bad_utf8 = b"/a\0\0,s\0\0".to_vec();
+        bad_utf8.extend_from_slice(&[0xFF, 0xFE, 0x00, 0x00]);
+        assert!(decode_osc_packet(&bad_utf8).is_err());
+        // Overflowing bundle element length
+        let mut bad_bundle = b"#bundle\0".to_vec();
+        bad_bundle.extend_from_slice(&1_u64.to_be_bytes());
+        bad_bundle.extend_from_slice(&i32::MAX.to_be_bytes());
+        bad_bundle.extend_from_slice(b"/a\0\0");
+        assert!(decode_osc_packet(&bad_bundle).is_err());
+        // Root "/" address is accepted (matches Rust validator & schema M10)
+        let root = encode_osc_message("/", &[]).unwrap();
+        assert_eq!(decode_osc_packet(&root).unwrap()[0].address, "/");
         // Bundle depth > 4
         let mut deep = encode_osc_message("/a", &[]).unwrap();
         for _ in 0..=MAX_OSC_BUNDLE_DEPTH {

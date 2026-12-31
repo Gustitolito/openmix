@@ -69,11 +69,13 @@ struct CallbackState {
     tx: mpsc::Sender<MidiInboundEvent>,
     last_inbound: Mutex<Option<MidiInboundEvent>>,
     seq: AtomicU64,
+    conn_gen: AtomicU64,
     generation: AtomicU64,
 }
 
 #[derive(Default)]
 struct NativeMidiInner {
+    shutting_down: bool,
     enabled: bool,
     input_conn: Option<MidiInputConnection<()>>,
     output_conn: Option<MidiOutputConnection>,
@@ -129,6 +131,7 @@ impl NativeMidiBackend {
                 tx,
                 last_inbound: Mutex::new(None),
                 seq: AtomicU64::new(0),
+                conn_gen: AtomicU64::new(0),
                 generation: AtomicU64::new(0),
             }),
             inbound_rx: Mutex::new(Some(rx)),
@@ -200,9 +203,17 @@ impl MidiBackend for NativeMidiBackend {
             .take()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "MIDI reconfigure handles shutdown guard, device scan, input and output setup atomically"
+    )]
     fn reconfigure(&self, settings: &MidiOscSettings) -> Result<(), String> {
-        let generation = self.callback.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let mut inner = self.inner.lock().expect("midi inner mutex");
+        if inner.shutting_down {
+            return Err("MIDI backend is shutting down".into());
+        }
+        let expected_conn_gen = self.callback.conn_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        self.callback.generation.fetch_add(1, Ordering::AcqRel);
         inner.enabled = false;
         inner.input_conn = None;
         inner.output_conn = None;
@@ -239,12 +250,13 @@ impl MidiBackend for NativeMidiBackend {
                         &port,
                         "openmix-in",
                         move |_stamp, message, ()| {
-                            if cb_state.generation.load(Ordering::Acquire) != generation {
+                            if cb_state.conn_gen.load(Ordering::Acquire) != expected_conn_gen {
                                 return;
                             }
+                            let event_gen = cb_state.generation.load(Ordering::Acquire);
                             if let Some(mut event) = parse_midi_message(&cb_name, message) {
                                 event.seq = cb_state.seq.fetch_add(1, Ordering::Relaxed) + 1;
-                                event.generation = generation;
+                                event.generation = event_gen;
                                 if let Ok(mut guard) = cb_state.last_inbound.try_lock() {
                                     *guard = Some(event.clone());
                                 }
@@ -331,9 +343,18 @@ impl MidiBackend for NativeMidiBackend {
         self.callback.generation.load(Ordering::Acquire)
     }
 
+    fn invalidate_generation(&self) {
+        self.callback.generation.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut last) = self.callback.last_inbound.lock() {
+            *last = None;
+        }
+    }
+
     fn shutdown(&self) {
-        self.callback.generation.fetch_add(1, Ordering::Release);
         let mut inner = self.inner.lock().expect("midi inner mutex");
+        inner.shutting_down = true;
+        self.callback.conn_gen.fetch_add(1, Ordering::AcqRel);
+        self.callback.generation.fetch_add(1, Ordering::AcqRel);
         inner.enabled = false;
         inner.input_conn = None;
         inner.output_conn = None;

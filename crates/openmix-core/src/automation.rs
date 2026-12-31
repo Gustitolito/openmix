@@ -612,16 +612,37 @@ impl PersistedActivatorRule {
     }
 }
 
+fn is_default_osc_host(host: &str) -> bool {
+    host == DEFAULT_OSC_LISTEN_HOST
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if passes &T"
+)]
+fn is_default_osc_port(port: &u16) -> bool {
+    *port == DEFAULT_OSC_LISTEN_PORT
+}
+
 /// Persisted MIDI and OSC 1.0 UDP transport settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MidiOscSettings {
+    #[serde(default, skip_serializing_if = "is_false")]
     pub osc_enabled: bool,
-    #[serde(default = "default_osc_host")]
+    #[serde(
+        default = "default_osc_host",
+        skip_serializing_if = "is_default_osc_host"
+    )]
     pub osc_listen_host: String,
-    #[serde(default = "default_osc_port")]
+    #[serde(
+        default = "default_osc_port",
+        skip_serializing_if = "is_default_osc_port"
+    )]
     pub osc_listen_port: u16,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub allow_remote_osc: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub midi_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub midi_input_device: Option<String>,

@@ -110,7 +110,12 @@ impl StudioRuntime {
         )
         .with_backends(Some(midi), Some(osc));
         let initial_snap = gateway.store.load_snapshot();
-        shortcuts.sync_from_automation(&initial_snap.automation, initial_snap.revision, true);
+        shortcuts.sync_from_automation(
+            &initial_snap.automation,
+            initial_snap.session_revision,
+            initial_snap.revision,
+            true,
+        );
         let backend = Arc::new(AppUiBackend::new(
             gateway.clone(),
             bridge.clone(),

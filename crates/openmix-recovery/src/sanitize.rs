@@ -188,12 +188,8 @@ fn sanitize(preset: &mut StudioPreset) {
     sanitize_automation(preset);
 }
 
-fn scrub_target(target: &mut Option<openmix_core::InputTarget>) {
-    if let Some(openmix_core::InputTarget::Title(title)) = target
-        && sensitive(title)
-    {
-        *target = None;
-    }
+fn target_is_sensitive(target: Option<&openmix_core::InputTarget>) -> bool {
+    matches!(target, Some(openmix_core::InputTarget::Title(title)) if sensitive(title))
 }
 
 // A recovered studio must never expose remote network listeners, transmit to
@@ -220,8 +216,13 @@ fn sanitize_automation(preset: &mut StudioPreset) {
                 ..
             } = &mut step.kind
             {
+                // Clearing a sensitive Title target to None would redirect
+                // functions like CutDirect onto Preview; disable the step too.
+                if target_is_sensitive(target.as_ref()) {
+                    *target = None;
+                    step.enabled = false;
+                }
                 scrub(function);
-                scrub_target(target);
                 scrub(value);
                 if let Some(name) = selected_name {
                     scrub(name);
@@ -230,30 +231,33 @@ fn sanitize_automation(preset: &mut StudioPreset) {
         }
     }
 
-    // Drop any trigger rule whose semantic trigger identifier contains secrets.
+    // Drop any trigger rule whose semantic trigger identifier contains secrets,
+    // or whose OSC address is sensitive (avoiding collapsing unrelated rules to /removed).
     automation.shortcuts.retain(|rule| match &rule.trigger {
         openmix_core::PersistedTriggerSource::Keyboard { key, .. } => !sensitive(key),
         openmix_core::PersistedTriggerSource::Http { endpoint_tag } => !sensitive(endpoint_tag),
         openmix_core::PersistedTriggerSource::Tcp { command_tag } => !sensitive(command_tag),
         openmix_core::PersistedTriggerSource::WebSocket { client_tag } => !sensitive(client_tag),
+        openmix_core::PersistedTriggerSource::Osc { address } => !sensitive(address),
         _ => true,
     });
     for rule in &mut automation.shortcuts {
         scrub(&mut rule.title);
         scrub(&mut rule.action.function);
-        scrub_target(&mut rule.action.target);
+        // Disable rather than letting a cleared Title target redirect to Preview.
+        if target_is_sensitive(rule.action.target.as_ref()) {
+            rule.action.target = None;
+            rule.enabled = false;
+        }
         scrub(&mut rule.action.value);
         if let Some(name) = &mut rule.action.selected_name {
             scrub(name);
         }
-        match &mut rule.trigger {
-            openmix_core::PersistedTriggerSource::Midi {
-                device: Some(name), ..
-            } => scrub(name),
-            openmix_core::PersistedTriggerSource::Osc { address } if sensitive(address) => {
-                "/removed".clone_into(address);
-            }
-            _ => {}
+        if let openmix_core::PersistedTriggerSource::Midi {
+            device: Some(name), ..
+        } = &mut rule.trigger
+        {
+            scrub(name);
         }
     }
 
@@ -432,10 +436,10 @@ fn recovered_automation_is_disarmed_loopback_only_and_scrubbed() {
     assert_eq!(mo.osc_listen_port, 9001);
     assert!(mo.midi_input_device.is_none() && mo.midi_output_device.is_none());
     assert_eq!(recovered.automation.activators.len(), 2);
-    assert!(matches!(
-        &recovered.automation.shortcuts[0].trigger,
-        PersistedTriggerSource::Osc { address } if address == "/removed"
-    ));
+    assert!(
+        recovered.automation.shortcuts.is_empty(),
+        "sensitive OSC trigger rule must be removed rather than collapsed to /removed"
+    );
     assert!(matches!(
         &recovered.automation.activators[0].target,
         PersistedActivatorTarget::OscOut { address, .. } if address == "/removed"
@@ -548,5 +552,13 @@ fn recovered_automation_is_disarmed_loopback_only_and_scrubbed() {
     }
     let dec2 = decode(&text2).expect("exhaustive recovery decode must validate");
     assert_eq!(dec2.automation.shortcuts.len(), 1);
+    assert!(
+        !dec2.automation.shortcuts[0].enabled,
+        "shortcut whose Title target was sensitive must be disabled, not redirected to Preview"
+    );
     assert_eq!(dec2.automation.macros[0].steps.len(), 1);
+    assert!(
+        !dec2.automation.macros[0].steps[0].enabled,
+        "macro step whose Title target was sensitive must be disabled, not redirected to Preview"
+    );
 }

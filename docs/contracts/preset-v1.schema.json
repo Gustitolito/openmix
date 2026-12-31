@@ -1873,7 +1873,7 @@
         },
         {
           "type": "object",
-          "properties": {"Slot": {"type": "integer", "minimum": 1}},
+          "properties": {"Slot": {"type": "integer", "minimum": 1, "maximum": 4294967295}},
           "required": ["Slot"],
           "additionalProperties": false
         },
@@ -1932,7 +1932,7 @@
                 "value": {"type": "string", "maxLength": 1024},
                 "duration_ms": {"type": "integer", "minimum": 0, "maximum": 30000},
                 "selected_name": {"type": "string", "maxLength": 64},
-                "selected_index": {"type": "integer"},
+                "selected_index": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647},
                 "mix": {"$ref": "#/$defs/MixId"},
                 "channel": {"type": "integer", "minimum": 0, "maximum": 255}
               },
@@ -1986,7 +1986,7 @@
             "OnAudioThresholdDb": {
               "type": "object",
               "properties": {
-                "threshold_centi_db": {"type": "integer"}
+                "threshold_centi_db": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647}
               },
               "required": ["threshold_centi_db"],
               "additionalProperties": false
@@ -2086,7 +2086,7 @@
             "Osc": {
               "type": "object",
               "properties": {
-                "address": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^/[!-~]+$"}
+                "address": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^/[!-~]{0,127}$"}
               },
               "required": ["address"],
               "additionalProperties": false
@@ -2121,7 +2121,7 @@
         "value": {"type": "string", "maxLength": 1024},
         "duration_ms": {"type": "integer", "minimum": 0, "maximum": 30000},
         "selected_name": {"type": "string", "maxLength": 64},
-        "selected_index": {"type": "integer"},
+        "selected_index": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647},
         "mix": {"$ref": "#/$defs/MixId"},
         "channel": {"type": "integer", "minimum": 0, "maximum": 255},
         "delay_ms": {"type": "integer", "minimum": 0, "maximum": 60000}
@@ -2195,8 +2195,8 @@
             "OscOut": {
               "type": "object",
               "properties": {
-                "target_addr": {"type": "string", "minLength": 1},
-                "address": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^/[!-~]+$"}
+                "target_addr": {"type": "string", "minLength": 1, "pattern": "^(\\[[0-9a-fA-F:]+\\]|[0-9.]+):[0-9]{1,5}$"},
+                "address": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^/[!-~]{0,127}$"}
               },
               "required": ["target_addr", "address"],
               "additionalProperties": false

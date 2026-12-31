@@ -272,6 +272,12 @@ pub trait UiBackend: Send + Sync + std::fmt::Debug {
             "Shortcut editing is unavailable".into(),
         ))
     }
+    /// Applies a core automation mutation and waits for the authoritative actor
+    /// acknowledgement so Desktop editors keep drafts open on rejection (M8).
+    fn apply_automation_command(&self, command: CoreCommand) -> Result<(), UiNotice> {
+        self.dispatch_core(command)
+            .map_err(UiNotice::DispatchFailed)
+    }
     fn macro_runtime(&self) -> MacroRuntimeView {
         MacroRuntimeView::default()
     }

@@ -253,6 +253,58 @@ async fn state_cache_errors_and_catalog_keep_their_wire_shape() {
     let rescan = http(addr, "POST", "/api/v1/automation/midi/rescan", AUTH, "").await;
     assert_eq!(rescan.status(), 200);
     assert_eq!(rescan.header(VERSION_HEADER), Some("1"));
+    let json_hdr = format!("{AUTH}Content-Type: application/json\r\n");
+    let m_id = uuid::Uuid::new_v4();
+    let m_create = http(
+        addr,
+        "POST",
+        "/api/v1/macros",
+        &json_hdr,
+        &json!({"id": m_id, "name": "Contract Macro", "steps": []}).to_string(),
+    )
+    .await;
+    assert_eq!(m_create.status(), 200);
+    assert_eq!(m_create.header(VERSION_HEADER), Some("1"));
+    let m_del = http(addr, "DELETE", &format!("/api/v1/macros/{m_id}"), AUTH, "").await;
+    assert_eq!(m_del.status(), 204);
+    assert_eq!(m_del.header(VERSION_HEADER), Some("1"));
+    let a_id = uuid::Uuid::new_v4();
+    let a_create = http(
+        addr,
+        "POST",
+        "/api/v1/activators",
+        &json_hdr,
+        &json!({
+            "id": a_id,
+            "kind": "Recording",
+            "target": {"OscOut": {"target_addr": "127.0.0.1:9001", "address": "/tally/rec"}}
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(a_create.status(), 200);
+    assert_eq!(a_create.header(VERSION_HEADER), Some("1"));
+    let a_del = http(
+        addr,
+        "DELETE",
+        &format!("/api/v1/activators/{a_id}"),
+        AUTH,
+        "",
+    )
+    .await;
+    assert_eq!(a_del.status(), 204);
+    assert_eq!(a_del.header(VERSION_HEADER), Some("1"));
+    let mo = http(
+        addr,
+        "POST",
+        "/api/v1/automation/midi-osc",
+        &json_hdr,
+        r#"{"osc_enabled":false,"midi_enabled":false}"#,
+    )
+    .await;
+    assert_eq!(mo.status(), 200);
+    assert_eq!(mo.header(VERSION_HEADER), Some("1"));
+    assert!(mo.json()["backend_status"].is_object());
     fixture.stop().await;
 }
 

@@ -219,6 +219,7 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
 .macro-btn[data-cat="Green"] { border-left-color: #549958; }
 .macro-btn[data-cat="Blue"] { border-left-color: #4f86d6; }
 .macro-btn[data-cat="Orange"] { border-left-color: #d98a32; }
+.macro-btn[data-cat="Yellow"] { border-left-color: #d9c332; }
 .macro-btn[data-cat="Purple"] { border-left-color: #9b6bc7; }
 .macro-btn[data-cat="Cyan"] { border-left-color: #3da8b8; }
 .macro-btn[data-cat="Pink"] { border-left-color: #cc5c9a; }
@@ -656,19 +657,27 @@ async function refreshMacros() {
   const currentSocket = socket;
   const token = {};
   macroRequest = token;
+  let active = false;
   try {
     const response = await api('/api/v1/macros');
-    if (!response.ok) return;
-    const data = await response.json();
     if (current !== epoch || socket !== currentSocket || !online()) return;
-    macroRuntime = data.runtime ?? { running_macro_ids: [], active_run_count: 0 };
-    renderMacros();
-    const active = (macroRuntime.active_run_count ?? 0) > 0;
-    scheduleMacroPoll(active ? 400 : 2000);
+    if (response.ok) {
+      const data = await response.json();
+      if (current !== epoch || socket !== currentSocket || !online()) return;
+      macroRuntime = data.runtime ?? { running_macro_ids: [], active_run_count: 0 };
+      renderMacros();
+      active = (macroRuntime.active_run_count ?? 0) > 0;
+    }
   } catch {
-    if (current === epoch && socket === currentSocket && online()) scheduleMacroPoll(2000);
+    // Keep polling loop alive; transient failures recover on the next interval.
   } finally {
     if (macroRequest === token) macroRequest = null;
+    if (current === epoch && socket === currentSocket && online() && (studio?.automation?.macros?.length ?? 0) > 0) {
+      scheduleMacroPoll(active ? 400 : 2000);
+    } else if (macroRequest === null) {
+      clearTimeout(macroPollTimer);
+      macroPollTimer = null;
+    }
   }
 }
 function renderCaptions() {
@@ -1866,6 +1875,9 @@ function localize() {
   renderMacros();
   renderCaptions();
   renderMacros();
+  if (online() && (studio?.automation?.macros?.length ?? 0) > 0 && !macroPollTimer && !macroRequest) {
+    scheduleMacroPoll(2000);
+  }
   for (const strip of strips.values()) {
     localizeStrip(strip);
     renderDb(strip);
