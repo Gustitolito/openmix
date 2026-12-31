@@ -670,3 +670,190 @@ fn v160_automation_round_trips_in_both_formats_and_validates_bounds() {
     assert!(!kb_json.contains("modifiers"));
     assert!(!kb_json.contains("global"));
 }
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "validates all 5 golden fixtures, a fully populated Track B preset, and negative schema cases"
+)]
+fn golden_and_track_b_presets_validate_against_draft_2020_12_json_schema() {
+    use openmix_core::{
+        InputCategory, InputSourceConfig, InputTarget, MacroDefinition, MacroStep, MacroStepKind,
+        MixId, PersistedActivatorKind, PersistedActivatorRule, PersistedActivatorTarget,
+        PersistedKeyModifiers, PersistedMidiMessageKind, PersistedShortcutAction,
+        PersistedShortcutRule, PersistedTriggerSource, SlotNumber,
+    };
+
+    let schema_json: Value = serde_json::from_str(include_str!(
+        "../../../docs/contracts/preset-v1.schema.json"
+    ))
+    .expect("preset schema must be valid JSON");
+    let schema_id = "https://openmix.studio/schemas/preset-v1.schema.json";
+    let mut schemas = boon::Schemas::new();
+    let mut compiler = boon::Compiler::new();
+    compiler
+        .add_resource(schema_id, schema_json)
+        .expect("register preset schema");
+    let sch_index = compiler
+        .compile(schema_id, &mut schemas)
+        .expect("compile Draft 2020-12 preset schema");
+
+    // 1. All 5 golden legacy fixtures pass the Draft 2020-12 schema.
+    for (idx, (json_fixture, _)) in GOLDENS.iter().enumerate() {
+        let doc: Value = serde_json::from_str(json_fixture).unwrap();
+        let res = schemas.validate(&doc, sch_index);
+        assert!(res.is_ok(), "golden fixture #{idx} failed schema: {res:?}");
+    }
+
+    // 2. Populated Track B preset including root "/", Slot(1000), IPv4-mapped & scoped IPv6.
+    let mut engine = common::engine();
+    let cam = openmix_core::InputId::new();
+    common::apply(
+        &mut engine,
+        CoreCommand::AddInput {
+            id: Some(cam),
+            title: "Cam 1".into(),
+            short_title: None,
+            category: InputCategory::Yellow,
+            source: InputSourceConfig::Blank,
+            insert_at: None,
+            auto_assign_bus: true,
+        },
+    );
+    let mut preset = StudioPreset::from_snapshot(&engine.snapshot(), "Track B Full", "");
+    preset.automation.macros.push(MacroDefinition {
+        id: uuid::Uuid::new_v4(),
+        name: "Schema Macro".into(),
+        description: "Full step coverage".into(),
+        category: InputCategory::Yellow,
+        allow_concurrent: true,
+        steps: vec![
+            MacroStep {
+                enabled: true,
+                label: "Cut".into(),
+                continue_on_error: true,
+                kind: MacroStepKind::Function {
+                    function: "CutDirect".into(),
+                    target: Some(InputTarget::Slot(SlotNumber::new(1000).unwrap())),
+                    value: String::new(),
+                    duration_ms: 0,
+                    selected_name: None,
+                    selected_index: None,
+                    mix: MixId::Main,
+                    channel: None,
+                },
+            },
+            MacroStep {
+                enabled: true,
+                label: "Pause".into(),
+                continue_on_error: false,
+                kind: MacroStepKind::Wait { duration_ms: 250 },
+            },
+        ],
+    });
+    preset.automation.shortcuts.push(PersistedShortcutRule {
+        id: uuid::Uuid::new_v4(),
+        title: "Root OSC".into(),
+        enabled: true,
+        trigger: PersistedTriggerSource::Osc {
+            address: "/".into(),
+        },
+        action: PersistedShortcutAction {
+            function: "Cut".into(),
+            target: None,
+            value: String::new(),
+            duration_ms: 0,
+            selected_name: None,
+            selected_index: None,
+            mix: MixId::Main,
+            channel: None,
+            delay_ms: 0,
+        },
+    });
+    preset.automation.shortcuts.push(PersistedShortcutRule {
+        id: uuid::Uuid::new_v4(),
+        title: "MIDI Rule".into(),
+        enabled: true,
+        trigger: PersistedTriggerSource::Midi {
+            device: None,
+            channel: 1,
+            kind: PersistedMidiMessageKind::NoteOn,
+            number: 60,
+            value_match: Some(127),
+        },
+        action: PersistedShortcutAction {
+            function: "Cut".into(),
+            target: Some(InputTarget::Title("Cam 1".into())),
+            value: String::new(),
+            duration_ms: 0,
+            selected_name: None,
+            selected_index: None,
+            mix: MixId::Main,
+            channel: None,
+            delay_ms: 0,
+        },
+    });
+    preset.automation.shortcuts.push(PersistedShortcutRule {
+        id: uuid::Uuid::new_v4(),
+        title: "KB Default".into(),
+        enabled: true,
+        trigger: PersistedTriggerSource::Keyboard {
+            key: "Space".into(),
+            modifiers: PersistedKeyModifiers::default(),
+            global: false,
+        },
+        action: PersistedShortcutAction {
+            function: "Cut".into(),
+            target: None,
+            value: String::new(),
+            duration_ms: 0,
+            selected_name: None,
+            selected_index: None,
+            mix: MixId::Main,
+            channel: None,
+            delay_ms: 0,
+        },
+    });
+    for target_addr in [
+        "127.0.0.1:9005",
+        "[::ffff:127.0.0.1]:9005",
+        "[fe80::1%2]:9005",
+    ] {
+        preset.automation.activators.push(PersistedActivatorRule {
+            id: uuid::Uuid::new_v4(),
+            kind: PersistedActivatorKind::Recording,
+            input: None,
+            target: PersistedActivatorTarget::OscOut {
+                target_addr: target_addr.into(),
+                address: "/tally".into(),
+            },
+        });
+    }
+    preset.automation.midi_osc.osc_enabled = true;
+    preset.automation.midi_osc.midi_enabled = true;
+    preset.automation.midi_osc.osc_listen_port = 9001;
+    let doc: Value =
+        serde_json::from_str(&serialize_preset(&preset, PresetFormat::Json).unwrap()).unwrap();
+    let res = schemas.validate(&doc, sch_index);
+    assert!(res.is_ok(), "Track B preset failed schema: {res:?}");
+
+    // 3. Invalid schema cases are rejected.
+    let mut bad_port = doc.clone();
+    bad_port["automation"]["midi_osc"]["osc_listen_port"] = serde_json::json!(80);
+    assert!(schemas.validate(&bad_port, sch_index).is_err());
+
+    let mut bad_addr = doc.clone();
+    bad_addr["automation"]["shortcuts"][0]["trigger"]["Osc"]["address"] =
+        serde_json::json!("no-slash");
+    assert!(schemas.validate(&bad_addr, sch_index).is_err());
+
+    let mut bad_slot_zero = doc.clone();
+    bad_slot_zero["automation"]["macros"][0]["steps"][0]["kind"]["Function"]["target"]["Slot"] =
+        serde_json::json!(0);
+    assert!(schemas.validate(&bad_slot_zero, sch_index).is_err());
+
+    let mut bad_slot_overflow = doc;
+    bad_slot_overflow["automation"]["macros"][0]["steps"][0]["kind"]["Function"]["target"]["Slot"] =
+        serde_json::json!(4_294_967_296_u64);
+    assert!(schemas.validate(&bad_slot_overflow, sch_index).is_err());
+}

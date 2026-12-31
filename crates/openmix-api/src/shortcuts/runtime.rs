@@ -608,6 +608,10 @@ impl ShortcutEngine {
         {
             entry.cancel();
             entry.pending = self.shutdown.child_token();
+            // L-3: Fresh continuous slot + running flag so an exiting old worker
+            // cannot clear the flag or consume updates for the replacement generation.
+            entry.latest_continuous = Arc::default();
+            entry.continuous_running = Arc::default();
         }
     }
 

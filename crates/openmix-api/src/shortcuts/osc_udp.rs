@@ -467,10 +467,15 @@ impl OscBackend for UdpOscBackend {
         if self.shutdown.is_cancelled() {
             return Err("OSC backend is shutting down".into());
         }
-        if Handle::try_current().is_ok() {
-            tokio::task::block_in_place(|| self.handle.block_on(self.reconfigure_async(settings)))
-        } else {
-            self.handle.block_on(self.reconfigure_async(settings))
+        match Handle::try_current() {
+            Ok(curr) if curr.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(|| self.handle.block_on(self.reconfigure_async(settings)))
+            }
+            Ok(_) => Err(
+                "synchronous OSC reconfigure cannot block on a current-thread Tokio runtime; use reconfigure_async"
+                    .into(),
+            ),
+            Err(_) => self.handle.block_on(self.reconfigure_async(settings)),
         }
     }
 
@@ -537,16 +542,26 @@ impl OscBackend for UdpOscBackend {
 
     fn shutdown(&self) {
         self.shutdown.cancel();
-        self.listener_gen.fetch_add(1, Ordering::AcqRel);
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        if let Some((cancel, task)) = self.take_listener() {
-            cancel.cancel();
-            if let Some(handle) = task {
-                if Handle::try_current().is_ok() {
-                    let _ = tokio::task::block_in_place(|| self.handle.block_on(handle));
-                } else {
-                    let _ = self.handle.block_on(handle);
+        match Handle::try_current() {
+            Ok(curr) if curr.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(|| self.handle.block_on(self.shutdown_async()));
+            }
+            Ok(_) => {
+                // On a current-thread runtime, avoid block_in_place panic; still
+                // cancel immediately and spawn async teardown if lock is contended.
+                self.listener_gen.fetch_add(1, Ordering::AcqRel);
+                self.generation.fetch_add(1, Ordering::AcqRel);
+                if let Some((cancel, task)) = self.take_listener() {
+                    cancel.cancel();
+                    if let Some(handle) = task {
+                        drop(self.handle.spawn(async move {
+                            let _ = handle.await;
+                        }));
+                    }
                 }
+            }
+            Err(_) => {
+                self.handle.block_on(self.shutdown_async());
             }
         }
     }

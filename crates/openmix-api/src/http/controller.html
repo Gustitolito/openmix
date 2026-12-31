@@ -672,7 +672,8 @@ async function refreshMacros() {
     // Keep polling loop alive; transient failures recover on the next interval.
   } finally {
     if (macroRequest === token) macroRequest = null;
-    if (current === epoch && socket === currentSocket && online() && (studio?.automation?.macros?.length ?? 0) > 0) {
+    if (current !== epoch || socket !== currentSocket) return;
+    if (online() && (studio?.automation?.macros?.length ?? 0) > 0) {
       scheduleMacroPoll(active ? 400 : 2000);
     } else if (macroRequest === null) {
       clearTimeout(macroPollTimer);

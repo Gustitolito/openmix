@@ -753,12 +753,12 @@ impl StudioApp {
                         self.automation.macro_error = None;
                         self.automation.macro_edit = Some(macro_def.clone());
                     }
-                    if ui.button(tr(Message::PanelDelete)).clicked() {
-                        let _ = self
+                    if ui.button(tr(Message::PanelDelete)).clicked()
+                        && let Err(notice) = self
                             .backend
-                            .apply_automation_command(CoreCommand::RemoveMacro {
-                                id: macro_def.id,
-                            });
+                            .apply_automation_command(CoreCommand::RemoveMacro { id: macro_def.id })
+                    {
+                        self.notice(notice);
                     }
                 });
                 if !macro_def.description.is_empty() {
@@ -1165,10 +1165,12 @@ impl StudioApp {
                                     self.automation.shortcut_error = None;
                                     self.automation.shortcut_edit = Some(rule.clone());
                                 }
-                                if ui.button(tr(Message::PanelDelete)).clicked() {
-                                    let _ = self.backend.apply_automation_command(
+                                if ui.button(tr(Message::PanelDelete)).clicked()
+                                    && let Err(notice) = self.backend.apply_automation_command(
                                         CoreCommand::RemoveAutomationShortcut { id: rule.id },
-                                    );
+                                    )
+                                {
+                                    self.notice(notice);
                                 }
                             });
                             ui.end_row();
@@ -1428,10 +1430,12 @@ impl StudioApp {
                     self.automation.activator_error = None;
                     self.automation.activator_edit = Some(rule.clone());
                 }
-                if ui.button(tr(Message::PanelDelete)).clicked() {
-                    let _ = self.backend.apply_automation_command(
+                if ui.button(tr(Message::PanelDelete)).clicked()
+                    && let Err(notice) = self.backend.apply_automation_command(
                         CoreCommand::RemoveAutomationActivator { id: rule.id },
-                    );
+                    )
+                {
+                    self.notice(notice);
                 }
             });
         }

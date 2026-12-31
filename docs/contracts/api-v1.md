@@ -301,3 +301,5 @@ Crash recovery always disables OSC and MIDI, resets `osc_listen_host` to `127.0.
 - `applied_revision`: last revision whose OSC and MIDI settings both applied successfully (`null` when not yet applied).
 - `osc_error` (optional): last OSC listener bind/reconfigure failure message. A `POST` can return HTTP `200` once core settings commit even if OS port binding fails; clients must inspect `backend_status.osc_error` to detect bind failures and retry.
 - `midi_error` (optional): last native MIDI open/reconfigure failure message. Failed settings are never cached as applied.
+
+Default `MidiOscSettings` fields (`osc_enabled: false`, `osc_listen_host: "127.0.0.1"`, `osc_listen_port: 9001`, `allow_remote_osc: false`, `midi_enabled: false`) may be omitted when serialized inside `settings`; clients must apply documented defaults on deserialization.

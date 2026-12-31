@@ -596,12 +596,26 @@ impl UiBackend for AppUiBackend {
     }
 
     fn apply_automation_command(&self, command: CoreCommand) -> Result<(), UiNotice> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
         self.send(Request::Core(Box::new(command), Some(tx)))
             .map_err(UiNotice::DispatchFailed)?;
-        let result = rx
-            .blocking_recv()
-            .map_err(|_| UiNotice::DispatchFailed(UiDispatchError::Disconnected))?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let result = loop {
+            match rx.try_recv() {
+                Ok(res) => break res,
+                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                    return Err(UiNotice::DispatchFailed(UiDispatchError::Disconnected));
+                }
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(UiNotice::FileIoError(
+                            "Timed out waiting for automation command acknowledgement".into(),
+                        ));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+        };
         match result {
             Ok(_) => {
                 let snap = self.snapshot();
