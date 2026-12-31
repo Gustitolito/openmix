@@ -3916,7 +3916,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "openmix-api"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3948,7 +3948,7 @@ dependencies = [
 
 [[package]]
 name = "openmix-app"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "arc-swap",
  "clap",
@@ -3977,7 +3977,7 @@ dependencies = [
 
 [[package]]
 name = "openmix-audio"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "cpal",
  "criterion 0.5.1",
@@ -3992,7 +3992,7 @@ dependencies = [
 
 [[package]]
 name = "openmix-call-server"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4014,7 +4014,7 @@ dependencies = [
 
 [[package]]
 name = "openmix-compositor"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "allocation-counter",
  "bytemuck",
@@ -4030,7 +4030,7 @@ dependencies = [
 
 [[package]]
 name = "openmix-core"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "arc-swap",
  "bitflags 2.13.2",
@@ -4045,7 +4045,7 @@ dependencies = [
 
 [[package]]
 name = "openmix-i18n"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4053,7 +4053,7 @@ dependencies = [
 
 [[package]]
 name = "openmix-recovery"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "chrono",
  "openmix-core",
@@ -4066,7 +4066,7 @@ dependencies = [
 
 [[package]]
 name = "openmix-ui"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "criterion 0.7.0",
  "eframe",
@@ -4089,7 +4089,7 @@ dependencies = [
 
 [[package]]
 name = "openmix-vcam-win"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "openmix-video",
  "windows 0.62.2",
@@ -4098,7 +4098,7 @@ dependencies = [
 
 [[package]]
 name = "openmix-video"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "arc-swap",
  "ashpd",

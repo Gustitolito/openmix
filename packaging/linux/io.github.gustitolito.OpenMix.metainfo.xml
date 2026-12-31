@@ -19,10 +19,11 @@
     </p>
     <ul>
       <li>GPU-accelerated Preview/Program switching, 8 overlays/stingers, MultiView 24, and Dual-Canvas (16:9 + 9:16)</li>
-      <li>Multi-bus real-time audio mixer (Master + Buses A–G) with DSP, per-app capture, and Voice-Activity Auto-Switching</li>
+      <li>Multi-bus real-time audio mixer (Master + Buses A–G) with 5-band parametric EQ, De-Esser, Sidechain Auto-Ducking, Broadcast Loudness Targets, per-app capture, and Voice-Activity Auto-Switching</li>
+      <li>Multi-step Macros, persisted triggers/activators, native OSC 1.0 UDP, native MIDI (WinMM/ALSA/CoreMIDI) with MIDI/OSC Learn, Bitfocus Companion, and Web Controller</li>
       <li>Broadcast Live Captions (GPU Open Captions, embedded ATSC A/53 CEA-608/708, WebVTT/SRT sidecars, and local STT)</li>
       <li>Hardware-accelerated recording, multi-bus ISO capture, RTMP/SRT streaming, and built-in OMT LAN transport</li>
-      <li>4-camera Instant Replay Quad View, non-destructive media trim/cues, Live Show Rundown, Bitfocus Companion, Web Controller, and OpenMix Call</li>
+      <li>4-camera Instant Replay Quad View, non-destructive media trim/cues, Live Show Rundown, and OpenMix Call</li>
     </ul>
   </description>
   <screenshots>
@@ -54,6 +55,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.6.0" date="2026-12-31">
+      <description>
+        <p>Added Broadcast Audio DSP Pro (zero-allocation real-time Sidechain Auto-Ducking, split-band De-Esser, interactive 5-band parametric EQ curve, full Gate/Compressor/True-Peak Limiter controls, Broadcast Loudness Targets, live GR/Duck meters, and 1-click DSP presets) plus Multi-Step Macros, persisted v1-compatible triggers/activators, pure-Rust native OSC 1.0 UDP, cross-platform native MIDI (WinMM/ALSA/CoreMIDI) with 1-click MIDI/OSC Learn, Web Controller Macro Deck, and Bitfocus Companion 1.6.0.</p>
+      </description>
+    </release>
     <release version="1.5.1" date="2026-12-29">
       <description>
         <p>Fixed 9:16 vertical Open Captions font scaling and lossless wrapping, kept preset_dirty clean across temporary Auto-Switch manual overrides, clamped WebVTT/SRT sidecar cue end timestamps on Clear and recording stop, and fixed Desktop toast notification horizontal width.</p>
