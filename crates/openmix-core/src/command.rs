@@ -845,6 +845,32 @@ pub enum CoreCommand {
     /// Cancels a manual-override hold immediately (ephemeral, not undoable).
     ClearAutoSwitchOverride,
 
+    // --- Automation (Macros, Shortcuts, Activators, MIDI/OSC) ---
+    UpsertMacro {
+        macro_def: crate::MacroDefinition,
+    },
+    RemoveMacro {
+        id: uuid::Uuid,
+    },
+    UpsertAutomationShortcut {
+        rule: crate::PersistedShortcutRule,
+    },
+    RemoveAutomationShortcut {
+        id: uuid::Uuid,
+    },
+    UpsertAutomationActivator {
+        rule: crate::PersistedActivatorRule,
+    },
+    RemoveAutomationActivator {
+        id: uuid::Uuid,
+    },
+    SetMidiOscSettings {
+        settings: crate::MidiOscSettings,
+    },
+    ReplaceAutomationConfig {
+        config: crate::AutomationConfig,
+    },
+
     // --- Presets & Session Lifecycle ---
     LoadPreset {
         preset: Box<StudioPreset>,

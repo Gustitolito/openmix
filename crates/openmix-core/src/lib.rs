@@ -17,6 +17,7 @@ pub mod audio;
 pub mod audio_dsp;
 pub use audio_dsp::*;
 pub mod auto_switch;
+pub mod automation;
 pub mod call;
 pub mod command;
 pub mod data;
@@ -58,6 +59,7 @@ pub use crate::auto_switch::{
     AutoSwitchSpeakerRule, AutoSwitchSpeakerTelemetry, AutoSwitchState, AutoSwitchStatus,
     MAX_AUTO_SWITCH_SPEAKERS, ManualOverrideMode,
 };
+pub use crate::automation::*;
 pub use crate::call::{
     CallConnectionState, CallReturnAudio, CallRuntimeStatus, CallSourceConfig, CallVideoPreset,
 };

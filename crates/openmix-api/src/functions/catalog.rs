@@ -104,6 +104,8 @@ static CATALOG: std::sync::LazyLock<Vec<FunctionDefinition>> = std::sync::LazyLo
         Automation [] ClearPendingTriggers RundownGo RundownHold RundownHoldOn RundownHoldOff RundownAutoAdvance RundownAutoAdvanceOn RundownAutoAdvanceOff RundownStop;
         Automation [Value] RundownSkip RundownSelectNext SetAutoSwitchEnabled;
         Automation [] ToggleAutoSwitch ResumeAutoSwitch;
+        Automation [Value] RunMacro StopMacro;
+        Automation [] StopAllMacros;
     }
 });
 

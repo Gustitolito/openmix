@@ -496,7 +496,14 @@ fn single_target(category: Category, name: &str) -> bool {
         || name.contains("AutoSwitch")
         || matches!(
             name,
-            "JumpToCue" | "NextCue" | "PreviousCue" | "UndoConfig" | "RedoConfig"
+            "JumpToCue"
+                | "NextCue"
+                | "PreviousCue"
+                | "UndoConfig"
+                | "RedoConfig"
+                | "RunMacro"
+                | "StopMacro"
+                | "StopAllMacros"
         )
         || matches!(
             category,

@@ -605,5 +605,30 @@ export function getFeedbackDefinitions(state) {
 		}
 	}
 
+	if (state.supportsMacros()) {
+		const macroChoices = state.macros.list.map((m) => ({ id: m.id, label: m.name }))
+		feedbacks.macro_running = {
+			type: 'boolean',
+			name: 'Macro: Running',
+			description: 'Highlights while the selected macro (or any macro) is running.',
+			defaultStyle: { bgcolor: COLORS.GREEN, color: COLORS.WHITE },
+			options: [
+				{
+					type: 'dropdown',
+					id: 'macro',
+					label: 'Macro (blank = any)',
+					default: '',
+					choices: [{ id: '', label: 'Any Running Macro' }, ...macroChoices],
+					allowCustom: true,
+				},
+			],
+			callback: (feedback) => {
+				const target = String(feedback.options.macro ?? '').trim()
+				if (!target) return state.macros.runningIds.size > 0
+				return state.macros.runningIds.has(target)
+			},
+		}
+	}
+
 	return feedbacks
 }

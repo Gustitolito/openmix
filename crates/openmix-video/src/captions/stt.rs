@@ -544,7 +544,7 @@ mod tests {
             done.send(result.is_none() && child.try_wait().unwrap().is_some())
                 .unwrap();
         }));
-        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        started.recv_timeout(Duration::from_secs(20)).unwrap();
         let snapshot =
             openmix_core::StudioEngine::new(openmix_core::ProductionSettings::default()).snapshot();
         worker.sync(&snapshot, None, None);

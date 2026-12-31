@@ -438,6 +438,9 @@ impl StudioEngine {
         if self.state.auto_switch.config.prune_input(id) {
             self.reconcile_auto_switch(&prev_auto, tx);
         }
+        if self.state.automation.prune_input(id) {
+            tx.event(StudioEventKind::AutomationUpdated);
+        }
         let outputs = &mut self.state.outputs;
         let overrides = &mut outputs.multiview.cell_overrides;
         let old_len = overrides.len();

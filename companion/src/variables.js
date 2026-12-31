@@ -115,6 +115,12 @@ export function getVariableDefinitions(state) {
 		)
 	}
 
+	if (state.supportsMacros()) {
+		defs.push(
+			{ variableId: 'macros_running_count', name: 'Currently running macros count' },
+		)
+	}
+
 	return Object.fromEntries(defs.map(({ variableId, name }) => [variableId, { name }]))
 }
 
@@ -234,6 +240,10 @@ export function computeVariableValues(state) {
 	if (state.hasCapability('live_captions')) {
 		values.captions_enabled = String(state.captions.enabled)
 		values.captions_live_text = state.captions.liveText
+	}
+
+	if (state.supportsMacros()) {
+		values.macros_running_count = String(state.macros.runningIds.size)
 	}
 
 	return values

@@ -17,3 +17,6 @@ thiserror = "2.0.21"
 toml = "1.2.3"
 url = "2.5"
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
+
+[dev-dependencies]
+boon = "0.6.1"

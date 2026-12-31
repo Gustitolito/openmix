@@ -317,6 +317,7 @@ impl DeEsser {
         let wet = self.wet.step();
         if wet == 0.0 {
             self.envelope = 0.0;
+            self.band.filter = Biquad::new(self.band.target);
             return (x, 0.0);
         }
         let bp = self.band.tick(x);

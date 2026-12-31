@@ -52,6 +52,8 @@ jobs:
         run: cargo clippy -p openmix-audio --all-targets --features wasapi-backend -- -D warnings
       - name: Run clippy (openmix-audio CPAL backend)
         run: cargo clippy -p openmix-audio --all-targets --features cpal-backend -- -D warnings
+      - name: Run clippy (openmix-api MIDI backend)
+        run: cargo clippy -p openmix-api --all-targets --features midi-backend -- -D warnings
       - name: Run clippy (openmix-ui desktop host)
         run: cargo clippy -p openmix-ui --all-targets --features desktop -- -D warnings
       - name: Validate locale catalogs

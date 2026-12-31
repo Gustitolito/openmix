@@ -1711,5 +1711,46 @@ export function getActionDefinitions(controller) {
 		}
 	}
 
+	// --- Optional v1.6.0 extension: Multi-Step Macros (#44) ---
+	if (state.supportsMacros()) {
+		const macroChoices = state.macros.list.map((m) => ({ id: m.id, label: m.name }))
+		actions.macro_run = {
+			name: 'Macro: Run',
+			description: 'Runs a saved multi-step macro by UUID or name.',
+			options: [
+				{
+					type: 'dropdown',
+					id: 'macro',
+					label: 'Macro (UUID or name)',
+					default: macroChoices[0]?.id ?? '',
+					choices: macroChoices,
+					allowCustom: true,
+				},
+			],
+			callback: async (event) => runFn('RunMacro', { Value: String(event.options.macro ?? '') }, { refreshAfter: true }),
+		}
+		actions.macro_stop = {
+			name: 'Macro: Stop',
+			description: 'Stops a running macro by UUID.',
+			options: [
+				{
+					type: 'dropdown',
+					id: 'macro',
+					label: 'Macro (UUID)',
+					default: macroChoices[0]?.id ?? '',
+					choices: macroChoices,
+					allowCustom: true,
+				},
+			],
+			callback: async (event) => runFn('StopMacro', { Value: String(event.options.macro ?? '') }, { refreshAfter: true }),
+		}
+		actions.macro_stop_all = {
+			name: 'Macro: Stop All',
+			description: 'Stops every currently running macro immediately.',
+			options: [],
+			callback: async () => runFn('StopAllMacros', {}, { refreshAfter: true }),
+		}
+	}
+
 	return actions
 }

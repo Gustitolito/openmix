@@ -906,5 +906,47 @@ export function getPresetDefinitions(state) {
 		groups: [{ id: 'replay_main', name: 'Instant Replay Controls', type: 'simple', presets: replayIds }],
 	})
 
+	if (state.supportsMacros()) {
+		const macroIds = [
+			addPreset(
+				'macro_stop_all',
+				simplePreset(
+					'Macro: Stop All',
+					{ text: 'STOP ALL\nMACROS', bgcolor: COLORS.DARK_RED },
+					[{ actionId: 'macro_stop_all', options: {} }],
+					[
+						{
+							feedbackId: 'macro_running',
+							options: { macro: '' },
+							style: { bgcolor: COLORS.RED, color: COLORS.WHITE },
+						},
+					],
+				),
+			),
+			...state.macros.list.map((m) =>
+				addPreset(
+					`macro_run_${m.id}`,
+					simplePreset(
+						`Macro: ${m.name}`,
+						{ text: m.name, bgcolor: COLORS.DARK_GRAY },
+						[{ actionId: 'macro_run', options: { macro: m.id } }],
+						[
+							{
+								feedbackId: 'macro_running',
+								options: { macro: m.id },
+								style: { bgcolor: COLORS.GREEN, color: COLORS.WHITE },
+							},
+						],
+					),
+				),
+			),
+		]
+		structure.push({
+			id: 'macros',
+			name: 'Macros',
+			groups: [{ id: 'macros_main', name: 'Saved Macros', type: 'simple', presets: macroIds }],
+		})
+	}
+
 	return { structure, presets }
 }

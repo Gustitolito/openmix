@@ -20,8 +20,8 @@ use crate::backend::{
 };
 use crate::dialogs::ptz::PtzHoldState;
 use crate::dialogs::{
-    AddInputDraft, AutoSwitchDraft, BrowserDraft, DataDraft, PtzDraft, ReplayDraft, ShortcutDraft,
-    TitleDraft,
+    AddInputDraft, AutoSwitchDraft, AutomationDraft, AutomationTab, BrowserDraft, DataDraft,
+    PtzDraft, ReplayDraft, ShortcutDraft, TitleDraft,
 };
 use crate::fullscreen::{FullscreenViewportState, MonitorDescriptor};
 use crate::i18n::{Language, format, shortcut_hint, tr, with_locale};
@@ -94,6 +94,7 @@ pub struct StudioApp {
     pub(crate) pending_vcam_start: Option<(u64, openmix_video::ExternalOutputConfig)>,
     pub(crate) dual_record_draft: Option<bool>,
     pub(crate) shortcuts: ShortcutDraft,
+    pub(crate) automation: AutomationDraft,
     pub(crate) preflight_panel: crate::dialogs::preflight::PreflightPanel,
     pub(crate) preset_name: Option<String>,
     pub(crate) language: Language,
@@ -153,6 +154,7 @@ impl StudioApp {
             pending_vcam_start: None,
             dual_record_draft: None,
             shortcuts: ShortcutDraft::default(),
+            automation: AutomationDraft::default(),
             preflight_panel: crate::dialogs::preflight::PreflightPanel::default(),
             preset_name: None,
             language: Language::default(),
@@ -336,6 +338,11 @@ impl StudioApp {
         }
         if self.state.open_modal != Some(ActiveModal::AutoSwitch) {
             self.auto_switch_draft = None;
+        }
+        if self.state.open_modal != Some(ActiveModal::ShortcutsAndTriggers) {
+            self.automation.midi_osc_draft = None;
+            self.automation.midi_learn = false;
+            self.automation.osc_learn = false;
         }
         if !matches!(
             self.state.open_modal,
@@ -526,7 +533,21 @@ impl StudioApp {
             if ui.button(tr(Message::Ptz)).clicked() {
                 self.open_ptz(None);
             }
+            let macros_running = self.backend.macro_runtime().active_run_count > 0;
+            let macros_btn = egui::Button::new(tr(Message::MacrosTopButton));
+            if ui
+                .add(if macros_running {
+                    macros_btn.fill(egui::Color32::from_rgb(0x1f, 0x5c, 0x2d))
+                } else {
+                    macros_btn
+                })
+                .clicked()
+            {
+                self.automation.tab = AutomationTab::Macros;
+                self.state.open_modal = Some(ActiveModal::ShortcutsAndTriggers);
+            }
             if ui.button(tr(Message::DesktopShortcuts)).clicked() {
+                self.automation.tab = AutomationTab::Shortcuts;
                 self.state.open_modal = Some(ActiveModal::ShortcutsAndTriggers);
             }
             if ui.button(tr(Message::DesktopSettings)).clicked() {
@@ -1185,7 +1206,8 @@ impl StudioApp {
             };
             if self.state.modal_key_capture_active {
                 if !matches!(key, Key::Tab) {
-                    self.shortcuts.capture(event);
+                    self.shortcuts.capture(event.clone());
+                    self.automation.capture_key(event);
                     self.state.modal_key_capture_active = false;
                 }
                 return;

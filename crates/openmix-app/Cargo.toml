@@ -14,7 +14,7 @@ path = "src/main.rs"
 arc-swap = "1"
 clap = { version = "4", features = ["derive"] }
 egui = { git = "https://github.com/emilk/egui.git", rev = "919318047be52750242306255afcc20126c56cd9", default-features = false }
-openmix-api = { path = "../openmix-api" }
+openmix-api = { path = "../openmix-api", features = ["midi-backend"] }
 openmix-audio = { path = "../openmix-audio" }
 openmix-compositor = { path = "../openmix-compositor" }
 openmix-core = { path = "../openmix-core" }

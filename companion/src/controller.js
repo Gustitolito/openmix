@@ -290,15 +290,22 @@ export class OpenMixController {
 
 			if (generation !== this.connectGeneration || this.destroyed) return
 
-			// 3. Seed authoritative state & diagnostics unconditionally over HTTP
+			// 3. Seed authoritative state, diagnostics, and optional macros runtime unconditionally over HTTP
 			httpClient.resetEtag()
-			const [stateRes, diagRes] = await Promise.all([
+			const [stateRes, diagRes, macrosRes] = await Promise.all([
 				httpClient.getState({ conditional: false }),
 				httpClient.getDiagnostics().catch((err) => {
 					if (err instanceof OpenMixHttpError && err.isAuthError) throw err
 					this.log('warn', `Diagnostics fetch warning: ${err.message}`)
 					return null
 				}),
+				this.state.supportsMacros()
+					? httpClient.getMacros().catch((err) => {
+							if (err instanceof OpenMixHttpError && err.isAuthError) throw err
+							this.log('warn', `Macros fetch warning: ${err.message}`)
+							return null
+						})
+					: Promise.resolve(null),
 			])
 
 			if (generation !== this.connectGeneration || this.destroyed) return
@@ -308,6 +315,9 @@ export class OpenMixController {
 			}
 			if (diagRes) {
 				this.state.applyDiagnostics(diagRes)
+			}
+			if (macrosRes?.runtime) {
+				this.state.applyMacrosRuntime(macrosRes.runtime)
 			}
 
 			// 4. Replay buffered TCP tally & activator frames on top of the HTTP seed
@@ -481,6 +491,26 @@ export class OpenMixController {
 				if (generation !== this.connectGeneration || this.destroyed) return
 				this.state.applyDiagnostics(diag)
 				updated = true
+			}
+
+			if (this.state.supportsMacros()) {
+				const macrosRes = await this.http.getMacros().catch((err) => {
+					if (err instanceof OpenMixHttpError && err.isAuthError) throw err
+					this.log('debug', `Macros runtime poll skipped: ${err.message}`)
+					return null
+				})
+				if (generation !== this.connectGeneration || this.destroyed) return
+				if (macrosRes && typeof macrosRes === 'object') {
+					if (Array.isArray(macrosRes.macros)) {
+						const prevSig = this.state.macros.list.map((m) => `${m.id}:${m.name}`).join('|')
+						this.state.applyMacrosSnapshot({ macros: macrosRes.macros })
+						const nextSig = this.state.macros.list.map((m) => `${m.id}:${m.name}`).join('|')
+						if (prevSig !== nextSig) structureChanged = true
+					}
+					if (macrosRes.runtime && this.state.applyMacrosRuntime(macrosRes.runtime)) {
+						updated = true
+					}
+				}
 			}
 
 			if (structureChanged) {

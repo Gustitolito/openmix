@@ -135,7 +135,7 @@ async fn version_and_health_preserve_auth_and_advertise_the_contract() {
                 "live_data_sources", "instant_replay", "virtual_camera", "web_browser", "ptz",
                 "media_plugins", "app_audio", "media_trim", "media_cues", "rundown", "multiview_24", "iso_audio_buses", "replay_quad_view", "config_history", "dual_canvas",
                 "omt_transport", "reference_plugins", "live_captions", "closed_captions_cea608", "voice_auto_switch",
-            "broadcast_audio_dsp", "audio_auto_ducking",
+                "broadcast_audio_dsp", "audio_auto_ducking", "macros", "native_osc", "native_midi",
             ],
         })
     );
@@ -143,6 +143,10 @@ async fn version_and_health_preserve_auth_and_advertise_the_contract() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "contract test checks state cache, errors, catalog, and Track B additive routes"
+)]
 async fn state_cache_errors_and_catalog_keep_their_wire_shape() {
     let fixture = Fixture::start().await;
     let addr = fixture.server.http_addr;
@@ -236,9 +240,76 @@ async fn state_cache_errors_and_catalog_keep_their_wire_shape() {
         "SetDuckingEnabled",
         "ToggleDucking",
         "ResetLoudness",
+        "RunMacro",
+        "StopMacro",
+        "StopAllMacros",
     ] {
-        assert!(names.contains(name));
+        assert!(names.contains(name), "missing function {name}");
     }
+    for route in [
+        "/api/v1/macros",
+        "/api/v1/activators",
+        "/api/v1/automation/midi-osc",
+    ] {
+        let resp = http(addr, "GET", route, AUTH, "").await;
+        assert_eq!(resp.status(), 200, "route {route}");
+        assert_eq!(resp.header(VERSION_HEADER), Some("1"), "route {route}");
+    }
+    let rescan = http(addr, "POST", "/api/v1/automation/midi/rescan", AUTH, "").await;
+    assert_eq!(rescan.status(), 200);
+    assert_eq!(rescan.header(VERSION_HEADER), Some("1"));
+    let json_hdr = format!("{AUTH}Content-Type: application/json\r\n");
+    let m_id = uuid::Uuid::new_v4();
+    let m_create = http(
+        addr,
+        "POST",
+        "/api/v1/macros",
+        &json_hdr,
+        &json!({"id": m_id, "name": "Contract Macro", "steps": []}).to_string(),
+    )
+    .await;
+    assert_eq!(m_create.status(), 200);
+    assert_eq!(m_create.header(VERSION_HEADER), Some("1"));
+    let m_del = http(addr, "DELETE", &format!("/api/v1/macros/{m_id}"), AUTH, "").await;
+    assert_eq!(m_del.status(), 204);
+    assert_eq!(m_del.header(VERSION_HEADER), Some("1"));
+    let a_id = uuid::Uuid::new_v4();
+    let a_create = http(
+        addr,
+        "POST",
+        "/api/v1/activators",
+        &json_hdr,
+        &json!({
+            "id": a_id,
+            "kind": "Recording",
+            "target": {"OscOut": {"target_addr": "127.0.0.1:9001", "address": "/tally/rec"}}
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(a_create.status(), 200);
+    assert_eq!(a_create.header(VERSION_HEADER), Some("1"));
+    let a_del = http(
+        addr,
+        "DELETE",
+        &format!("/api/v1/activators/{a_id}"),
+        AUTH,
+        "",
+    )
+    .await;
+    assert_eq!(a_del.status(), 204);
+    assert_eq!(a_del.header(VERSION_HEADER), Some("1"));
+    let mo = http(
+        addr,
+        "POST",
+        "/api/v1/automation/midi-osc",
+        &json_hdr,
+        r#"{"osc_enabled":false,"midi_enabled":false}"#,
+    )
+    .await;
+    assert_eq!(mo.status(), 200);
+    assert_eq!(mo.header(VERSION_HEADER), Some("1"));
+    assert!(mo.json()["backend_status"].is_object());
     fixture.stop().await;
 }
 

@@ -168,6 +168,8 @@ fn curve(ui: &mut Ui, d: &mut AudioDspConfig, rate: u32) {
             Sense::drag(),
         );
         if response.dragged()
+            && area.width() > 0.0
+            && area.height() > 0.0
             && let Some(pos) = response.interact_pointer_pos()
         {
             let (lo, hi, _, _) = b.kind.limits();
@@ -293,6 +295,9 @@ fn dynamics(ui: &mut Ui, d: &mut AudioDspConfig) {
 }
 
 pub(crate) fn lufs_color(value: f32, target: Target) -> Color32 {
+    if !value.is_finite() {
+        return TEXT_SECONDARY;
+    }
     let delta = value - target.target_lufs;
     if delta.abs() <= target.tolerance_lu {
         METER_GREEN

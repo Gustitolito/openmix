@@ -214,6 +214,21 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
 #broadcast span[data-alert="true"] { color: var(--amber); }
 #broadcast button { flex: 1 1 8rem; white-space: normal; }
 .auto-switch { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; min-width: 0; margin-bottom: .7rem; }
+.macros-deck { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-bottom: .65rem; padding: .45rem .55rem; border: 1px solid var(--line); border-radius: .45rem; background: var(--card); min-width: 0; }
+.macros-deck[hidden] { display: none; }
+.macros-title { font-size: .82rem; font-weight: 700; color: var(--muted); }
+.macros-list { display: flex; flex-wrap: wrap; gap: .35rem; flex: 1 1 10rem; min-width: 0; }
+.macro-btn { min-height: 36px; padding: .3rem .65rem; border-left: 4px solid var(--line); overflow-wrap: anywhere; max-width: 100%; }
+.macro-btn[data-running="true"] { background: #1e4625; border-color: var(--green); }
+.macro-btn[data-cat="Red"] { border-left-color: #c74b49; }
+.macro-btn[data-cat="Green"] { border-left-color: #549958; }
+.macro-btn[data-cat="Blue"] { border-left-color: #4f86d6; }
+.macro-btn[data-cat="Orange"] { border-left-color: #d98a32; }
+.macro-btn[data-cat="Yellow"] { border-left-color: #d9c332; }
+.macro-btn[data-cat="Purple"] { border-left-color: #9b6bc7; }
+.macro-btn[data-cat="Cyan"] { border-left-color: #3da8b8; }
+.macro-btn[data-cat="Pink"] { border-left-color: #cc5c9a; }
+#macros-stop-all { border-color: var(--red); }
 .auto-switch-title { font-size: .85rem; font-weight: 750; overflow-wrap: anywhere; }
 .auto-switch button { flex: 1 1 8rem; min-width: 0; overflow-wrap: anywhere; }
 .auto-switch .status[data-state="active"] { background: var(--green); }
@@ -292,6 +307,12 @@ dialog input { width: 100%; min-height: 44px; padding: .5rem; background: var(--
       <span class="status" id="auto-switch-status" role="status" data-state="off" data-text="autoWebOff">OFF</span>
       <button type="button" id="auto-switch-toggle" data-text="autoWebToggle" aria-pressed="false" disabled>Toggle Auto-Switch</button>
       <button type="button" id="auto-switch-resume" data-text="autoWebResume" disabled>Resume override</button>
+    </div>
+    <div class="macros-deck" id="macros-deck" role="group" aria-labelledby="macros-deck-title" hidden>
+      <span class="macros-title" id="macros-deck-title" data-text="macrosTabTitle">Macros</span>
+      <span class="status" id="macros-running-badge" data-state="off">0</span>
+      <div class="macros-list" id="macros-list"></div>
+      <button type="button" id="macros-stop-all" data-text="macrosStopAll" disabled>Stop All</button>
     </div>
     <div class="deck" id="transitions">
       <button type="button" id="cut" data-text="cut" disabled>CUT</button>
@@ -594,6 +615,84 @@ function renderOutputs() {
     pressed(control, Boolean(studio && active(studio.outputs)));
   }
 }
+let macroRuntime = { running_macro_ids: [], active_run_count: 0 };
+let macroPollTimer = null;
+let macroRequest = null;
+function scheduleMacroPoll(delayMs) {
+  clearTimeout(macroPollTimer);
+  macroPollTimer = null;
+  if (!online() || !(studio?.automation?.macros?.length)) return;
+  macroPollTimer = setTimeout(refreshMacros, delayMs);
+}
+function clearMacroState() {
+  clearTimeout(macroPollTimer);
+  macroPollTimer = null;
+  macroRequest = null;
+  macroRuntime = { running_macro_ids: [], active_run_count: 0 };
+}
+function renderMacros() {
+  const deck = $('macros-deck');
+  const list = $('macros-list');
+  const saved = studio?.automation?.macros ?? [];
+  deck.hidden = saved.length === 0;
+  if (saved.length === 0) {
+    list.replaceChildren();
+    clearMacroState();
+    return;
+  }
+  const running = new Set(macroRuntime?.running_macro_ids ?? []);
+  const badge = $('macros-running-badge');
+  badge.textContent = String(running.size);
+  badge.dataset.state = running.size > 0 ? 'live' : 'off';
+  const stopAll = $('macros-stop-all');
+  stopAll.disabled = !online() || running.size === 0;
+  const fragment = document.createDocumentFragment();
+  for (const m of saved) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'macro-btn';
+    btn.dataset.cat = m.category || 'None';
+    btn.dataset.running = running.has(m.id) ? 'true' : 'false';
+    btn.disabled = !online();
+    btn.textContent = (running.has(m.id) ? '● ' : '') + m.name;
+    btn.onclick = () => {
+      if (running.has(m.id)) run('StopMacro', { Value: m.id }, refreshMacros);
+      else run('RunMacro', { Value: m.id }, refreshMacros);
+    };
+    fragment.append(btn);
+  }
+  list.replaceChildren(fragment);
+}
+async function refreshMacros() {
+  if (!online() || !(studio?.automation?.macros?.length) || macroRequest) return;
+  const current = epoch;
+  const currentSocket = socket;
+  const token = {};
+  macroRequest = token;
+  let active = false;
+  try {
+    const response = await api('/api/v1/macros');
+    if (current !== epoch || socket !== currentSocket || !online()) return;
+    if (response.ok) {
+      const data = await response.json();
+      if (current !== epoch || socket !== currentSocket || !online()) return;
+      macroRuntime = data.runtime ?? { running_macro_ids: [], active_run_count: 0 };
+      renderMacros();
+      active = (macroRuntime.active_run_count ?? 0) > 0;
+    }
+  } catch {
+    // Keep polling loop alive; transient failures recover on the next interval.
+  } finally {
+    if (macroRequest === token) macroRequest = null;
+    if (current !== epoch || socket !== currentSocket) return;
+    if (online() && (studio?.automation?.macros?.length ?? 0) > 0) {
+      scheduleMacroPoll(active ? 400 : 2000);
+    } else if (macroRequest === null) {
+      clearTimeout(macroPollTimer);
+      macroPollTimer = null;
+    }
+  }
+}
 function renderCaptions() {
   const available = Boolean(studio?.captions) || Boolean(studio?.capabilities?.includes?.('live_captions'));
   const active = Boolean(studio?.captions?.config?.enabled);
@@ -680,9 +779,9 @@ function renderBroadcast() {
   const peak = meters?.master_loudness?.true_peak_dbtp;
   const reading = (value) => Number.isFinite(value) ? decimal.format(value) : '—';
   $('broadcast-lufs').textContent = reading(lufs) + ' / ' + reading(goal) + ' ' + t('dspLufs');
-  $('broadcast-lufs').dataset.alert = Math.abs(lufs - goal) > (target?.tolerance_lu ?? 1.5);
+  $('broadcast-lufs').dataset.alert = Number.isFinite(lufs) && Math.abs(lufs - goal) > (target?.tolerance_lu ?? 1.5);
   $('broadcast-peak').textContent = t('dspPeak') + ' ' + reading(peak) + ' ' + t('dspDbtp');
-  $('broadcast-peak').dataset.alert = peak > (target?.true_peak_ceiling_dbtp ?? -1);
+  $('broadcast-peak').dataset.alert = Number.isFinite(peak) && peak > (target?.true_peak_ceiling_dbtp ?? -1);
   pressed($('duck-toggle'), Boolean(audio?.ducking?.enabled));
   $('duck-toggle').disabled = $('loudness-reset').disabled = !online() || !audio;
 }
@@ -1397,6 +1496,12 @@ function renderSnapshot() {
   $('empty').hidden = !studio || ordered.length > 0;
   renderOutputs();
   renderCaptions();
+  renderMacros();
+  if (online() && (studio?.automation?.macros?.length ?? 0) > 0) {
+    if (!macroPollTimer && !macroRequest) refreshMacros();
+  } else {
+    clearMacroState();
+  }
   renderSwitcher();
   renderMeters();
 }
@@ -1521,6 +1626,7 @@ function applyEvent(event, frameRevision, hasRundown = false) {
     }
     case 'AudioDuckingUpdated': case 'LoudnessTargetUpdated':
     case 'AutoSwitchUpdated': case 'AutoSwitchSwitched':
+    case 'AutomationUpdated':
     case 'DualCanvasUpdated': case 'ConfigHistoryApplied':
     case 'PtzConfigUpdated':
     case 'InputAdded': case 'InputRemoved': case 'InputReordered': case 'InputUpdated':
@@ -1643,6 +1749,7 @@ function stop() {
   rundownRequest = undefined;
   rundownBarrier += 1;
   rundownRevision = -1;
+  clearMacroState();
   const oldSocket = socket;
   socket = undefined;
   oldSocket?.close();
@@ -1676,6 +1783,8 @@ function retry(current) {
   renderPtz();
   renderRundown();
   renderVirtualCamera();
+  clearMacroState();
+  renderMacros();
   for (const strip of strips.values()) {
     strip.dragging = null;
     strip.committing = null;
@@ -1744,6 +1853,7 @@ async function connect(current) {
       refreshing = refreshNeeded = false;
       rundownRequest = undefined;
       rundownBarrier += 1;
+      clearMacroState();
       retry(current);
     };
   } catch {
@@ -1792,8 +1902,13 @@ function localize() {
   renderPtz();
   renderRundown();
   renderVirtualCamera();
+  clearMacroState();
+  renderMacros();
   renderCaptions();
   renderBroadcast();
+  if (online() && (studio?.automation?.macros?.length ?? 0) > 0 && !macroPollTimer && !macroRequest) {
+    scheduleMacroPoll(2000);
+  }
   for (const strip of strips.values()) {
     localizeStrip(strip);
     renderDb(strip);
@@ -1801,6 +1916,7 @@ function localize() {
   for (const card of inputCards.values()) localizeMeter(card.peaks);
 }
 $('captions-toggle').onclick = () => run('ToggleCaptions', {}, () => requestRefresh());
+$('macros-stop-all').onclick = () => run('StopAllMacros', {}, refreshMacros);
 $('captions-clear').onclick = () => run('ClearCaptions', {}, () => requestRefresh());
 $('captions-send').onclick = () => {
   const text = $('captions-text').value.trim();

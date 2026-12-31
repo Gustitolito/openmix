@@ -272,6 +272,29 @@ pub trait UiBackend: Send + Sync + std::fmt::Debug {
             "Shortcut editing is unavailable".into(),
         ))
     }
+    /// Applies a core automation mutation and waits for the authoritative actor
+    /// acknowledgement so Desktop editors keep drafts open on rejection (M8).
+    fn apply_automation_command(&self, command: CoreCommand) -> Result<(), UiNotice> {
+        self.dispatch_core(command)
+            .map_err(UiNotice::DispatchFailed)
+    }
+    fn macro_runtime(&self) -> MacroRuntimeView {
+        MacroRuntimeView::default()
+    }
+    fn run_macro(&self, _id: uuid::Uuid) -> Result<(), UiNotice> {
+        Err(UiNotice::FileIoError("Macro runner is unavailable".into()))
+    }
+    fn stop_macro(&self, _id: uuid::Uuid) {}
+    fn stop_all_macros(&self) {}
+    fn midi_osc_status(&self) -> MidiOscStatusView {
+        MidiOscStatusView::default()
+    }
+    fn rescan_midi(&self) -> MidiDeviceInventoryView {
+        MidiDeviceInventoryView::default()
+    }
+    fn function_names(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// A color picked from a backend-provided preview, if sampling is supported.
     fn request_preview_color(&self, _input: InputId) {}
     fn poll_preview_colors(&self) -> Vec<(InputId, [u8; 3])> {
@@ -522,7 +545,7 @@ pub enum RuleTrigger {
 /// Preserves the host function names and values without depending on openmix-api.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShortcutRule {
-    pub id: Option<u64>,
+    pub id: Option<uuid::Uuid>,
     pub enabled: bool,
     pub trigger: RuleTrigger,
     pub function: String,
@@ -536,5 +559,51 @@ pub struct ShortcutRule {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShortcutEdit {
     Upsert(ShortcutRule),
-    Remove(u64),
+    Remove(uuid::Uuid),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MacroRuntimeView {
+    pub running_macro_ids: Vec<uuid::Uuid>,
+    pub active_run_count: usize,
+    pub total_runs: u64,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MidiDeviceInventoryView {
+    pub available: bool,
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MidiInboundView {
+    pub seq: u64,
+    pub device: String,
+    pub channel: u8,
+    pub kind: openmix_core::PersistedMidiMessageKind,
+    pub number: u8,
+    pub value: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OscInboundView {
+    pub seq: u64,
+    pub source: String,
+    pub address: String,
+    pub value_display: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MidiOscStatusView {
+    pub midi_devices: MidiDeviceInventoryView,
+    pub osc_bound_addr: Option<String>,
+    pub last_midi: Option<MidiInboundView>,
+    pub last_osc: Option<OscInboundView>,
+    pub desired_revision: u64,
+    pub applied_revision: Option<u64>,
+    pub osc_error: Option<String>,
+    pub midi_error: Option<String>,
 }

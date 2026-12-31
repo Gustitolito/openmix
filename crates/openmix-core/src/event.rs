@@ -63,6 +63,7 @@ pub enum StudioEventKind {
         target_input: InputId,
         reason: crate::AutoSwitchReason,
     },
+    AutomationUpdated,
     DualRecordingUpdated,
     IsoAudioBusesUpdated,
     InputAdded {

@@ -283,6 +283,14 @@ export class OpenMixHttpClient {
 	}
 
 	/**
+	 * Fetches `GET /api/v1/macros` (saved definitions + live `runtime.running_macro_ids`).
+	 */
+	async getMacros() {
+		const res = await this.request('GET', '/api/v1/macros')
+		return res.body
+	}
+
+	/**
 	 * Dispatches a named function via `POST /api/v1/command` (`kind: "function"`).
 	 */
 	async executeFunction(fnName, params = {}) {

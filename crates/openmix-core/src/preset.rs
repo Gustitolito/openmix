@@ -236,6 +236,8 @@ pub struct StudioPreset {
         skip_serializing_if = "crate::auto_switch::AutoSwitchConfig::is_default"
     )]
     pub auto_switch: crate::AutoSwitchConfig,
+    #[serde(default, skip_serializing_if = "crate::AutomationConfig::is_default")]
+    pub automation: crate::AutomationConfig,
 }
 
 impl StudioPreset {
@@ -336,6 +338,7 @@ impl StudioPreset {
             captions: snapshot.captions.config.clone(),
             rundown: (*snapshot.rundown.definition).clone(),
             auto_switch: snapshot.auto_switch.config.clone(),
+            automation: snapshot.automation.clone(),
         }
     }
 
@@ -832,6 +835,9 @@ fn check_input_refs(preset: &StudioPreset, ids: &BTreeSet<InputId>) -> Result<()
     outputs.dual_canvas.validate(|id| check_ref(ids, id))?;
     outputs.multiview.validate(|id| check_ref(ids, id))?;
     preset.auto_switch.validate(|id| check_ref(ids, id))?;
+    preset
+        .automation
+        .validate_input_refs(|id| check_ref(ids, id))?;
     for id in crate::validate_iso_audio_buses(&outputs.audio_buses, &outputs.per_input_audio_buses)?
     {
         check_ref(ids, id)?;
@@ -931,6 +937,7 @@ fn check_globals(preset: &StudioPreset) -> Result<(), CoreError> {
     preset.audio.headphones.validate()?;
     preset.audio.ducking.validate()?;
     preset.audio.loudness_target.validate()?;
+    preset.automation.validate()?;
     for (index, channel) in preset.outputs_config.stream_channels.iter().enumerate() {
         if usize::from(channel.channel) != index + 1 {
             return Err(invalid(format!(
@@ -1029,6 +1036,7 @@ pub(crate) fn build_state(mut preset: StudioPreset) -> Result<StudioSnapshot, Co
     state.outputs = outputs;
     state.captions.config = preset.captions;
     state.auto_switch.config = preset.auto_switch;
+    state.automation = preset.automation;
     state.rundown = crate::RundownState::from_definition(preset.rundown);
     crate::RundownState::refresh_health(&mut state);
     Ok(state)

@@ -323,6 +323,7 @@ export class StudioState {
 		this.duckingEnabled = false
 		this.loudnessTarget = -14
 		this.autoSwitch = { present: false, enabled: false, status: 'Disabled', switches: 0 }
+		this.macros = { list: [], runningIds: new Set() }
 
 		this.rundown = {
 			present: false,
@@ -375,6 +376,47 @@ export class StudioState {
 
 	supportsAutoSwitch() {
 		return this.capabilities.has('voice_auto_switch')
+	}
+
+	supportsMacros() {
+		return this.capabilities.has('macros')
+	}
+
+	applyMacrosSnapshot(raw) {
+		const list = Array.isArray(raw?.macros) ? raw.macros : []
+		const validIds = new Set()
+		this.macros.list = list
+			.filter((m) => m && typeof m.id === 'string')
+			.map((m) => {
+				validIds.add(m.id)
+				return {
+					id: m.id,
+					name: typeof m.name === 'string' && m.name.trim() ? m.name : m.id,
+					category: typeof m.category === 'string' ? m.category : 'None',
+				}
+			})
+		for (const id of [...this.macros.runningIds]) {
+			if (!validIds.has(id)) {
+				this.macros.runningIds.delete(id)
+			}
+		}
+	}
+
+	/**
+	 * Applies live macro runtime status from `GET /api/v1/macros` (`response.runtime`).
+	 * Returns `true` when the set of running macro IDs changed.
+	 */
+	applyMacrosRuntime(runtime) {
+		const validIds = new Set(this.macros.list.map((m) => m.id))
+		const nextIds = Array.isArray(runtime?.running_macro_ids)
+			? runtime.running_macro_ids.filter((id) => typeof id === 'string' && validIds.has(id))
+			: []
+		const nextSet = new Set(nextIds)
+		const changed =
+			nextSet.size !== this.macros.runningIds.size ||
+			[...nextSet].some((id) => !this.macros.runningIds.has(id))
+		this.macros.runningIds = nextSet
+		return changed
 	}
 
 	/** Applies the `auto_switch` block of `GET /api/v1/state` (voice-activity director). */
@@ -720,13 +762,23 @@ export class StudioState {
 			this.applyAutoSwitchSnapshot(snapshot.auto_switch)
 		}
 
+		const prevMacroSig = this.macros.list.map((m) => `${m.id}:${m.name}`).join('|')
+		// Optional v1.6.0 automation macros state (absent when preset has no automation)
+		if (snapshot.automation && typeof snapshot.automation === 'object') {
+			this.applyMacrosSnapshot(snapshot.automation)
+		} else {
+			this.macros.list = []
+			this.macros.runningIds = new Set()
+		}
+
 		const nextInputSig = this.inputs.map((i) => `${i.id}:${i.slot}:${i.title}`).join('|')
 		const nextDataSig = this.dataSources.map((d) => `${d.id}:${d.name}`).join('|')
 		const nextCueSig = this.rundown.cues.map((c) => `${c.id}:${c.title}:${c.skipped}`).join('|')
+		const nextMacroSig = this.macros.list.map((m) => `${m.id}:${m.name}`).join('|')
 
 		return {
 			structureChanged:
-				prevInputSig !== nextInputSig || prevDataSig !== nextDataSig || prevCueSig !== nextCueSig,
+				prevInputSig !== nextInputSig || prevDataSig !== nextDataSig || prevCueSig !== nextCueSig || prevMacroSig !== nextMacroSig,
 		}
 	}
 
