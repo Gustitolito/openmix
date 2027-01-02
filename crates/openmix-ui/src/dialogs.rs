@@ -93,6 +93,12 @@ impl StudioApp {
                     ActiveModal::Trim | ActiveModal::Rundown | ActiveModal::ReplayController => {
                         840.0
                     }
+                    ActiveModal::DuckingLoudness
+                    | ActiveModal::BusDsp { .. }
+                    | ActiveModal::InputSettings {
+                        tab: crate::backend::InputSettingsTab::AudioDsp,
+                        ..
+                    } => 780.0,
                     ActiveModal::AddInput
                     | ActiveModal::AutoSwitch
                     | ActiveModal::Browser { .. }

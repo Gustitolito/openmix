@@ -285,6 +285,29 @@ async function test() {
   assert.equal(cameraStrip.children[1].left.value, 0.75);
   assert.equal(cards[0].children[2].left.value, 0.75);
 
+  // Silence (-120.0 LUFS / -120.0 dBTP) must not trigger false amber alerts.
+  const silenceMeters = JSON.parse(fixture.meters);
+  silenceMeters.meters.master_loudness = {
+    momentary_lufs: -120.0,
+    short_term_lufs: -120.0,
+    integrated_lufs: -120.0,
+    true_peak_dbtp: -120.0,
+  };
+  client.receive(JSON.stringify(silenceMeters));
+  assert.equal($('broadcast-lufs').dataset.alert, 'false');
+  assert.equal($('broadcast-peak').dataset.alert, 'false');
+  // Active signal outside LUFS tolerance and above True-Peak ceiling triggers alerts.
+  const hotMeters = JSON.parse(fixture.meters);
+  hotMeters.meters.master_loudness = {
+    momentary_lufs: -8.0,
+    short_term_lufs: -8.0,
+    integrated_lufs: -10.0,
+    true_peak_dbtp: -0.2,
+  };
+  client.receive(JSON.stringify(hotMeters));
+  assert.equal($('broadcast-lufs').dataset.alert, 'true');
+  assert.equal($('broadcast-peak').dataset.alert, 'true');
+
   const { snapshot, meters } = JSON.parse(fixture.refresh);
   const { revision } = snapshot;
   const ack = ({ id }) => client.receive(JSON.stringify({ type: 'ack', ok: true, id, revision }));

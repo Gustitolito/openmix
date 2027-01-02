@@ -247,6 +247,14 @@ pub trait UiBackend: Send + Sync + std::fmt::Debug {
     fn initial_call_server(&self) -> Option<openmix_video::CallServerConfig> {
         None
     }
+    /// Initial preset name loaded at startup (e.g. via `--preset`).
+    fn initial_preset_name(&self) -> Option<String> {
+        None
+    }
+    /// Initial preset file path loaded at startup (e.g. via `--preset`).
+    fn initial_preset_path(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     fn output_stats(&self, _channel: u8) -> Option<openmix_video::StreamStats> {
         None
     }

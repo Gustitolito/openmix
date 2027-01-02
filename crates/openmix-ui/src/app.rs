@@ -120,8 +120,22 @@ impl StudioApp {
     #[must_use]
     pub fn new(backend: Arc<dyn UiBackend>) -> Self {
         let call_server = backend.initial_call_server().unwrap_or_default();
+        let initial_preset_path = backend.initial_preset_path();
+        let preset_name = backend
+            .initial_preset_name()
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| {
+                initial_preset_path
+                    .as_deref()
+                    .and_then(|path| path.file_stem())
+                    .map(|stem| stem.to_string_lossy().into_owned())
+            });
+        let state = StudioUiState {
+            active_preset_path: initial_preset_path,
+            ..StudioUiState::default()
+        };
         Self {
-            state: StudioUiState::default(),
+            state,
             surfaces: SurfaceCache::default(),
             breakpoint: Breakpoint::Standard,
             show_vertical: true,
@@ -156,7 +170,7 @@ impl StudioApp {
             shortcuts: ShortcutDraft::default(),
             automation: AutomationDraft::default(),
             preflight_panel: crate::dialogs::preflight::PreflightPanel::default(),
-            preset_name: None,
+            preset_name,
             language: Language::default(),
             tbar_last_raw: None,
             transition_slot: None,

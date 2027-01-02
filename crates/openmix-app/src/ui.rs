@@ -57,6 +57,7 @@ pub struct AppUiBackend {
     context: Mutex<Option<egui::Context>>,
     dialogs: Mutex<Vec<Dialog>>,
     initial_call_server: Option<CallServerConfig>,
+    initial_preset_path: Option<PathBuf>,
 }
 
 impl AppUiBackend {
@@ -77,6 +78,7 @@ impl AppUiBackend {
             shortcuts,
             events,
             initial_call_server: config.call_server.clone(),
+            initial_preset_path: config.preset.clone(),
             stats: ArcSwap::default(),
             screens: ArcSwap::default(),
             devices: ArcSwap::default(),
@@ -717,6 +719,14 @@ impl UiBackend for AppUiBackend {
             .iter()
             .map(|entry| entry.name.to_owned())
             .collect()
+    }
+
+    fn initial_preset_name(&self) -> Option<String> {
+        self.gateway.preset_name()
+    }
+
+    fn initial_preset_path(&self) -> Option<PathBuf> {
+        self.initial_preset_path.clone()
     }
 }
 

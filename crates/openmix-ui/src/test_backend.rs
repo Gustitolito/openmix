@@ -45,6 +45,9 @@ pub struct MockUiBackend {
     pub external_conflict: AtomicBool,
     pub vcam_start_outcomes: Mutex<Vec<(u64, Option<openmix_video::ExternalOutputConfig>)>>,
     pub next_vcam_start: std::sync::atomic::AtomicU64,
+    pub initial_preset_name: Option<String>,
+    pub initial_preset_path: Option<PathBuf>,
+    pub function_names: Vec<String>,
 }
 
 impl MockUiBackend {
@@ -93,6 +96,9 @@ impl MockUiBackend {
             external_conflict: AtomicBool::new(false),
             vcam_start_outcomes: Mutex::default(),
             next_vcam_start: std::sync::atomic::AtomicU64::new(0),
+            initial_preset_name: None,
+            initial_preset_path: None,
+            function_names: Vec::new(),
         }
     }
 }
@@ -233,5 +239,14 @@ impl UiBackend for MockUiBackend {
     }
     fn take_external_output_conflict(&self) -> bool {
         self.external_conflict.swap(false, Ordering::AcqRel)
+    }
+    fn initial_preset_name(&self) -> Option<String> {
+        self.initial_preset_name.clone()
+    }
+    fn initial_preset_path(&self) -> Option<PathBuf> {
+        self.initial_preset_path.clone()
+    }
+    fn function_names(&self) -> Vec<String> {
+        self.function_names.clone()
     }
 }

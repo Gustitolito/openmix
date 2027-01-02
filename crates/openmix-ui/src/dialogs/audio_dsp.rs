@@ -295,7 +295,7 @@ fn dynamics(ui: &mut Ui, d: &mut AudioDspConfig) {
 }
 
 pub(crate) fn lufs_color(value: f32, target: Target) -> Color32 {
-    if !value.is_finite() {
+    if !value.is_finite() || value <= -70.0 {
         return TEXT_SECONDARY;
     }
     let delta = value - target.target_lufs;
@@ -305,6 +305,17 @@ pub(crate) fn lufs_color(value: f32, target: Target) -> Color32 {
         METER_RED
     } else {
         METER_YELLOW
+    }
+}
+
+pub(crate) fn true_peak_color(value: f32, target: Target) -> Color32 {
+    if !value.is_finite() || value <= -70.0 {
+        return TEXT_SECONDARY;
+    }
+    if value > target.true_peak_ceiling_dbtp {
+        METER_RED
+    } else {
+        METER_GREEN
     }
 }
 fn loudness(ui: &mut Ui, target: &mut Target, meters: &AudioMeterFrame) -> bool {
@@ -354,11 +365,7 @@ fn loudness(ui: &mut Ui, target: &mut Target, meters: &AudioMeterFrame) -> bool 
                 format!("{} {} {}", tr(label), decimal(value, 1), tr(M::DspLufs)),
             );
         }
-        let color = if l.true_peak_dbtp > target.true_peak_ceiling_dbtp {
-            METER_RED
-        } else {
-            METER_GREEN
-        };
+        let color = true_peak_color(l.true_peak_dbtp, *target);
         ui.colored_label(
             color,
             format!(

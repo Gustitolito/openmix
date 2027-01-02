@@ -1058,7 +1058,7 @@ fn frame_from_snapshot(snap: &AudioMeterSnapshot) -> AudioMeterFrame {
             momentary_lufs: l.momentary_lufs,
             short_term_lufs: l.short_term_lufs,
             integrated_lufs: l.integrated_lufs,
-            true_peak_dbtp: l.true_peak_l_dbtp.max(l.true_peak_r_dbtp),
+            true_peak_dbtp: l.max_true_peak_dbtp,
         },
         inputs: snap
             .inputs

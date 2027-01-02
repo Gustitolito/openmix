@@ -1603,6 +1603,7 @@ fn function_picker(
 ) {
     ui.label(tr(Message::MacrosStepFunction));
     egui::ComboBox::from_id_salt(id)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .selected_text(if selected.is_empty() {
             "Cut"
         } else {
@@ -1620,8 +1621,10 @@ fn function_picker(
                 return;
             }
             for name in functions {
-                if q.is_empty() || name.to_lowercase().contains(&q) {
-                    ui.selectable_value(selected, name.clone(), name);
+                if (q.is_empty() || name.to_lowercase().contains(&q))
+                    && ui.selectable_value(selected, name.clone(), name).clicked()
+                {
+                    ui.close();
                 }
             }
         });

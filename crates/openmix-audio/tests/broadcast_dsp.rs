@@ -186,3 +186,53 @@ fn removing_a_weaker_rule_does_not_extend_the_stronger_rules_release() {
         0.01,
     );
 }
+
+#[test]
+fn master_true_peak_holds_session_max_until_loudness_reset() {
+    let mut rig = Rig::new(2);
+    // Drive a brief loud burst (~ -6 dBFS) followed by silence.
+    let _ = rig.tone(1000.0, 0.5, 4);
+    let peak_after_burst = rig
+        .ctl
+        .export_core_meter_frame()
+        .master_loudness
+        .true_peak_dbtp;
+    assert!(
+        peak_after_burst > -10.0,
+        "expected audible true peak after burst, got {peak_after_burst}"
+    );
+    // Subsequent silent blocks must hold the session maximum true peak (never drop back to -120 dBTP).
+    rig.block(&[0.0; BLOCK * 2]);
+    let peak_after_tail = rig
+        .ctl
+        .export_core_meter_frame()
+        .master_loudness
+        .true_peak_dbtp;
+    assert!(
+        peak_after_tail >= peak_after_burst - 0.01,
+        "expected session max true peak to hold >= {peak_after_burst}, got {peak_after_tail}"
+    );
+    for _ in 0..8 {
+        rig.block(&[0.0; BLOCK * 2]);
+    }
+    let held_peak = rig
+        .ctl
+        .export_core_meter_frame()
+        .master_loudness
+        .true_peak_dbtp;
+    close(held_peak, peak_after_tail, 0.01);
+    // Explicit loudness reset clears the held session maximum back to floor.
+    rig.ctl
+        .dispatch(openmix_audio::AudioCommand::ResetLoudness)
+        .unwrap();
+    rig.block(&[0.0; BLOCK * 2]);
+    let reset_peak = rig
+        .ctl
+        .export_core_meter_frame()
+        .master_loudness
+        .true_peak_dbtp;
+    assert!(
+        reset_peak <= -119.0,
+        "expected true peak to reset to silence floor after ResetLoudness, got {reset_peak}"
+    );
+}

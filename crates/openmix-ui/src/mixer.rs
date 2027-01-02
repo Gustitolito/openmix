@@ -40,6 +40,7 @@ impl StudioApp {
         ui.painter().rect_filled(ui.max_rect(), 4.0, BG_PANEL);
         let mut collapse = false;
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
             ui.heading(tr(Message::Audio));
             ui.label(
                 mono(format(
@@ -61,9 +62,20 @@ impl StudioApp {
                     &decimal(frame.meters.master_loudness.momentary_lufs, 1),
                 )],
             ));
+            if ui.max_rect().width() >= 360.0 {
+                let peak = frame.meters.master_loudness.true_peak_dbtp;
+                let peak_text = std::format!("{} {}", decimal(peak, 1), tr(Message::DspDbtp));
+                ui.label(
+                    mono(peak_text).color(crate::dialogs::audio_dsp::true_peak_color(
+                        peak,
+                        frame.snapshot.audio.loudness_target,
+                    )),
+                )
+                .on_hover_text(tr(Message::DspPeak));
+            }
             // Narrow mixers expose Reset in the DUCK / LUFS dialog so the
             // header stays on one row and leaves room for AFV below the fader.
-            if ui.max_rect().width() >= 360.0
+            if ui.max_rect().width() >= 450.0
                 && icon(
                     ui,
                     tr(Message::DesktopResetShort),

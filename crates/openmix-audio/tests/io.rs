@@ -334,8 +334,6 @@ fn core_delta_and_spsc_concurrency() {
     assert_eq!(core.buses[1].peak_right, s.buses[1].meter_r);
     assert_eq!(
         core.master_loudness.true_peak_dbtp,
-        s.master_loudness
-            .true_peak_l_dbtp
-            .max(s.master_loudness.true_peak_r_dbtp)
+        s.master_loudness.max_true_peak_dbtp
     );
 }

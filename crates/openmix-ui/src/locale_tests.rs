@@ -607,3 +607,162 @@ fn automation_dialog_renders_all_tabs_across_locales_and_preserves_target() {
         assert!(h.app.automation.midi_osc_draft.is_none());
     }
 }
+
+#[test]
+fn input_dsp_modal_fits_eq_curve_without_clipping_and_localizes_labels() {
+    use crate::InputSettingsTab;
+
+    let mut h = Harness::new(1);
+    h.size = vec2(1280.0, 800.0);
+    h.app.set_locale(Locale::PtBr);
+    let input_id = h.backend.snapshot().inputs[0].id;
+    h.app.state.open_modal = Some(ActiveModal::InputSettings {
+        input_id,
+        tab: InputSettingsTab::AudioDsp,
+    });
+    for _ in 0..2 {
+        scaled_frame(&mut h, 1.0, vec![]);
+    }
+    let eq_bottom_tick = h
+        .output
+        .shapes
+        .iter()
+        .rev()
+        .find_map(|item| {
+            let rect = visible_text(&item.shape, "20000")?;
+            (rect.bottom() <= item.clip_rect.bottom() && rect.bottom() <= 800.0).then_some(rect)
+        })
+        .expect("EQ curve bottom frequency axis ('20000') must be unclipped on initial open");
+    assert!(eq_bottom_tick.top() > 0.0);
+    let gate_pt = with_locale(Locale::PtBr, false, || {
+        tr(Message::PanelSettingsGate).to_owned()
+    });
+    assert!(
+        !gate_pt.eq_ignore_ascii_case("Gate"),
+        "pt-BR gate label must be localized, got {gate_pt:?}"
+    );
+    let atten_pt = with_locale(Locale::PtBr, false, || {
+        tr(Message::DspAttenuation).to_owned()
+    });
+    assert!(
+        !atten_pt.to_ascii_lowercase().contains("sidechain"),
+        "pt-BR attenuation label must not contain English 'sidechain', got {atten_pt:?}"
+    );
+}
+
+#[test]
+fn mixer_header_displays_true_peak_and_keeps_silence_neutral() {
+    use crate::dialogs::audio_dsp::{lufs_color, true_peak_color};
+    use crate::palette::{METER_GREEN, METER_RED, METER_YELLOW, TEXT_SECONDARY};
+    use openmix_core::{AudioMeterFrame, LoudnessReading, LoudnessTargetConfig};
+
+    let target = LoudnessTargetConfig::default();
+    assert_eq!(lufs_color(-120.0, target), TEXT_SECONDARY);
+    assert_eq!(true_peak_color(-120.0, target), TEXT_SECONDARY);
+    assert_eq!(lufs_color(target.target_lufs, target), METER_GREEN);
+    assert_eq!(lufs_color(target.target_lufs - 3.0, target), METER_YELLOW);
+    assert_eq!(lufs_color(target.target_lufs + 3.0, target), METER_RED);
+    assert_eq!(
+        true_peak_color(target.true_peak_ceiling_dbtp - 2.0, target),
+        METER_GREEN
+    );
+    assert_eq!(
+        true_peak_color(target.true_peak_ceiling_dbtp + 0.5, target),
+        METER_RED
+    );
+
+    let mut h = Harness::new(1);
+    h.size = vec2(1280.0, 800.0);
+    h.app.set_locale(Locale::PtBr);
+    *h.backend.meters.lock().unwrap() = AudioMeterFrame {
+        master_loudness: LoudnessReading {
+            momentary_lufs: -18.5,
+            short_term_lufs: -18.5,
+            integrated_lufs: -19.2,
+            true_peak_dbtp: -2.4,
+        },
+        ..AudioMeterFrame::default()
+    };
+    for _ in 0..2 {
+        scaled_frame(&mut h, 1.0, vec![]);
+    }
+    assert!(
+        h.output
+            .shapes
+            .iter()
+            .any(|item| visible_text(&item.shape, "-18,5 LUFS").is_some()),
+        "Desktop mixer header must display LUFS"
+    );
+    assert!(
+        h.output
+            .shapes
+            .iter()
+            .any(|item| visible_text(&item.shape, "-2,4 dBTP").is_some()),
+        "Desktop mixer header must display True-Peak dBTP"
+    );
+}
+
+#[test]
+fn macro_function_picker_keeps_popup_open_and_initial_preset_propagates() {
+    use crate::dialogs::AutomationTab;
+    use openmix_core::{InputCategory, MacroDefinition, MacroStep, MacroStepKind};
+
+    let mut mock = MockUiBackend::new(1);
+    mock.function_names = vec!["CutDirect".into(), "Fade".into(), "SetVolume".into()];
+    mock.initial_preset_name = Some("qa-r16".into());
+    mock.initial_preset_path = Some(PathBuf::from("I:/OpenMix/qa-r16.openmix.json"));
+    let backend = Arc::new(mock);
+    let app = StudioApp::new(backend.clone());
+    assert_eq!(app.preset_name.as_deref(), Some("qa-r16"));
+    assert_eq!(
+        app.state.active_preset_path.as_deref(),
+        Some(std::path::Path::new("I:/OpenMix/qa-r16.openmix.json"))
+    );
+
+    let mut picker_h = Harness {
+        backend,
+        app,
+        ctx: egui::Context::default(),
+        textures: MockTextureRegistry::default(),
+        size: vec2(1280.0, 800.0),
+        time: 0.0,
+        output: egui::FullOutput::default(),
+    };
+    picker_h.app.set_locale(Locale::PtBr);
+    picker_h.app.state.open_modal = Some(ActiveModal::ShortcutsAndTriggers);
+    let session = picker_h.backend.snapshot().session_revision;
+    picker_h.app.automation.sync_session(session);
+    picker_h.app.automation.tab = AutomationTab::Macros;
+    picker_h.app.automation.macro_edit = Some(MacroDefinition {
+        id: uuid::Uuid::new_v4(),
+        name: "Abertura QA".into(),
+        description: String::new(),
+        category: InputCategory::None,
+        allow_concurrent: false,
+        steps: vec![MacroStep {
+            enabled: true,
+            label: String::new(),
+            continue_on_error: false,
+            kind: MacroStepKind::Function {
+                function: "CutDirect".into(),
+                target: None,
+                value: String::new(),
+                duration_ms: 0,
+                selected_name: None,
+                selected_index: None,
+                mix: openmix_core::MixId::Main,
+                channel: None,
+            },
+        }],
+    });
+    picker_h.idle();
+    picker_h.idle();
+    picker_h.click_text("CutDirect");
+    picker_h.idle();
+    let search_hint = with_locale(Locale::PtBr, false, || {
+        tr(Message::MacrosFunctionSearch).to_owned()
+    });
+    picker_h.click_text(&search_hint);
+    picker_h.idle();
+    let _ = picker_h.text_pos("SetVolume");
+}

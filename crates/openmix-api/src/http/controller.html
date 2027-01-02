@@ -778,10 +778,12 @@ function renderBroadcast() {
   const lufs = meters?.master_loudness?.short_term_lufs;
   const peak = meters?.master_loudness?.true_peak_dbtp;
   const reading = (value) => Number.isFinite(value) ? decimal.format(value) : '—';
+  const activeLufs = Number.isFinite(lufs) && lufs > -70;
+  const activePeak = Number.isFinite(peak) && peak > -70;
   $('broadcast-lufs').textContent = reading(lufs) + ' / ' + reading(goal) + ' ' + t('dspLufs');
-  $('broadcast-lufs').dataset.alert = Number.isFinite(lufs) && Math.abs(lufs - goal) > (target?.tolerance_lu ?? 1.5);
+  $('broadcast-lufs').dataset.alert = String(activeLufs && Math.abs(lufs - goal) > (target?.tolerance_lu ?? 1.5));
   $('broadcast-peak').textContent = t('dspPeak') + ' ' + reading(peak) + ' ' + t('dspDbtp');
-  $('broadcast-peak').dataset.alert = Number.isFinite(peak) && peak > (target?.true_peak_ceiling_dbtp ?? -1);
+  $('broadcast-peak').dataset.alert = String(activePeak && peak > (target?.true_peak_ceiling_dbtp ?? -1));
   pressed($('duck-toggle'), Boolean(audio?.ducking?.enabled));
   $('duck-toggle').disabled = $('loudness-reset').disabled = !online() || !audio;
 }

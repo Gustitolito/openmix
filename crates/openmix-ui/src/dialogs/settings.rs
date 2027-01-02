@@ -615,32 +615,41 @@ impl StudioApp {
         let audio = &input.audio;
         let (mut gain_db, mut balance, mut delay_ms) =
             (audio.gain_db, audio.balance, audio.delay_ms);
-        if slider(
-            ui,
-            tr(Message::PanelSettingsGainDb),
-            &mut gain_db,
-            -24.0..=24.0,
-        ) {
-            self.core(CoreCommand::SetInputGainDb { id, gain_db });
-        }
-        if slider(
-            ui,
-            tr(Message::PanelSettingsBalance),
-            &mut balance,
-            -1.0..=1.0,
-        ) {
-            self.core(CoreCommand::SetInputBalance { id, balance });
-        }
-        if ui
-            .add(egui::Slider::new(&mut delay_ms, 0..=500).text(tr(Message::PanelSettingsDelayMs)))
-            .changed()
-        {
-            self.core(CoreCommand::SetInputAudioDelay { id, delay_ms });
-        }
-        let mut mode = audio.channel_mode.clone();
-        if channel_mode(ui, &mut mode) && mode.validate().is_ok() {
-            self.core(CoreCommand::SetInputAudioChannelMode { id, mode });
-        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr(Message::PanelSettingsGainDb));
+            if ui
+                .add(
+                    egui::DragValue::new(&mut gain_db)
+                        .range(-24.0..=24.0)
+                        .speed(0.1),
+                )
+                .changed()
+            {
+                self.core(CoreCommand::SetInputGainDb { id, gain_db });
+            }
+            ui.label(tr(Message::PanelSettingsBalance));
+            if ui
+                .add(
+                    egui::DragValue::new(&mut balance)
+                        .range(-1.0..=1.0)
+                        .speed(0.02),
+                )
+                .changed()
+            {
+                self.core(CoreCommand::SetInputBalance { id, balance });
+            }
+            ui.label(tr(Message::PanelSettingsDelayMs));
+            if ui
+                .add(egui::DragValue::new(&mut delay_ms).range(0..=500))
+                .changed()
+            {
+                self.core(CoreCommand::SetInputAudioDelay { id, delay_ms });
+            }
+            let mut mode = audio.channel_mode.clone();
+            if channel_mode(ui, &mut mode) && mode.validate().is_ok() {
+                self.core(CoreCommand::SetInputAudioChannelMode { id, mode });
+            }
+        });
         self.dsp_editor(
             ui,
             openmix_core::AudioDuckEndpoint::Input(id),
