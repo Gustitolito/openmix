@@ -4,6 +4,15 @@ All notable changes to OpenMix are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.1] - 2027-01-02
+
+### Fixed
+
+- **Input Audio DSP Modal Layout & Localization (`openmix-ui`, `openmix-i18n`):** Raised the default height of the Input Audio DSP, Bus DSP, and Auto-Ducking/Loudness modals to `780 px` and compacted Input Gain, Balance, Delay, and Channel Mode into a single wrapped header row so the full 5-band parametric EQ curve renders cleanly on initial open without scrolling or bottom clipping. Localized remaining English `"Gate"` and `"sidechain"` labels in `pt-BR` and `es` (`"Porta de ruído"`, `"Atenuação automática"`, `"Puerta de ruido"`).
+- **Desktop Mixer True-Peak Readout & Session Maximum Hold (`openmix-audio`, `openmix-ui`):** Added a live True-Peak (`dBTP`) meter next to LUFS in the Desktop mixer header (`>= 360 px` panel width, preserving compact `1024×640` `AFV` visibility) and updated `AudioController::export_core_meter_frame()` to export the held session maximum True Peak (`max_true_peak_dbtp`), preventing transient peaks from immediately snapping back to `-120.0 dBTP` between bursts while still resetting cleanly on `ResetLoudness`.
+- **Silence Gate for Loudness & True-Peak Alerts (`openmix-ui`, `openmix-api`):** Applied the ITU-R BS.1770 / EBU R128 `-70.0` silence gate before highlighting LUFS or True-Peak alerts in both the Desktop UI and Web Controller so muted/silent `-120.0 LUFS` / `-120.0 dBTP` readings remain visually neutral instead of flashing false amber alerts.
+- **Macro/Shortcut Function Search Picker & `--preset` Startup Title (`openmix-ui`, `openmix-app`):** Configured `function_picker` with `PopupCloseBehavior::CloseOnClickOutside` (and explicit close on selection) so clicking the *"Filter functions"* search field keeps the dropdown open while typing, and propagated `--preset` initial preset name and file path into `StudioApp` on startup so the top bar displays the loaded preset name instead of *"Untitled"* and `Ctrl+S` saves back to the loaded file.
+
 ## [1.6.0] - 2026-12-31
 
 ### Added

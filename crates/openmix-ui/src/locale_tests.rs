@@ -719,6 +719,16 @@ fn macro_function_picker_keeps_popup_open_and_initial_preset_propagates() {
         Some(std::path::Path::new("I:/OpenMix/qa-r16.openmix.json"))
     );
 
+    // Blank initial_preset_name falls back to the preset file stem.
+    let mut blank_mock = MockUiBackend::new(0);
+    blank_mock.initial_preset_name = Some("   ".into());
+    blank_mock.initial_preset_path = Some(PathBuf::from("I:/OpenMix/fallback-show.openmix.json"));
+    let fallback_app = StudioApp::new(Arc::new(blank_mock));
+    assert_eq!(
+        fallback_app.preset_name.as_deref(),
+        Some("fallback-show.openmix")
+    );
+
     let mut picker_h = Harness {
         backend,
         app,
@@ -764,5 +774,21 @@ fn macro_function_picker_keeps_popup_open_and_initial_preset_propagates() {
     });
     picker_h.click_text(&search_hint);
     picker_h.idle();
-    let _ = picker_h.text_pos("SetVolume");
+    picker_h.click_text("SetVolume");
+    picker_h.idle();
+    assert!(
+        !picker_h.texts().iter().any(|(t, _)| t == &search_hint),
+        "selecting a function must close the ComboBox popup"
+    );
+    let selected_fn = picker_h
+        .app
+        .automation
+        .macro_edit
+        .as_ref()
+        .and_then(|m| m.steps.first())
+        .and_then(|s| match &s.kind {
+            MacroStepKind::Function { function, .. } => Some(function.as_str()),
+            MacroStepKind::Wait { .. } => None,
+        });
+    assert_eq!(selected_fn, Some("SetVolume"));
 }

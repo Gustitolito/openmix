@@ -946,7 +946,7 @@ To guarantee identical VU and LUFS readouts across `openmix-core::StudioStore`, 
    - Uses `slot.post_fader`:
    - `frame.inputs.insert(id, StereoMeterReading { peak_left: slot.post_fader.meter_l, peak_right: slot.post_fader.meter_r, rms_left: slot.post_fader.rms_l, rms_right: slot.post_fader.rms_r, clip: slot.post_fader.clip_l || slot.post_fader.clip_r })`
 3. **Master Loudness**:
-   - `frame.master_loudness = LoudnessReading { momentary_lufs: snap.master_loudness.momentary_lufs, short_term_lufs: snap.master_loudness.short_term_lufs, integrated_lufs: snap.master_loudness.integrated_lufs, true_peak_dbtp: snap.master_loudness.true_peak_l_dbtp.max(snap.master_loudness.true_peak_r_dbtp) }`
+   - `frame.master_loudness = LoudnessReading { momentary_lufs: snap.master_loudness.momentary_lufs, short_term_lufs: snap.master_loudness.short_term_lufs, integrated_lufs: snap.master_loudness.integrated_lufs, true_peak_dbtp: snap.master_loudness.max_true_peak_dbtp }` (holds the session maximum True Peak until `AudioCommand::ResetLoudness`)
 
 ---
 

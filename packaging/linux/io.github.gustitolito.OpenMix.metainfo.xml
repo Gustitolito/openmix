@@ -55,6 +55,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.6.1" date="2027-01-02">
+      <description>
+        <p>Fixed Input Audio DSP modal height and compact layout so the 5-band EQ curve opens unclipped, localized remaining pt-BR/es Gate and sidechain strings, added True-Peak dBTP to the Desktop mixer header with session-max hold until ResetLoudness, applied the -70 LUFS silence gate to Desktop and Web Controller alerts, kept the Macro/Shortcut function filter dropdown open when clicking the search box, and propagated --preset name and path into the Desktop top bar on startup.</p>
+      </description>
+    </release>
     <release version="1.6.0" date="2026-12-31">
       <description>
         <p>Added Broadcast Audio DSP Pro (zero-allocation real-time Sidechain Auto-Ducking, split-band De-Esser, interactive 5-band parametric EQ curve, full Gate/Compressor/True-Peak Limiter controls, Broadcast Loudness Targets, live GR/Duck meters, and 1-click DSP presets) plus Multi-Step Macros, persisted v1-compatible triggers/activators, pure-Rust native OSC 1.0 UDP, cross-platform native MIDI (WinMM/ALSA/CoreMIDI) with 1-click MIDI/OSC Learn, Web Controller Macro Deck, and Bitfocus Companion 1.6.0.</p>
